@@ -21,6 +21,7 @@ export {
   type RateLimitGuardOptions,
   type RateLimitTierSummary,
   type RateLimitTriplet,
+  type RateLimitWaitInfo,
   type RuleTierBucket,
   type SerializedPolicyState,
   type SerializedRateLimitState,

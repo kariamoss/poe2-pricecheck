@@ -668,3 +668,19 @@ npm run dev:overlay
   - Nouveaux inputs `workflow_dispatch` : `tier` (`stratified`/`standard`/`premium`), `high_max` (`50`), `merge_latest` (`2`), en conservant `league`, `sample_size` (`80`), `slots`.
   - Restauration best-effort de l'artefact `meta-sync-snapshot` du dernier run réussi (`gh run list` / `gh run download`), collecte fraîche stratifiée isolée dans `/tmp/fresh-snapshot/`, fusion glissante `--merge-latest` si `>= 2` snapshots disponibles, validation `npm run meta:validate`, upload séparé `meta-sync-snapshot` (snapshot frais uniquement, `14 j`) + `meta-sync-artifacts`, et publication sur `meta-data` avec commit `chore(meta): sync <league> (<tier>[+merged]) [skip ci]`.
 - **Tests & vérifications** : `packages/core/test/meta-calibrator.test.ts` (`10` tests) et `apps/cli/test/meta-sync-ci.test.ts` (`5` tests) ; validation structurelle YAML + `bash -n` sur les 3 blocs shell du workflow OK ; `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `195/195` (`27/27` fichiers) OK.
+
+---
+
+### Correctif CI `meta-sync` : budget rate-limit `330s`, auth honnête & mode invité (Terminée)
+- **Budget d'attente rate-limit & hook `onWait`** (`packages/core/src/net/rate-limiter.ts`, `packages/core/src/index.ts`, `apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`) :
+  - Ajout du hook pur optionnel `onWait?: (info: RateLimitWaitInfo) => void` dans `RateLimitGuard` (déclenché avant `sleepAbortable`, `tsconfig.pure.json` intact).
+  - Ajout de `--max-wait-sec <secondes>` dans `meta-sync` : défaut `90s` en local, `330s` en `--ci` (`resolveMetaSyncMaxWaitSec`) afin d'absorber sereinement les fenêtres GGG `50/300s` de `trade-fetch-request-limit` au lieu d'avorter au 4e slot.
+  - Tout délai `> 15s` affiche désormais `Pause rate-limit GGG (<policy>) : attente <N>s avant reprise...` (`formatRateLimitWaitLog`), aussi bien avant la requête que dans `RateLimitGuard`.
+  - La sauvegarde progressive du snapshot est conservée en cas d'erreur fatale ou de cooldown dépassant réellement `--max-wait-sec`.
+- **Affichage honnête du statut `POESESSID`** (`apps/cli/src/meta-sync.ts`) :
+  - Bannière initiale (`formatStartupAuthBanner`) : `Mode invité (sans POESESSID)` ou `POESESSID fourni (vérification à la 1re requête...)`.
+  - Après la première réponse Trade2 (`formatVerifiedAuthStatusLog`), journalisation unique de l'état réel `authStatus` (`Auth vérifiée : session Account active` vs `Avertissement : POESESSID expiré ou ignoré par GGG (règles Ip uniquement) — poursuite en mode invité`).
+- **GitHub Actions en mode invité par défaut** (`.github/workflows/meta-sync.yml`) :
+  - Suppression de `POE_SESSID` dans l'environnement du job (plus de rotation de session navigateur ni d'expiration manuelle en CI).
+  - `timeout-minutes` relevé de `60` à `75` et passage explicite de `--max-wait-sec 330`.
+- **Tests & vérifications** : ajouts dans `apps/cli/test/meta-sync-ci.test.ts` (`6` tests) et `packages/core/test/rate-limiter.test.ts` (`12` tests) ; validation structurelle YAML + `bash -n` OK ; `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `197/197` (`27/27` fichiers) OK.

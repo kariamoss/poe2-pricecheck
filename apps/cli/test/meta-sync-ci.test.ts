@@ -11,9 +11,13 @@ import { describe, expect, it } from 'vitest';
 import {
   calibrateAndWriteOutputs,
   discoverLatestSnapshots,
+  formatRateLimitWaitLog,
   formatSnapshotTimestamp,
+  formatStartupAuthBanner,
+  formatVerifiedAuthStatusLog,
   isHttp403Error,
   renderMetaCalibrationMarkdown,
+  resolveMetaSyncMaxWaitSec,
   resolveSlotHighRange,
 } from '../src/meta-sync.js';
 
@@ -285,5 +289,28 @@ describe('meta-sync CI safeguards', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('uses 330s wait budget in --ci mode, 90s locally, supports --max-wait-sec override, and formats honest auth/wait logs', () => {
+    expect(resolveMetaSyncMaxWaitSec({})).toBe(90);
+    expect(resolveMetaSyncMaxWaitSec({ ci: false })).toBe(90);
+    expect(resolveMetaSyncMaxWaitSec({ ci: true })).toBe(330);
+    expect(resolveMetaSyncMaxWaitSec({ ci: true, maxWaitSec: 240 })).toBe(240);
+    expect(resolveMetaSyncMaxWaitSec({ ci: false, maxWaitSec: 180 })).toBe(180);
+
+    expect(formatRateLimitWaitLog('trade-fetch-request-limit', 144_000)).toBe(
+      'Pause rate-limit GGG (trade-fetch-request-limit) : attente 144s avant reprise...',
+    );
+    expect(formatRateLimitWaitLog('trade-search-request-limit', 5_000)).toContain('5s');
+
+    expect(formatStartupAuthBanner(false)).toBe('Mode invité (sans POESESSID)');
+    expect(formatStartupAuthBanner(true)).toBe('POESESSID fourni (vérification à la 1re requête...)');
+
+    expect(formatVerifiedAuthStatusLog('connected')).toBe('Auth vérifiée : session Account active');
+    expect(formatVerifiedAuthStatusLog('expired')).toBe(
+      'Avertissement : POESESSID expiré ou ignoré par GGG (règles Ip uniquement) — poursuite en mode invité',
+    );
+    expect(formatVerifiedAuthStatusLog('none')).toBeUndefined();
+    expect(formatVerifiedAuthStatusLog('configured')).toBeUndefined();
   });
 });

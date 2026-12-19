@@ -49,7 +49,7 @@ jobs:
   meta-sync:
     name: Calibrate & publish meta-weights
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
 
     steps:
       - name: Checkout repository
@@ -81,7 +81,6 @@ jobs:
       - name: Run stratified meta-sync & rolling merge (--ci)
         id: sync
         env:
-          POE_SESSID: ${{ secrets.POE_SESSID }}
           INPUT_LEAGUE: ${{ inputs.league }}
           INPUT_TIER: ${{ inputs.tier }}
           INPUT_HIGH_MAX: ${{ inputs.high_max }}
@@ -104,6 +103,7 @@ jobs:
             "--tier" "$TIER"
             "--high-max" "$HIGH_MAX"
             "--sample-size" "$SAMPLE_SIZE"
+            "--max-wait-sec" "330"
             "--out" "meta-weights.json"
             "--report" "meta-report.md"
           )

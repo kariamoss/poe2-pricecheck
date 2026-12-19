@@ -31,6 +31,7 @@ import {
   type MetaSlotReport,
   type MetaSlotSample,
   type MetaSyncSnapshot,
+  type TradeAuthStatus,
   type TradeClientOptions,
   type TradeIndexedOption,
   type TradeLeague,
@@ -82,11 +83,43 @@ const ENDGAME_NON_RARE_SLOTS = new Set([
 ]);
 const ILVL_EXEMPT_SLOTS = NON_STRATIFIED_HIGH_SLOTS;
 
-const BATCH_MAX_WAIT_MS = 65_000;
-const BATCH_ABORT_WAIT_MS = 90_000;
+export const DEFAULT_LOCAL_MAX_WAIT_SEC = 90;
+export const DEFAULT_CI_MAX_WAIT_SEC = 330;
+export const RATE_LIMIT_LOG_THRESHOLD_MS = 15_000;
 const MIN_HITS_FOR_1DAY_INDEXED = 40;
 const MIN_HITS_FOR_HIGH_DIV_FLOOR = 15;
 export const DEFAULT_MIN_SLOTS = 15;
+
+export function resolveMetaSyncMaxWaitSec(opts: { ci?: boolean; maxWaitSec?: number }): number {
+  if (opts.maxWaitSec !== undefined && Number.isFinite(opts.maxWaitSec) && opts.maxWaitSec > 0) {
+    return opts.maxWaitSec;
+  }
+  return opts.ci ? DEFAULT_CI_MAX_WAIT_SEC : DEFAULT_LOCAL_MAX_WAIT_SEC;
+}
+
+export function formatRateLimitWaitLog(policy: string, waitMs: number): string {
+  const waitSec = Math.ceil(waitMs / 1000);
+  if (waitMs > RATE_LIMIT_LOG_THRESHOLD_MS) {
+    return `Pause rate-limit GGG (${policy}) : attente ${waitSec}s avant reprise...`;
+  }
+  return `  Pause rate-limit de ${waitSec}s...`;
+}
+
+export function formatStartupAuthBanner(hasSessionCookie: boolean): string {
+  return hasSessionCookie
+    ? 'POESESSID fourni (vérification à la 1re requête...)'
+    : 'Mode invité (sans POESESSID)';
+}
+
+export function formatVerifiedAuthStatusLog(authStatus: TradeAuthStatus): string | undefined {
+  if (authStatus === 'connected') {
+    return 'Auth vérifiée : session Account active';
+  }
+  if (authStatus === 'expired') {
+    return 'Avertissement : POESESSID expiré ou ignoré par GGG (règles Ip uniquement) — poursuite en mode invité';
+  }
+  return undefined;
+}
 
 export interface MetaSyncCliOptions {
   league?: string;
@@ -108,6 +141,7 @@ export interface MetaSyncCliOptions {
   mergeLatest?: number;
   overridesPath?: string;
   delayMs: number;
+  maxWaitSec?: number;
   fresh: boolean;
   minSlots?: number;
   ci?: boolean;
@@ -673,6 +707,7 @@ function getRateLimitAbortWaitMs(err: unknown, rateLimiter: RateLimitGuard): num
 async function waitPolitelyForRateLimit(
   rateLimiter: RateLimitGuard,
   policy: string,
+  maxWaitMs: number,
   isInterrupted: () => boolean,
 ): Promise<void> {
   const status = rateLimiter.getAggregateStatus([policy]);
@@ -680,11 +715,11 @@ async function waitPolitelyForRateLimit(
   if (waitMs <= 0) {
     return;
   }
-  if (waitMs > BATCH_ABORT_WAIT_MS) {
+  if (waitMs > maxWaitMs) {
     throw new RateLimitExceededError(policy, waitMs);
   }
   if (waitMs > 1000) {
-    console.log(`  Pause rate-limit de ${Math.ceil(waitMs / 1000)}s...`);
+    console.log(formatRateLimitWaitLog(policy, waitMs));
   }
   let remaining = waitMs + 350;
   while (remaining > 0 && !isInterrupted()) {
@@ -698,7 +733,9 @@ async function runWithBatchRateLimit<T>(
   rateLimiter: RateLimitGuard,
   policy: string,
   delayBeforeMs: number,
+  maxWaitMs: number,
   isInterrupted: () => boolean,
+  onAfterAttempt: () => void,
   fn: () => Promise<T>,
 ): Promise<T> {
   if (delayBeforeMs > 0) {
@@ -708,17 +745,20 @@ async function runWithBatchRateLimit<T>(
     throw new Error('Collecte interrompue par SIGINT.');
   }
 
-  await waitPolitelyForRateLimit(rateLimiter, policy, isInterrupted);
+  await waitPolitelyForRateLimit(rateLimiter, policy, maxWaitMs, isInterrupted);
   if (isInterrupted()) {
     throw new Error('Collecte interrompue par SIGINT.');
   }
 
   try {
-    return await fn();
+    const result = await fn();
+    onAfterAttempt();
+    return result;
   } catch (err) {
+    onAfterAttempt();
     const retryWaitMs = getRateLimitAbortWaitMs(err, rateLimiter);
-    if (retryWaitMs !== null && retryWaitMs <= BATCH_ABORT_WAIT_MS && !isInterrupted()) {
-      console.log(`  Pause rate-limit de ${Math.ceil(retryWaitMs / 1000)}s...`);
+    if (retryWaitMs !== null && retryWaitMs <= maxWaitMs && !isInterrupted()) {
+      console.log(formatRateLimitWaitLog(policy, retryWaitMs));
       let remaining = retryWaitMs + 500;
       while (remaining > 0 && !isInterrupted()) {
         const chunk = Math.min(2000, remaining);
@@ -726,7 +766,14 @@ async function runWithBatchRateLimit<T>(
         remaining -= chunk;
       }
       if (!isInterrupted()) {
-        return await fn();
+        try {
+          const retryResult = await fn();
+          onAfterAttempt();
+          return retryResult;
+        } catch (retryErr) {
+          onAfterAttempt();
+          throw retryErr;
+        }
       }
     }
     throw err;
@@ -743,10 +790,12 @@ async function fetchSampleSliceWithFallbacks(
   slotHighMaxDiv: number,
   fetchLimit: number,
   allowLowDivFallback: boolean,
+  maxWaitMs: number,
   opts: MetaSyncCliOptions,
   divineInExalted: number,
   hasPriorRequest: { value: boolean },
   isInterrupted: () => boolean,
+  onAuthChecked: () => void,
 ): Promise<{ totalHits: number; listings: TradeListing[] }> {
   const buildFor = (indexed: TradeIndexedOption, minDiv: number): TradeSearchPayload =>
     buildMetaSamplePayload(
@@ -765,7 +814,9 @@ async function fetchSampleSliceWithFallbacks(
     rateLimiter,
     DEFAULT_TRADE_SEARCH_POLICY,
     hasPriorRequest.value ? opts.delayMs : 0,
+    maxWaitMs,
     isInterrupted,
+    onAuthChecked,
     () => tradeClient.search(league, buildFor('1day', slotHighMinDiv)),
   );
   hasPriorRequest.value = true;
@@ -776,7 +827,9 @@ async function fetchSampleSliceWithFallbacks(
       rateLimiter,
       DEFAULT_TRADE_SEARCH_POLICY,
       opts.delayMs,
+      maxWaitMs,
       isInterrupted,
+      onAuthChecked,
       () => tradeClient.search(league, buildFor('3days', slotHighMinDiv)),
     );
   }
@@ -798,7 +851,9 @@ async function fetchSampleSliceWithFallbacks(
       rateLimiter,
       DEFAULT_TRADE_SEARCH_POLICY,
       opts.delayMs,
+      maxWaitMs,
       isInterrupted,
+      onAuthChecked,
       () => tradeClient.search(league, buildFor('3days', 1)),
     );
   }
@@ -817,7 +872,9 @@ async function fetchSampleSliceWithFallbacks(
       rateLimiter,
       DEFAULT_TRADE_FETCH_POLICY,
       opts.delayMs,
+      maxWaitMs,
       isInterrupted,
+      onAuthChecked,
       () => tradeClient.fetchBatch(searchRes.queryId, batchIds, 'securable'),
     );
     listings.push(...batch);
@@ -1066,9 +1123,18 @@ export async function runMetaSync(
   }
 
   // Mode collecte live résiliente & reprenable
+  const maxWaitSec = resolveMetaSyncMaxWaitSec(opts);
+  const maxWaitMs = maxWaitSec * 1000;
   const transport = new NodeHttpTransport({ userAgent: opts.userAgent });
   const cache = new JsonFileCacheStorage(opts.cacheDir);
-  const rateLimiter = new RateLimitGuard({ maxWaitMs: BATCH_MAX_WAIT_MS });
+  const rateLimiter = new RateLimitGuard({
+    maxWaitMs,
+    onWait: ({ policy, waitMs }) => {
+      if (waitMs > RATE_LIMIT_LOG_THRESHOLD_MS) {
+        console.log(formatRateLimitWaitLog(policy, waitMs));
+      }
+    },
+  });
   await deps.loadRateLimitState(opts.cacheDir, rateLimiter);
 
   let interrupted = false;
@@ -1160,12 +1226,27 @@ export async function runMetaSync(
       transport,
       rateLimiter,
       searchCacheTtlMs: 0,
-      max429RetryWaitMs: BATCH_MAX_WAIT_MS,
+      max429RetryWaitMs: maxWaitMs,
     };
     if (hasSessionCookie && sessionCookie) {
       clientOpts.sessionCookie = sessionCookie;
     }
     const tradeClient = new TradeClient(clientOpts);
+    let authStatusLogged = false;
+    const logVerifiedAuthOnce = (): void => {
+      if (authStatusLogged) {
+        return;
+      }
+      const statusMsg = formatVerifiedAuthStatusLog(tradeClient.getAuthStatus());
+      if (statusMsg) {
+        authStatusLogged = true;
+        if (tradeClient.getAuthStatus() === 'expired') {
+          console.warn(statusMsg);
+        } else {
+          console.log(statusMsg);
+        }
+      }
+    };
 
     const tierLabel =
       effectiveTier === 'stratified'
@@ -1174,11 +1255,13 @@ export async function runMetaSync(
           ? ` | Tier: premium (${opts.highMinDiv}–${opts.highMaxDiv} div, slots bas ${DEFAULT_HIGH_MIN_DIV}–${opts.highMaxDiv} div)`
           : '';
     console.log(`=== Meta-Sync PoE2 (${activeLeague}) ===`);
-    console.log(`  Auth          : ${hasSessionCookie ? 'POESESSID actif' : 'Anonyme (IP)'}`);
+    console.log(`  Auth          : ${formatStartupAuthBanner(hasSessionCookie)}`);
     console.log(
       `  Slots cibles  : ${opts.slots.length} | Sample: ${opts.sampleSize}/tranche | iLvl >= ${opts.minIlvl} | High ${opts.highMinDiv}–${opts.highMaxDiv} div${tierLabel} | Low 1–${opts.lowMaxEx} ex | 1 div = ${rates.divineInExalted.toFixed(1)} ex`,
     );
-    console.log(`  Délai requêtes: ${opts.delayMs} ms | Snapshot : ${snapshotPath}`);
+    console.log(
+      `  Délai requêtes: ${opts.delayMs} ms | Budget attente max: ${maxWaitSec}s | Snapshot : ${snapshotPath}`,
+    );
 
     const hasPriorRequest = { value: false };
     let rateLimitAborted = false;
@@ -1260,10 +1343,12 @@ export async function runMetaSync(
               slotRange.highMaxDiv,
               premiumTarget,
               false,
+              maxWaitMs,
               opts,
               rates.divineInExalted,
               hasPriorRequest,
               () => interrupted,
+              logVerifiedAuthOnce,
             );
 
             const uniquePremiumCount = Math.min(
@@ -1286,10 +1371,12 @@ export async function runMetaSync(
                 slotRange.premiumMinDiv,
                 classicFetchLimit,
                 true,
+                maxWaitMs,
                 opts,
                 rates.divineInExalted,
                 hasPriorRequest,
                 () => interrupted,
+                logVerifiedAuthOnce,
               );
               classicTotalHits = classicRes.totalHits;
               classicListings = classicRes.listings;
@@ -1316,10 +1403,12 @@ export async function runMetaSync(
               slotRange.highMaxDiv,
               opts.sampleSize,
               true,
+              maxWaitMs,
               opts,
               rates.divineInExalted,
               hasPriorRequest,
               () => interrupted,
+              logVerifiedAuthOnce,
             );
             slotSample.highTierItems = highRes.listings;
             slotSample.highTotalHits = highRes.totalHits;
@@ -1340,10 +1429,12 @@ export async function runMetaSync(
             slotRange.highMaxDiv,
             opts.sampleSize,
             true,
+            maxWaitMs,
             opts,
             rates.divineInExalted,
             hasPriorRequest,
             () => interrupted,
+            logVerifiedAuthOnce,
           );
           slotSample.lowTierItems = lowRes.listings;
           slotSample.lowTotalHits = lowRes.totalHits;
@@ -1370,7 +1461,7 @@ export async function runMetaSync(
           rateLimitAborted = true;
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(
-            `\nCooldown rate-limit > 90s sur "${slot}" (${Math.ceil(abortWaitMs / 1000)}s) : ${msg}\nProgression sauvegardée dans ${snapshotPath} (et ${latestSnapshotPath}). Relancez la même commande après expiration du cooldown pour reprendre.`,
+            `\nCooldown rate-limit > ${maxWaitSec}s sur "${slot}" (${Math.ceil(abortWaitMs / 1000)}s) : ${msg}\nProgression sauvegardée dans ${snapshotPath} (et ${latestSnapshotPath}). Relancez la même commande après expiration du cooldown pour reprendre.`,
           );
           break;
         }

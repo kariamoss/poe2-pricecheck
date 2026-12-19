@@ -30,11 +30,19 @@ interface PolicyBucketState {
   queue: Promise<void>;
 }
 
+export interface RateLimitWaitInfo {
+  policy: string;
+  waitMs: number;
+  rule?: string;
+}
+
 export interface RateLimitGuardOptions {
   /** Maximum base wait time before tripping the circuit breaker (default: 5000 ms). */
   maxWaitMs?: number;
   /** Safety margin added to any wait duration to avoid edge bans (default: 500 ms). */
   safetyMarginMs?: number;
+  /** Optional hook invoked right before sleeping for a rate-limit window. */
+  onWait?: (info: RateLimitWaitInfo) => void;
   /** Clock provider (defaults to Date.now). */
   now?: () => number;
   /** Sleep provider (defaults to global setTimeout). */
@@ -234,12 +242,14 @@ export class RateLimitGuard {
   private readonly policies = new Map<string, PolicyBucketState>();
   private readonly maxWaitMs: number;
   private readonly safetyMarginMs: number;
+  private readonly onWait: ((info: RateLimitWaitInfo) => void) | undefined;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: RateLimitGuardOptions = {}) {
     this.maxWaitMs = options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
     this.safetyMarginMs = options.safetyMarginMs ?? DEFAULT_SAFETY_MARGIN_MS;
+    this.onWait = options.onWait;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
   }
@@ -715,6 +725,13 @@ export class RateLimitGuard {
         throw new RateLimitExceededError(policy, waitWithMarginMs, blockingRule);
       }
 
+      if (this.onWait) {
+        const info: RateLimitWaitInfo = { policy, waitMs: waitWithMarginMs };
+        if (blockingRule !== undefined) {
+          info.rule = blockingRule;
+        }
+        this.onWait(info);
+      }
       await this.sleepAbortable(waitWithMarginMs, signal);
     }
   }

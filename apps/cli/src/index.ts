@@ -22,8 +22,10 @@ import {
 import { JsonFileCacheStorage, NodeHttpTransport } from '@poe2-pricecheck/core/node';
 
 import {
+  DEFAULT_CI_MAX_WAIT_SEC,
   DEFAULT_HIGH_MAX_DIV,
   DEFAULT_HIGH_MIN_DIV,
+  DEFAULT_LOCAL_MAX_WAIT_SEC,
   DEFAULT_MAX_AGE_DAYS,
   DEFAULT_META_SYNC_SLOTS,
   DEFAULT_PREMIUM_MIN_DIV,
@@ -85,6 +87,7 @@ interface CliOptions {
   mergeLatest?: number;
   overridesPath?: string;
   delayMs: number;
+  maxWaitSec?: number;
   fresh: boolean;
   minSlots: number;
   ci: boolean;
@@ -128,6 +131,7 @@ function parseArgs(argv: string[]): CliOptions {
   let mergeLatest: number | undefined;
   let overridesPath: string | undefined;
   let delayMs = 2500;
+  let maxWaitSec: number | undefined;
   let fresh = false;
   let minSlots = 15;
   let ci = false;
@@ -228,6 +232,8 @@ function parseArgs(argv: string[]): CliOptions {
       overridesPath = args[++i]!;
     } else if (arg === '--delay-ms' && args[i + 1]) {
       delayMs = parsePositiveNumber(args[++i]!, '--delay-ms', true);
+    } else if (arg === '--max-wait-sec' && args[i + 1]) {
+      maxWaitSec = parsePositiveNumber(args[++i]!, '--max-wait-sec');
     } else if (arg === '--min-slots' && args[i + 1]) {
       minSlots = Math.max(1, Math.floor(parsePositiveNumber(args[++i]!, '--min-slots')));
     } else if (arg === '--ci') {
@@ -274,6 +280,7 @@ function parseArgs(argv: string[]): CliOptions {
   if (mergeSnapshots !== undefined) opts.mergeSnapshots = mergeSnapshots;
   if (mergeLatest !== undefined) opts.mergeLatest = mergeLatest;
   if (overridesPath !== undefined) opts.overridesPath = overridesPath;
+  if (maxWaitSec !== undefined) opts.maxWaitSec = maxWaitSec;
   return opts;
 }
 
@@ -714,10 +721,10 @@ Commandes:
             [--min-ilvl <n>] [--sample-size <n>] [--min-slots <n>] [--max-age-days <n>] [--ci]
             [--out <chemin>] [--report <chemin>] [--from-snapshot <chemin>]
             [--from-snapshots <a.json,b.json,...>] [--merge-latest <N>]
-            [--merge-snapshots <a.json,b.json>] [--delay-ms <n>]
+            [--merge-snapshots <a.json,b.json>] [--delay-ms <n>] [--max-wait-sec <n>]
             [--overrides <chemin>] [--fresh|--refresh]
       Calibre meta-weights.json et génère meta-report.md à partir du marché Trade2 (ou de snapshots hors ligne).
-      Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}.
+      Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}, --max-wait-sec ${DEFAULT_LOCAL_MAX_WAIT_SEC} (${DEFAULT_CI_MAX_WAIT_SEC} en --ci).
       Mode --tier stratified : moitié Classique (${DEFAULT_HIGH_MIN_DIV}–${DEFAULT_PREMIUM_MIN_DIV} div) + moitié Premium (${DEFAULT_PREMIUM_MIN_DIV}–${DEFAULT_HIGH_MAX_DIV} div) avec backfill automatique sur gear/bijoux/joyaux.
 `);
 }
@@ -763,6 +770,7 @@ async function main(): Promise<void> {
     if (opts.mergeSnapshots !== undefined) metaOpts.mergeSnapshots = opts.mergeSnapshots;
     if (opts.mergeLatest !== undefined) metaOpts.mergeLatest = opts.mergeLatest;
     if (opts.overridesPath !== undefined) metaOpts.overridesPath = opts.overridesPath;
+    if (opts.maxWaitSec !== undefined) metaOpts.maxWaitSec = opts.maxWaitSec;
     await runMetaSync(metaOpts, {
       loadRateLimitState,
       saveRateLimitState,

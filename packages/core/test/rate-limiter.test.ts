@@ -356,4 +356,39 @@ describe('RateLimitGuard', () => {
       policy: 'trade-search-request-limit',
     });
   });
+
+  it('invokes onWait and waits cleanly for a 144s GGG fetch window under a 330s budget', async () => {
+    const clock = createFakeClock(5_000_000);
+    const waitEvents: Array<{ policy: string; waitMs: number; rule?: string }> = [];
+    const guard = new RateLimitGuard({
+      maxWaitMs: 330_000,
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+      onWait: (info) => waitEvents.push(info),
+    });
+
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-fetch-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '50:300:600',
+          'x-rate-limit-ip-state': '49:300:0',
+        },
+      },
+      'trade-fetch-request-limit',
+    );
+    // Advance 156s so remaining window is ~144s
+    clock.advance(156_000);
+
+    await guard.acquire('trade-fetch-request-limit');
+
+    expect(waitEvents).toHaveLength(1);
+    expect(waitEvents[0]!.policy).toBe('trade-fetch-request-limit');
+    expect(waitEvents[0]!.rule).toBe('Ip');
+    expect(waitEvents[0]!.waitMs).toBeGreaterThanOrEqual(144_000);
+    expect(clock.sleptMs).toHaveLength(1);
+  });
 });
