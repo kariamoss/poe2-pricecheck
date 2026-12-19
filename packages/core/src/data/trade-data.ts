@@ -162,10 +162,12 @@ export class TradeDataLoader {
     data: TradeDataBundle;
     sources: Record<TradeDataEndpoint, LoadSource>;
   }> {
-    const leaguesRes = await this.loadLeagues(options);
-    const statsRes = await this.loadStats(options);
-    const itemsRes = await this.loadItems(options);
-    const staticRes = await this.loadStatic(options);
+    const [leaguesRes, statsRes, itemsRes, staticRes] = await Promise.all([
+      this.loadLeagues(options),
+      this.loadStats(options),
+      this.loadItems(options),
+      this.loadStatic(options),
+    ]);
 
     return {
       data: {

@@ -6,8 +6,8 @@ import {
   TradeClient,
   TradeClientError,
   TradeDataLoader,
-  buildTradeQuery,
   buildRecombinatorTradeQueryOptions,
+  buildTradeQuery,
   buildWellSimulatedOverrides,
   checkRecombinatorCompatibility,
   estimateDirectCurrencyPrice,
@@ -15,11 +15,16 @@ import {
   evaluateRecombinatorCombo,
   evaluateWellOfSoulsOptions,
   extractRecombinatorModPools,
+  isAbortError,
   parsePoE2Item,
   rankItemMods,
   runSearchLadder,
+  sanitizePoeSessId,
   suggestRecombinatorCombos,
+  throwIfAborted,
+  toBestCurrency,
   validateMetaWeights,
+  type AppliedFilterSummary,
   type BuildTradeQueryOptions,
   type CurrencyRatesSnapshot,
   type DirectCurrencyEstimate,
@@ -35,11 +40,13 @@ import {
   type RecombinatorSuggestion,
   type SearchLadderResult,
   type SerializedRateLimitState,
+  type TradeAuthStatus,
   type TradeDataBundle,
   type TradeIndexedOption,
   type TradeLeague,
   type TradePriceOption,
   type TradeRarityOption,
+  type TradeSearchReadyInfo,
   type TradeSearchStatus,
   type WellOfSoulsEvaluation,
   type WellOfSoulsOption,
@@ -75,6 +82,8 @@ export interface RateLimitSnapshot {
   maxUtilization: number;
   cooldownMs: number;
   tiers?: ReturnType<TradeClient['getRateLimitStatus']>['tiers'];
+  /** Passive Trade2 session authentication status (0 extra requests) */
+  authStatus?: TradeAuthStatus;
   /** Timestamp (ms) when cooldownMs was sampled */
   capturedAtMs?: number;
   /** Timestamp (ms) of the latest active Trade2 HTTP hit / response */
@@ -162,6 +171,31 @@ export interface RecombinatorPairAnalysis {
   suggestions: RecombinatorSuggestion[];
 }
 
+export interface ProvisionalNinjaEstimate {
+  amountExalted: number;
+  displayPrice: string;
+}
+
+export interface PricecheckParsedInfo {
+  item: ParsedItem;
+  ranking: ItemRankingResult;
+  mode: 'direct-currency' | 'trade-search';
+  plannedFilters: AppliedFilterSummary[];
+  searchParams: PricecheckOutcome['searchParams'];
+  league: string;
+  rates: CurrencyRatesSnapshot;
+  staticData: TradeDataBundle['static'];
+  provisionalEstimate?: ProvisionalNinjaEstimate;
+}
+
+export interface PricecheckProgressCallbacks {
+  signal?: AbortSignal;
+  /** Step 1 (< 15 ms, synchronous right after parsePoE2Item + rankItemMods) */
+  onParsed?: (info: PricecheckParsedInfo) => void;
+  /** Step 2 (~3.2 s, right after /api/trade2/search resolves before /fetch) */
+  onSearchReady?: (info: TradeSearchReadyInfo) => void;
+}
+
 export interface PricecheckOutcome {
   item: ParsedItem;
   ranking: ItemRankingResult;
@@ -229,6 +263,35 @@ function selectActiveLeague(leagues: TradeLeague[], preferredId?: string): strin
   return preferred?.id ?? leagues[0]?.id ?? 'Standard';
 }
 
+function lookupProvisionalUniqueEstimate(
+  item: ParsedItem,
+  rates: CurrencyRatesSnapshot,
+): ProvisionalNinjaEstimate | undefined {
+  if (!item.isUnique) {
+    return undefined;
+  }
+  const candidates = [item.name, item.typeLine]
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .flatMap((raw) => {
+      const lower = raw.trim().toLowerCase();
+      const slug = lower
+        .replace(/['’]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      return slug && slug !== lower ? [lower, slug] : [lower];
+    });
+
+  for (const key of candidates) {
+    const val = rates.ratesInExalted[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      const best = toBestCurrency(val, rates);
+      const displayPrice = `~${formatAmountNumber(best.rawAmount, best.currency)} ${formatShortCurrency(best.currency)}`;
+      return { amountExalted: val, displayPrice };
+    }
+  }
+  return undefined;
+}
+
 export class OverlayPricecheckService {
   private readonly transport = new TauriHttpTransport();
   private readonly cache = new TauriCacheStorage();
@@ -258,14 +321,19 @@ export class OverlayPricecheckService {
   }
 
   private createTradeClient(sessionCookie: string | undefined): TradeClient {
+    const cleanSess = sanitizePoeSessId(sessionCookie);
     const opts: ConstructorParameters<typeof TradeClient>[0] = {
       transport: this.transport,
       rateLimiter: this.rateLimiter,
     };
-    if (sessionCookie) {
-      opts.sessionCookie = sessionCookie;
+    if (cleanSess) {
+      opts.sessionCookie = cleanSess;
     }
     return new TradeClient(opts);
+  }
+
+  getAuthStatus(): TradeAuthStatus {
+    return this.tradeClient.getAuthStatus();
   }
 
   getSettings(): UserSettings {
@@ -311,6 +379,7 @@ export class OverlayPricecheckService {
     }
     return {
       ...status,
+      authStatus: this.tradeClient.getAuthStatus(),
       capturedAtMs: nowMs,
       ...(lastHttpAtMs !== undefined ? { lastHttpAtMs } : {}),
     };
@@ -898,13 +967,60 @@ export class OverlayPricecheckService {
     }
   }
 
+  async loadMoreListings(
+    outcome: PricecheckOutcome,
+    signal?: AbortSignal,
+  ): Promise<PricecheckOutcome | null> {
+    const queryId = outcome.ladder.queryId;
+    const remainingIds = outcome.ladder.remainingResultIds;
+    if (!queryId || !remainingIds || remainingIds.length === 0) {
+      return null;
+    }
+
+    try {
+      const more = await this.tradeClient.fetchMore(
+        queryId,
+        remainingIds,
+        outcome.ladder.status,
+        signal ? { signal } : {},
+      );
+      const mergedListings = [...outcome.ladder.listings, ...more.listings];
+      const nextLadder: SearchLadderResult = {
+        ...outcome.ladder,
+        listings: mergedListings,
+        remainingResultIds: more.remainingResultIds,
+      };
+      const nextEstimate = estimatePrice(mergedListings, outcome.rates, {
+        item: outcome.item,
+        status: nextLadder.status,
+        totalHits: nextLadder.totalHits,
+        ladderStep: nextLadder.ladderStep,
+        appliedFilters: nextLadder.appliedFilters,
+        ranking: outcome.ranking,
+        staticData: outcome.staticData,
+      });
+
+      return {
+        ...outcome,
+        ladder: nextLadder,
+        estimate: nextEstimate,
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    } finally {
+      await this.persistRateLimitState();
+    }
+  }
+
   async priceItem(
     rawText: string,
     params: InteractiveSearchParams = {},
+    callbacks?: PricecheckProgressCallbacks,
   ): Promise<PricecheckOutcome> {
+    throwIfAborted(callbacks?.signal);
     if (!this.tradeData || !this.statMatcher || !this.rates) {
       await this.initialize(false);
     }
+    throwIfAborted(callbacks?.signal);
 
     const statMatcher = this.statMatcher;
     if (!statMatcher) {
@@ -913,19 +1029,22 @@ export class OverlayPricecheckService {
 
     const item = parsePoE2Item(rawText, statMatcher);
     const ranking = this.rerankItem(item);
-    return this.repriceItem(item, ranking, params);
+    return this.repriceItem(item, ranking, params, callbacks);
   }
 
   async repriceItem(
     item: ParsedItem,
     ranking: ItemRankingResult,
     params: InteractiveSearchParams = {},
+    callbacks?: PricecheckProgressCallbacks,
   ): Promise<PricecheckOutcome> {
     const startedAt = performance.now();
+    throwIfAborted(callbacks?.signal);
 
     if (!this.tradeData || !this.statMatcher || !this.rates) {
       await this.initialize(false);
     }
+    throwIfAborted(callbacks?.signal);
 
     const tradeData = this.tradeData;
     const rates = this.rates;
@@ -958,6 +1077,34 @@ export class OverlayPricecheckService {
       queryOptions.maxRequiredLevel = params.maxRequiredLevel;
     }
 
+    const searchParams: PricecheckOutcome['searchParams'] = {
+      status,
+      priceOption,
+      indexed,
+      fuzzyPct,
+      forceSearch,
+      ...(params.rarityOption !== undefined ? { rarityOption: params.rarityOption } : {}),
+    };
+
+    const planned = buildTradeQuery(item, ranking, {
+      ...queryOptions,
+      allowWeight2: false,
+    });
+    const provisionalEstimate = lookupProvisionalUniqueEstimate(item, rates);
+
+    // Step 1 (< 15 ms): notify UI immediately before any network round-trip
+    callbacks?.onParsed?.({
+      item,
+      ranking,
+      mode: planned.mode,
+      plannedFilters: planned.appliedFilters,
+      searchParams,
+      league: this.activeLeague,
+      rates,
+      staticData: tradeData.static,
+      ...(provisionalEstimate !== undefined ? { provisionalEstimate } : {}),
+    });
+
     try {
       let ladder: SearchLadderResult;
       let searchError: SearchErrorInfo | undefined;
@@ -969,22 +1116,25 @@ export class OverlayPricecheckService {
           league: this.activeLeague,
           client: this.tradeClient,
           queryOptions,
+          ...(callbacks?.signal ? { signal: callbacks.signal } : {}),
+          ...(callbacks?.onSearchReady ? { onSearchReady: callbacks.onSearchReady } : {}),
         });
       } catch (err) {
-        const fallbackBuilt = buildTradeQuery(item, ranking, {
-          ...queryOptions,
-          allowWeight2: false,
-        });
+        if (isAbortError(err)) {
+          throw err;
+        }
         ladder = {
-          mode: fallbackBuilt.mode,
+          mode: planned.mode,
           status,
           listings: [],
           totalHits: 0,
           ladderStep: 1,
-          appliedFilters: fallbackBuilt.appliedFilters,
+          appliedFilters: planned.appliedFilters,
         };
         searchError = formatTradeSearchError(err);
       }
+
+      throwIfAborted(callbacks?.signal);
 
       const baseOutcome: PricecheckOutcome = {
         item,
@@ -994,14 +1144,7 @@ export class OverlayPricecheckService {
         rates,
         staticData: tradeData.static,
         elapsedMs: Math.round(performance.now() - startedAt),
-        searchParams: {
-          status,
-          priceOption,
-          indexed,
-          fuzzyPct,
-          forceSearch,
-          ...(params.rarityOption !== undefined ? { rarityOption: params.rarityOption } : {}),
-        },
+        searchParams,
         rateLimit: this.getRateLimitSnapshot(),
         ...(searchError !== undefined ? { searchError } : {}),
       };
@@ -1029,7 +1172,9 @@ export class OverlayPricecheckService {
 
       return baseOutcome;
     } finally {
-      await this.persistRateLimitState();
+      if (!callbacks?.signal?.aborted) {
+        await this.persistRateLimitState();
+      }
     }
   }
 }

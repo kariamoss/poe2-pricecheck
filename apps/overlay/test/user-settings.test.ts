@@ -102,4 +102,20 @@ describe('user-settings MetaWeights & remote URL validation', () => {
       showDetailedAffixBar: true,
     });
   });
+
+  it('sanitizes malformed POESESSID values on save/load and omits empty values', () => {
+    expect(
+      sanitizeUserSettings({
+        ...DEFAULT_USER_SETTINGS,
+        poeSessId: '  "Cookie: POESESSID=POESESSID=abc123; path=/"  ',
+      }).poeSessId,
+    ).toBe('abc123');
+
+    expect(
+      sanitizeUserSettings({
+        ...DEFAULT_USER_SETTINGS,
+        poeSessId: 'POESESSID= ; foo=bar',
+      }).poeSessId,
+    ).toBeUndefined();
+  });
 });

@@ -184,3 +184,22 @@ export function EditPencilIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function LockIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 11, props)}>
+      <rect width="14" height="10" x="5" y="11" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+export function LockOffIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 11, props)}>
+      <rect width="14" height="10" x="5" y="11" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 6.7-2.9" />
+      <path d="M3 3l18 18" />
+    </svg>
+  );
+}

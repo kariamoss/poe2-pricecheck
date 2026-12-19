@@ -329,4 +329,62 @@ Desecrated Prefix`;
     expect(formatAgeExact(2.25)).toBe('2h 15m');
     expect(formatAgeExact(27)).toBe('1j 3h');
   });
+
+  it('badges "Grants Skill: ..." lines as Skill (implicit style) instead of generic Mod', () => {
+    const skillMatcher = new StatMatcher([
+      ...TEST_STATS,
+      {
+        id: 'skill',
+        entries: [
+          {
+            id: 'skill.stat_skeletal_warrior',
+            text: 'Grants Skill: Level # Skeletal Warrior',
+            type: 'skill',
+          },
+        ],
+      },
+    ]);
+    const rawSceptre = `Item Class: Sceptres
+Rarity: Rare
+Spirit Call
+Rattling Sceptre
+--------
+Item Level: 75
+--------
+Grants Skill: Level 12 Skeletal Warrior
+--------
+{ Prefix Modifier "Vigorous" (Tier: 1) — Life }
++90(85-99) to maximum Life`;
+
+    const item = parsePoE2Item(rawSceptre, skillMatcher);
+    const ranking = rankItemMods(item);
+    const built = buildTradeQuery(item, ranking, { allowWeight2: false });
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+
+    const skillRow = rows.find((r) => r.group === 'mod' && r.label.startsWith('Grants Skill:'));
+    expect(skillRow).toBeDefined();
+    expect(skillRow?.badge).toEqual({ text: 'Skill', variant: 'implicit' });
+
+    // Also verify when parsed with an untiered generic section (e.g. explicit)
+    const fallbackItem = {
+      ...item,
+      mods: [
+        ...item.mods.filter((m) => !m.rawText.startsWith('Grants Skill:')),
+        {
+          id: 'mod:99:0',
+          affixGroupId: 99,
+          section: 'explicit' as const,
+          tags: [],
+          rawText: 'Grants Skill: Level 10 Fireball',
+          statMatch: null,
+          unmet: false,
+        },
+      ],
+    };
+    const fallbackRows = buildInitialFilterRows(fallbackItem, rankItemMods(fallbackItem), [], 0);
+    const fallbackSkillRow = fallbackRows.find(
+      (r) => r.group === 'mod' && r.label === 'Grants Skill: Level 10 Fireball',
+    );
+    expect(fallbackSkillRow?.badge).toEqual({ text: 'Skill', variant: 'implicit' });
+  });
 });

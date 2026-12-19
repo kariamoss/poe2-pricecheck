@@ -1,4 +1,11 @@
-import { normalizeHeaders, type HttpRequest, type HttpResponse, type HttpTransport } from '../net/http-transport.js';
+import {
+  HttpAbortedError,
+  normalizeHeaders,
+  throwIfAborted,
+  type HttpRequest,
+  type HttpResponse,
+  type HttpTransport,
+} from '../net/http-transport.js';
 
 export interface NodeHttpTransportOptions {
   /** Custom User-Agent header (recommended by GGG: `OAuth <app>/<version>`) */
@@ -29,8 +36,17 @@ export class NodeHttpTransport implements HttpTransport {
   }
 
   async request(req: HttpRequest): Promise<HttpResponse> {
+    throwIfAborted(req.signal);
+
     const timeoutMs = req.timeoutMs ?? this.defaultTimeoutMs;
     const controller = new AbortController();
+    let abortedByCaller = false;
+    const onExternalAbort = () => {
+      abortedByCaller = true;
+      controller.abort();
+    };
+    req.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const headers: Record<string, string> = {
@@ -51,6 +67,9 @@ export class NodeHttpTransport implements HttpTransport {
 
       const res = await this.fetchImpl(req.url, init);
       const body = await res.text();
+      if (abortedByCaller || req.signal?.aborted) {
+        throw new HttpAbortedError();
+      }
       const responseHeaders: Record<string, string> = {};
       res.headers.forEach((value, key) => {
         responseHeaders[key.toLowerCase()] = value;
@@ -61,8 +80,14 @@ export class NodeHttpTransport implements HttpTransport {
         headers: responseHeaders,
         body,
       };
+    } catch (err) {
+      if (abortedByCaller || req.signal?.aborted) {
+        throw new HttpAbortedError();
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
+      req.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }

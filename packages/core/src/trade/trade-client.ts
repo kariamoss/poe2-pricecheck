@@ -1,7 +1,14 @@
-import { normalizeHeaders, type HttpRequest, type HttpTransport } from '../net/http-transport.js';
+import {
+  normalizeHeaders,
+  throwIfAborted,
+  type HttpAbortSignal,
+  type HttpRequest,
+  type HttpTransport,
+} from '../net/http-transport.js';
 import {
   RateLimitExceededError,
   RateLimitGuard,
+  detectRateLimitAuthSignal,
   type RateLimitTierSummary,
 } from '../net/rate-limiter.js';
 import type { TradeSearchPayload, TradeSearchStatus } from './query-builder.js';
@@ -88,13 +95,36 @@ export interface TradeSearchResponse {
   inexact?: boolean;
 }
 
+export interface TradeSearchReadyInfo {
+  queryId: string;
+  totalHits: number;
+  tradeUrl: string;
+  resultIds: string[];
+  remainingResultIds: string[];
+  fromCache: boolean;
+}
+
+export interface TradeRequestOptions {
+  signal?: HttpAbortSignal;
+}
+
+export interface TradeSearchAndFetchOptions {
+  signal?: HttpAbortSignal;
+  /** Fired immediately after `/api/trade2/search` resolves (before `/api/trade2/fetch`). */
+  onSearchReady?: (info: TradeSearchReadyInfo) => void;
+}
+
 export interface TradeSearchAndFetchResult {
   queryId: string;
   totalHits: number;
   listings: TradeListing[];
   tradeUrl: string;
+  /** Remaining result IDs returned by `/search` that were not yet fetched (for on-demand pagination). */
+  remainingResultIds?: string[];
   fromCache?: boolean;
 }
+
+export type TradeAuthStatus = 'none' | 'configured' | 'connected' | 'expired';
 
 export interface TradeRateLimitStatus {
   searchUtilization: number;
@@ -102,6 +132,7 @@ export interface TradeRateLimitStatus {
   maxUtilization: number;
   cooldownMs: number;
   tiers: RateLimitTierSummary[];
+  authStatus?: TradeAuthStatus;
 }
 
 export interface TradeClientOptions {
@@ -113,13 +144,15 @@ export interface TradeClientOptions {
   fetchPolicy?: string;
   /** Optional PoE session cookie (`POESESSID=...` or raw token) enabling authenticated Trade2 features (`weight2`) */
   sessionCookie?: string;
-  /** Fetch a 2nd batch of 10 (non-securable only) when totalHits >= this threshold (default: 15) */
+  /** Optional opt-in to fetch a 2nd batch of 10 in non-securable mode (default: false — 1 batch of 10 for all modes) */
+  autoFetchSecondBatch?: boolean;
+  /** Fetch a 2nd batch of 10 (only when `autoFetchSecondBatch: true`) when totalHits >= this threshold (default: 15) */
   secondBatchMinTotal?: number;
   /** Maximum fetch bucket utilization allowed before skipping the 2nd batch (default: 0.6) */
   secondBatchMaxUtilization?: number;
   /** Maximum Retry-After ms on HTTP 429 eligible for 1 automatic retry (default: 5000) */
   max429RetryWaitMs?: number;
-  /** In-memory LRU search cache TTL in ms (default: 90_000 = 90s; 0 disables cache) */
+  /** In-memory LRU search cache TTL in ms (default: 300_000 = 5 min; 0 disables cache) */
   searchCacheTtlMs?: number;
   /** In-memory LRU search cache capacity (default: 25) */
   searchCacheMaxEntries?: number;
@@ -720,15 +753,59 @@ export function buildTrade2WebUrl(
   return `${cleanBase}/trade2/search/poe2/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`;
 }
 
-function normalizeSessionCookie(raw: string | undefined): string | undefined {
+function stripWrappingQuotes(value: string): string {
+  let out = value.trim();
+  while (
+    out.length >= 2 &&
+    ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'")))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
+/**
+ * Clean a user-provided `POESESSID` value: trims whitespace and surrounding quotes,
+ * strips an optional `Cookie:` prefix and one or more `POESESSID=` prefixes,
+ * and cuts at the first `;` to avoid sending malformed `Cookie: POESESSID=POESESSID=...`.
+ */
+export function sanitizePoeSessId(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
   }
-  const trimmed = raw.trim();
-  if (!trimmed) {
+  let cleaned = stripWrappingQuotes(raw);
+  if (!cleaned) {
     return undefined;
   }
-  return /^POESESSID=/i.test(trimmed) ? trimmed : `POESESSID=${trimmed}`;
+  if (/^cookie\s*:/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^cookie\s*:/i, '').trim();
+  }
+  const semiIdx = cleaned.indexOf(';');
+  if (semiIdx !== -1) {
+    cleaned = cleaned.slice(0, semiIdx).trim();
+  }
+  cleaned = stripWrappingQuotes(cleaned);
+  while (/^POESESSID\s*=/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^POESESSID\s*=/i, '').trim();
+    cleaned = stripWrappingQuotes(cleaned);
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function normalizeSessionCookie(raw: string | undefined): string | undefined {
+  const id = sanitizePoeSessId(raw);
+  return id ? `POESESSID=${id}` : undefined;
+}
+
+/**
+ * Detect HTTP 400 errors returned by GGG Trade2 when a query is too complex for an
+ * anonymous/guest session (including silently rejected or expired `POESESSID` cookies).
+ */
+export function isAuthOrComplexity400Error(
+  status: number | undefined,
+  message: string,
+): boolean {
+  return status === 400 && /log\s*in|logged\s*in|complex|too\s+many/i.test(message);
 }
 
 /**
@@ -747,12 +824,12 @@ interface SearchCacheEntry {
   result: TradeSearchAndFetchResult;
 }
 
-const DEFAULT_SEARCH_CACHE_TTL_MS = 90_000;
+const DEFAULT_SEARCH_CACHE_TTL_MS = 300_000;
 const DEFAULT_SEARCH_CACHE_MAX_ENTRIES = 25;
 
 /**
  * Official PoE2 Trade2 API client wrapping `HttpTransport` with `RateLimitGuard`
- * and an in-memory LRU cache (TTL 90s, 25 entries max).
+ * and an in-memory LRU cache (TTL 300s / 5 min, 25 entries max).
  */
 export class TradeClient {
   private readonly rawTransport: HttpTransport;
@@ -762,6 +839,7 @@ export class TradeClient {
   private readonly searchPolicy: string;
   private readonly fetchPolicy: string;
   private readonly normalizedSessionCookie: string | undefined;
+  private readonly autoFetchSecondBatch: boolean;
   private readonly secondBatchMinTotal: number;
   private readonly secondBatchMaxUtilization: number;
   private readonly searchCacheTtlMs: number;
@@ -770,6 +848,7 @@ export class TradeClient {
   private readonly searchCache = new Map<string, SearchCacheEntry>();
   private lastObservedSearchPolicy: string;
   private lastObservedFetchPolicy: string;
+  private authStatus: TradeAuthStatus;
 
   constructor(options: TradeClientOptions) {
     this.rawTransport = options.transport;
@@ -778,8 +857,10 @@ export class TradeClient {
     this.searchPolicy = options.searchPolicy ?? DEFAULT_TRADE_SEARCH_POLICY;
     this.fetchPolicy = options.fetchPolicy ?? DEFAULT_TRADE_FETCH_POLICY;
     this.normalizedSessionCookie = normalizeSessionCookie(options.sessionCookie);
+    this.authStatus = this.normalizedSessionCookie !== undefined ? 'configured' : 'none';
     this.lastObservedSearchPolicy = this.searchPolicy;
     this.lastObservedFetchPolicy = this.fetchPolicy;
+    this.autoFetchSecondBatch = options.autoFetchSecondBatch ?? false;
     this.secondBatchMinTotal = options.secondBatchMinTotal ?? 15;
     this.secondBatchMaxUtilization = options.secondBatchMaxUtilization ?? 0.6;
     this.searchCacheTtlMs = options.searchCacheTtlMs ?? DEFAULT_SEARCH_CACHE_TTL_MS;
@@ -799,6 +880,40 @@ export class TradeClient {
 
   hasSessionCookie(): boolean {
     return this.normalizedSessionCookie !== undefined;
+  }
+
+  getAuthStatus(): TradeAuthStatus {
+    return this.authStatus;
+  }
+
+  markAuthExpired(): void {
+    if (this.hasSessionCookie()) {
+      this.authStatus = 'expired';
+    }
+  }
+
+  private updateAuthStatusFromResponse(
+    endpoint: 'search' | 'fetch',
+    status: number,
+    headers: Record<string, string>,
+    errorMessage = '',
+  ): void {
+    if (!this.hasSessionCookie()) {
+      this.authStatus = 'none';
+      return;
+    }
+    const signal = detectRateLimitAuthSignal(headers);
+    if (signal === 'account') {
+      this.authStatus = 'connected';
+      return;
+    }
+    if (status === 200 && signal === 'ip') {
+      this.authStatus = 'expired';
+      return;
+    }
+    if (endpoint === 'search' && isAuthOrComplexity400Error(status, errorMessage)) {
+      this.authStatus = 'expired';
+    }
   }
 
   getSearchBucketUtilization(): number {
@@ -841,6 +956,7 @@ export class TradeClient {
       maxUtilization,
       cooldownMs,
       tiers: globalStatus.tiers,
+      authStatus: this.authStatus,
     };
   }
 
@@ -864,9 +980,14 @@ export class TradeClient {
     return `HTTP 429 from ${url}${apiMsg}`;
   }
 
-  async search(league: string, payload: TradeSearchPayload): Promise<TradeSearchResponse> {
+  async search(
+    league: string,
+    payload: TradeSearchPayload,
+    options: TradeRequestOptions = {},
+  ): Promise<TradeSearchResponse> {
+    throwIfAborted(options.signal);
     const url = `${this.baseUrl}/api/trade2/search/${encodeURIComponent(league)}`;
-    const response = await this.guardedTransport.request({
+    const req: HttpRequest = {
       method: 'POST',
       url,
       headers: this.buildHeaders({
@@ -874,7 +995,11 @@ export class TradeClient {
         accept: 'application/json',
       }),
       body: JSON.stringify(payload),
-    });
+    };
+    if (options.signal) {
+      req.signal = options.signal;
+    }
+    const response = await this.guardedTransport.request(req);
 
     const headers = normalizeHeaders(response.headers);
     const headerPolicy = headers['x-rate-limit-policy']?.trim();
@@ -903,6 +1028,7 @@ export class TradeClient {
     if (response.status < 200 || response.status >= 300) {
       const apiMsg =
         typeof parsed?.error?.message === 'string' ? `: ${parsed.error.message}` : '';
+      this.updateAuthStatusFromResponse('search', response.status, headers, apiMsg);
       if (response.status === 429) {
         throw new TradeClientError(
           'search',
@@ -916,6 +1042,8 @@ export class TradeClient {
         response.status,
       );
     }
+
+    this.updateAuthStatusFromResponse('search', response.status, headers);
 
     if (
       typeof parsed?.id !== 'string' ||
@@ -945,20 +1073,26 @@ export class TradeClient {
     queryId: string,
     itemIds: string[],
     searchStatus: TradeSearchStatus = 'securable',
+    options: TradeRequestOptions = {},
   ): Promise<TradeListing[]> {
     if (itemIds.length === 0) {
       return [];
     }
+    throwIfAborted(options.signal);
 
     const idsSlice = itemIds.slice(0, 10);
     const url = `${this.baseUrl}/api/trade2/fetch/${idsSlice.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-    const response = await this.guardedTransport.request({
+    const req: HttpRequest = {
       method: 'GET',
       url,
       headers: this.buildHeaders({
         accept: 'application/json',
       }),
-    });
+    };
+    if (options.signal) {
+      req.signal = options.signal;
+    }
+    const response = await this.guardedTransport.request(req);
 
     const headers = normalizeHeaders(response.headers);
     const headerPolicy = headers['x-rate-limit-policy']?.trim();
@@ -987,6 +1121,7 @@ export class TradeClient {
     if (response.status < 200 || response.status >= 300) {
       const apiMsg =
         typeof parsed?.error?.message === 'string' ? `: ${parsed.error.message}` : '';
+      this.updateAuthStatusFromResponse('fetch', response.status, headers, apiMsg);
       if (response.status === 429) {
         throw new TradeClientError(
           'fetch',
@@ -1000,6 +1135,8 @@ export class TradeClient {
         response.status,
       );
     }
+
+    this.updateAuthStatusFromResponse('fetch', response.status, headers);
 
     if (!Array.isArray(parsed?.result)) {
       throw new TradeClientError(
@@ -1022,16 +1159,40 @@ export class TradeClient {
   }
 
   /**
-   * Execute `POST /api/trade2/search/<league>` and fetch 10 listings by default.
-   * - Serves from the 90s in-memory LRU cache (`fromCache: true`) when an identical query was recently executed.
-   * - In `securable` mode, fetches a single batch of 10 listings to halve fetch quota usage.
-   * - For `online`/`any`, fetches a 2nd batch of 10 ONLY when `totalHits >= 15` and `getFetchBucketUtilization() < 0.6`.
-   * If batch 2 hits rate-limit / 429, returns the 10 listings from batch 1 cleanly.
+   * Fetch the next batch of up to 10 listings for an existing search `queryId`.
+   */
+  async fetchMore(
+    queryId: string,
+    remainingIds: readonly string[],
+    searchStatus: TradeSearchStatus = 'securable',
+    options: TradeRequestOptions = {},
+  ): Promise<{ listings: TradeListing[]; remainingResultIds: string[] }> {
+    const nextBatch = remainingIds.slice(0, 10);
+    if (nextBatch.length === 0) {
+      return { listings: [], remainingResultIds: [] };
+    }
+    const listings = await this.fetchBatch(queryId, nextBatch, searchStatus, options);
+    return {
+      listings,
+      remainingResultIds: remainingIds.slice(10),
+    };
+  }
+
+  /**
+   * Execute `POST /api/trade2/search/<league>` and fetch a single batch of 10 listings by default.
+   * - Serves from the 300s (5 min) in-memory LRU cache (`fromCache: true`) when an identical query was recently executed.
+   * - Fires `options.onSearchReady` immediately after `/search` resolves (before `/fetch`).
+   * - Fetches strictly 1 batch of 10 listings by default (even for `online`/`any`) and exposes `remainingResultIds`
+   *   so callers can load additional batches on demand (`fetchMore`).
+   * - If `autoFetchSecondBatch: true` is opted in, fetches a 2nd batch of 10 for `online`/`any` when
+   *   `totalHits >= secondBatchMinTotal` and `getFetchBucketUtilization() < secondBatchMaxUtilization`.
    */
   async searchAndFetch(
     league: string,
     payload: TradeSearchPayload,
+    options: TradeSearchAndFetchOptions = {},
   ): Promise<TradeSearchAndFetchResult> {
+    throwIfAborted(options.signal);
     const cacheEnabled = this.searchCacheTtlMs > 0 && this.searchCacheMaxEntries > 0;
     const cacheKey = cacheEnabled ? buildSearchCacheKey(league, payload) : '';
 
@@ -1042,9 +1203,21 @@ export class TradeClient {
           // Refresh LRU recency
           this.searchCache.delete(cacheKey);
           this.searchCache.set(cacheKey, cached);
+          const clonedRemaining = cached.result.remainingResultIds
+            ? [...cached.result.remainingResultIds]
+            : [];
+          options.onSearchReady?.({
+            queryId: cached.result.queryId,
+            totalHits: cached.result.totalHits,
+            tradeUrl: cached.result.tradeUrl,
+            resultIds: [],
+            remainingResultIds: clonedRemaining,
+            fromCache: true,
+          });
           return {
             ...cached.result,
             listings: [...cached.result.listings],
+            remainingResultIds: clonedRemaining,
             fromCache: true,
           };
         }
@@ -1052,9 +1225,25 @@ export class TradeClient {
       }
     }
 
-    const searchRes = await this.search(league, payload);
+    const searchReqOpts: TradeRequestOptions = {};
+    if (options.signal) {
+      searchReqOpts.signal = options.signal;
+    }
+    const searchRes = await this.search(league, payload, searchReqOpts);
+    throwIfAborted(options.signal);
+
     const searchStatus = payload.query.status.option;
     const tradeUrl = buildTrade2WebUrl(league, searchRes.queryId, this.baseUrl);
+    const initialRemainingIds = searchRes.resultIds.slice(10);
+
+    options.onSearchReady?.({
+      queryId: searchRes.queryId,
+      totalHits: searchRes.totalHits,
+      tradeUrl,
+      resultIds: [...searchRes.resultIds],
+      remainingResultIds: [...initialRemainingIds],
+      fromCache: false,
+    });
 
     let result: TradeSearchAndFetchResult;
 
@@ -1064,13 +1253,21 @@ export class TradeClient {
         totalHits: searchRes.totalHits,
         listings: [],
         tradeUrl,
+        remainingResultIds: [],
         fromCache: false,
       };
     } else {
       const batch1Ids = searchRes.resultIds.slice(0, 10);
-      const listings = await this.fetchBatch(searchRes.queryId, batch1Ids, searchStatus);
+      const listings = await this.fetchBatch(
+        searchRes.queryId,
+        batch1Ids,
+        searchStatus,
+        searchReqOpts,
+      );
+      let remainingResultIds = initialRemainingIds;
 
       if (
+        this.autoFetchSecondBatch &&
         searchStatus !== 'securable' &&
         searchRes.totalHits >= this.secondBatchMinTotal &&
         searchRes.resultIds.length > 10 &&
@@ -1078,8 +1275,14 @@ export class TradeClient {
       ) {
         const batch2Ids = searchRes.resultIds.slice(10, 20);
         try {
-          const batch2 = await this.fetchBatch(searchRes.queryId, batch2Ids, searchStatus);
+          const batch2 = await this.fetchBatch(
+            searchRes.queryId,
+            batch2Ids,
+            searchStatus,
+            searchReqOpts,
+          );
           listings.push(...batch2);
+          remainingResultIds = searchRes.resultIds.slice(20);
         } catch (err) {
           const isRateLimit =
             err instanceof RateLimitExceededError ||
@@ -1095,6 +1298,7 @@ export class TradeClient {
         totalHits: searchRes.totalHits,
         listings,
         tradeUrl,
+        remainingResultIds,
         fromCache: false,
       };
     }
@@ -1113,6 +1317,7 @@ export class TradeClient {
         result: {
           ...result,
           listings: [...result.listings],
+          remainingResultIds: result.remainingResultIds ? [...result.remainingResultIds] : [],
         },
       });
     }

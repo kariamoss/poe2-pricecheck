@@ -11,6 +11,9 @@ import { AlertTriangleIcon, CheckIcon, CopyIcon, EyeIcon } from './Icons.js';
 interface MarketListingsProps {
   groups: PriceGroup[];
   totalHits: number;
+  remainingCount?: number;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
   medianGroupKey?: string | null | undefined;
   staticData?: TradeStaticCategory[];
   inspectedGroupKey: string | null;
@@ -30,6 +33,9 @@ const INITIAL_VISIBLE_GROUPS = 6;
 export function MarketListings({
   groups,
   totalHits,
+  remainingCount = 0,
+  isLoadingMore = false,
+  onLoadMore,
   medianGroupKey,
   staticData,
   inspectedGroupKey,
@@ -169,18 +175,35 @@ export function MarketListings({
             })}
           </div>
 
-          {hasOverflow && (
+          {(hasOverflow || (remainingCount > 0 && onLoadMore)) && (
             <>
               <div className="poe-divider" />
-              <button
-                type="button"
-                className="market-expand-btn"
-                onClick={() => setExpanded((prev) => !prev)}
-              >
-                {expanded
-                  ? 'Réduire'
-                  : `Afficher les ${groups.length} paliers (+${hiddenCount})`}
-              </button>
+              <div className="market-footer-actions">
+                {hasOverflow && (
+                  <button
+                    type="button"
+                    className="market-expand-btn"
+                    onClick={() => setExpanded((prev) => !prev)}
+                  >
+                    {expanded
+                      ? 'Réduire'
+                      : `Afficher les ${groups.length} paliers (+${hiddenCount})`}
+                  </button>
+                )}
+                {remainingCount > 0 && onLoadMore && (
+                  <button
+                    type="button"
+                    className="market-expand-btn market-load-more-btn"
+                    disabled={isLoadingMore}
+                    onClick={onLoadMore}
+                    title="Interroger /api/trade2/fetch pour charger le lot suivant (1 requête fetch)"
+                  >
+                    {isLoadingMore
+                      ? 'Chargement…'
+                      : `Charger +${Math.min(10, remainingCount)} offres`}
+                  </button>
+                )}
+              </div>
             </>
           )}
         </>

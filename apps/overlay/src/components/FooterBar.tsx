@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { TradeStaticCategory } from '@poe2-pricecheck/core';
+import type { TradeAuthStatus, TradeStaticCategory } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
 import type { ReleaseCheckResult } from '../services/update-checker.js';
 import { buildRateLimitPresentation } from '../utils/rate-limit-display.js';
 import { CurrencyConverterPopover } from './CurrencyConverterPopover.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
-import { RefreshIcon } from './Icons.js';
+import { LockIcon, LockOffIcon, RefreshIcon } from './Icons.js';
 
 export type FooterCacheState =
   | { status: 'loading'; message: string }
@@ -16,12 +16,14 @@ interface FooterBarProps {
   cacheState: FooterCacheState;
   staticData?: TradeStaticCategory[];
   rateLimit: RateLimitSnapshot;
+  authStatus: TradeAuthStatus;
   converterOpen: boolean;
   releaseInfo?: ReleaseCheckResult | null | undefined;
   onToggleConverter: () => void;
   onCloseConverter: () => void;
   onCopyValue: (text: string) => void;
   onOpenReleaseUrl: (url: string) => void;
+  onOpenExpiredSessionSettings: () => void;
   onSync: () => void;
 }
 
@@ -29,12 +31,14 @@ export function FooterBar({
   cacheState,
   staticData,
   rateLimit,
+  authStatus,
   converterOpen,
   releaseInfo,
   onToggleConverter,
   onCloseConverter,
   onCopyValue,
   onOpenReleaseUrl,
+  onOpenExpiredSessionSettings,
   onSync,
 }: FooterBarProps) {
   const [snapshotReceivedAtMs, setSnapshotReceivedAtMs] = useState<number>(() => Date.now());
@@ -46,7 +50,12 @@ export function FooterBar({
     setNowMs(now);
   }, [rateLimit]);
 
-  const presentation = buildRateLimitPresentation(rateLimit, nowMs, snapshotReceivedAtMs);
+  const presentation = buildRateLimitPresentation(
+    rateLimit,
+    nowMs,
+    snapshotReceivedAtMs,
+    authStatus,
+  );
 
   useEffect(() => {
     if (!presentation.hasActiveCounters) {
@@ -138,6 +147,37 @@ export function FooterBar({
               aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
             >
               ↑ v{releaseInfo.latestVersion}
+            </button>
+          )}
+
+          {authStatus === 'configured' && (
+            <span
+              className="session-icon session-icon-configured"
+              title="Session Trade2 configurée (vérification à la prochaine recherche)"
+              aria-label="Session Trade2 configurée (vérification à la prochaine recherche)"
+            >
+              <LockIcon size={11} />
+            </span>
+          )}
+          {authStatus === 'connected' && (
+            <span
+              className="session-icon session-icon-connected"
+              title="Session Trade2 connectée"
+              aria-label="Session Trade2 connectée"
+            >
+              <LockIcon size={11} />
+            </span>
+          )}
+          {authStatus === 'expired' && (
+            <button
+              type="button"
+              className="session-expired-btn"
+              onClick={onOpenExpiredSessionSettings}
+              title="Votre POESESSID a expiré ou a été refusé par GGG — cliquez pour le mettre à jour"
+              aria-label="Session expirée — cliquez pour mettre à jour votre POESESSID"
+            >
+              <LockOffIcon size={11} />
+              <span>Session expirée</span>
             </button>
           )}
 

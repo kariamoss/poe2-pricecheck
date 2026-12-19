@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  HttpAbortedError,
   normalizeHeaders,
+  throwIfAborted,
   type HttpRequest,
   type HttpResponse,
   type HttpTransport,
@@ -39,6 +41,8 @@ export class TauriHttpTransport implements HttpTransport {
   }
 
   async request(req: HttpRequest): Promise<HttpResponse> {
+    throwIfAborted(req.signal);
+
     const headers: Record<string, string> = {
       'user-agent': this.userAgent,
       accept: 'application/json',
@@ -55,9 +59,39 @@ export class TauriHttpTransport implements HttpTransport {
       payload.body = req.body;
     }
 
-    const response = await invoke<HttpResponse>('http_request', {
+    const invokePromise = invoke<HttpResponse>('http_request', {
       request: payload,
     });
+
+    const signal = req.signal;
+    let response: HttpResponse;
+    if (!signal) {
+      response = await invokePromise;
+    } else {
+      response = await new Promise<HttpResponse>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(new HttpAbortedError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        invokePromise.then(
+          (res) => {
+            signal.removeEventListener('abort', onAbort);
+            if (settled) return;
+            settled = true;
+            resolve(res);
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort);
+            if (settled) return;
+            settled = true;
+            reject(err);
+          },
+        );
+      });
+    }
 
     return {
       status: response.status,

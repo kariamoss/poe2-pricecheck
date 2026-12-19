@@ -1,3 +1,8 @@
+import {
+  isAbortError,
+  throwIfAborted,
+  type HttpAbortSignal,
+} from '../net/http-transport.js';
 import type { ParsedItem } from '../parser/item-parser.js';
 import type { ItemRankingResult } from '../scoring/mod-ranking.js';
 import {
@@ -8,7 +13,14 @@ import {
   type FilterOverride,
   type TradeSearchStatus,
 } from './query-builder.js';
-import { TradeClientError, type TradeClient, type TradeListing } from './trade-client.js';
+import {
+  TradeClientError,
+  isAuthOrComplexity400Error,
+  type TradeClient,
+  type TradeListing,
+  type TradeSearchAndFetchOptions,
+  type TradeSearchReadyInfo,
+} from './trade-client.js';
 
 export interface SearchLadderOptions {
   item: ParsedItem;
@@ -24,6 +36,10 @@ export interface SearchLadderOptions {
   maxUtilizationForPass2?: number;
   /** Fuzzy tolerance for Pass 2 when relaxing 1-2 filters (default: 0.20) */
   pass2FuzzyPct?: number;
+  /** Optional abort signal cancelling in-flight search/fetch calls cleanly */
+  signal?: HttpAbortSignal;
+  /** Fired immediately after `/api/trade2/search` resolves (before `/api/trade2/fetch`) */
+  onSearchReady?: (info: TradeSearchReadyInfo) => void;
 }
 
 export interface SearchLadderResult {
@@ -35,6 +51,8 @@ export interface SearchLadderResult {
   ladderStep: 1 | 2;
   appliedFilters: AppliedFilterSummary[];
   tradeUrl?: string;
+  /** Remaining unfetched result IDs from `/search` (for on-demand "Load +10" pagination) */
+  remainingResultIds?: string[];
   directCurrency?: DirectCurrencyInfo;
   relaxationReason?: string;
   fromCache?: boolean;
@@ -97,30 +115,52 @@ export async function runSearchLadder(
     return res;
   }
 
+  const searchOpts: TradeSearchAndFetchOptions = {};
+  if (options.signal) {
+    searchOpts.signal = options.signal;
+  }
+  if (options.onSearchReady) {
+    searchOpts.onSearchReady = options.onSearchReady;
+  }
+
+  throwIfAborted(options.signal);
+
   let pass1: Awaited<ReturnType<TradeClient['searchAndFetch']>>;
   try {
-    pass1 = await client.searchAndFetch(league, built1.payload);
+    pass1 = await client.searchAndFetch(league, built1.payload, searchOpts);
   } catch (err) {
-    const isComplexityError =
-      err instanceof TradeClientError &&
-      err.status === 400 &&
-      /too complex/i.test(err.message);
+    if (isAbortError(err)) {
+      throw err;
+    }
+    const isComplexityOrAuthError =
+      err instanceof TradeClientError && isAuthOrComplexity400Error(err.status, err.message);
 
-    if (!allowPass2 || !isComplexityError || client.getSearchBucketUtilization() >= maxUtilization) {
+    const hadSessionCookie = client.hasSessionCookie();
+    if (isComplexityOrAuthError && hadSessionCookie) {
+      client.markAuthExpired();
+    }
+
+    // Always allow guest fallback when an authenticated session triggers HTTP 400 complex/login;
+    // otherwise respect allowPass2. Respect rate-limit utilization headroom in both cases.
+    const canAttemptGuestFallback =
+      isComplexityOrAuthError &&
+      (allowPass2 || hadSessionCookie) &&
+      client.getSearchBucketUtilization() < maxUtilization;
+
+    if (!canAttemptGuestFallback) {
       throw err;
     }
 
-    // Fallback when unauthenticated Trade2 rejects `weight2` or high query complexity
+    // Fallback when Trade2 rejects `weight2` or high query complexity (often caused by expired POESESSID)
     const w2Filters = built1.appliedFilters.filter((f) => f.weight2);
+    const relaxablePass1 = built1.appliedFilters.filter(
+      (f) => f.kind === 'property' || f.kind === 'pseudo' || f.kind === 'mod',
+    );
     const toDisable =
       w2Filters.length > 0
         ? w2Filters
         : (() => {
-            const lowest = findLowestScoredFilter(
-              built1.appliedFilters.filter(
-                (f) => f.kind === 'property' || f.kind === 'pseudo' || f.kind === 'mod',
-              ),
-            );
+            const lowest = findLowestScoredFilter(relaxablePass1);
             return lowest ? [lowest] : [];
           })();
 
@@ -128,21 +168,68 @@ export async function runSearchLadder(
       throw err;
     }
 
-    const fallbackOverrides: FilterOverride[] = [
+    const baseFallbackOverrides: FilterOverride[] = [
       ...(queryOptions.overrides ?? []),
       ...toDisable.map((f) => ({ id: f.candidateId ?? f.id, enabled: false as const })),
     ];
-    const builtFallback = buildTradeQuery(item, ranking, {
+    let builtFallback = buildTradeQuery(item, ranking, {
       ...queryOptions,
       fuzzyPct: pass1Fuzzy,
       allowWeight2: false,
-      overrides: fallbackOverrides,
+      overrides: baseFallbackOverrides,
     });
     if (!builtFallback.payload) {
       throw err;
     }
 
-    const pass2Fallback = await client.searchAndFetch(league, builtFallback.payload);
+    const authPrefix = hadSessionCookie ? 'Session Trade2 expirée — ' : '';
+    let fallbackReason =
+      w2Filters.length > 0
+        ? `${authPrefix}Simplified weight2 group(s) due to Trade2 complexity limit: ${w2Filters.map((f) => f.label).join(', ')}`
+        : `${authPrefix}Dropped filter due to Trade2 complexity limit: ${toDisable[0]!.label}`;
+
+    throwIfAborted(options.signal);
+    let pass2Fallback: Awaited<ReturnType<TradeClient['searchAndFetch']>>;
+    try {
+      pass2Fallback = await client.searchAndFetch(league, builtFallback.payload, searchOpts);
+    } catch (fallbackErr) {
+      if (isAbortError(fallbackErr)) {
+        throw fallbackErr;
+      }
+      const stillComplex =
+        fallbackErr instanceof TradeClientError &&
+        isAuthOrComplexity400Error(fallbackErr.status, fallbackErr.message);
+      if (!stillComplex || client.getSearchBucketUtilization() >= maxUtilization) {
+        throw fallbackErr;
+      }
+      // Second-step guest resilience: drop the lowest-scored remaining filter if the query is still too complex
+      const remainingRelaxable = builtFallback.appliedFilters.filter(
+        (f) => f.kind === 'property' || f.kind === 'pseudo' || f.kind === 'mod',
+      );
+      const nextLowest = findLowestScoredFilter(remainingRelaxable);
+      if (!nextLowest) {
+        throw fallbackErr;
+      }
+      const reducedOverrides: FilterOverride[] = [
+        ...baseFallbackOverrides,
+        { id: nextLowest.candidateId ?? nextLowest.id, enabled: false as const },
+      ];
+      const builtReduced = buildTradeQuery(item, ranking, {
+        ...queryOptions,
+        fuzzyPct: pass1Fuzzy,
+        allowWeight2: false,
+        overrides: reducedOverrides,
+      });
+      const reducedPayload = builtReduced.payload;
+      if (!reducedPayload) {
+        throw fallbackErr;
+      }
+      builtFallback = builtReduced;
+      fallbackReason = `${authPrefix}Guest fallback dropped filter(s) due to Trade2 complexity limit: ${nextLowest.label}`;
+      throwIfAborted(options.signal);
+      pass2Fallback = await client.searchAndFetch(league, reducedPayload, searchOpts);
+    }
+
     const res: SearchLadderResult = {
       mode: 'trade-search',
       status,
@@ -152,17 +239,19 @@ export async function runSearchLadder(
       ladderStep: 2,
       appliedFilters: builtFallback.appliedFilters,
       tradeUrl: pass2Fallback.tradeUrl,
+      ...(pass2Fallback.remainingResultIds !== undefined
+        ? { remainingResultIds: pass2Fallback.remainingResultIds }
+        : {}),
       fromCache: pass2Fallback.fromCache === true,
-      relaxationReason:
-        w2Filters.length > 0
-          ? `Simplified weight2 group(s) due to Trade2 complexity limit: ${w2Filters.map((f) => f.label).join(', ')}`
-          : `Dropped filter due to Trade2 complexity limit: ${toDisable[0]!.label}`,
+      relaxationReason: fallbackReason,
     };
     if (builtFallback.directCurrency !== undefined) {
       res.directCurrency = builtFallback.directCurrency;
     }
     return res;
   }
+
+  throwIfAborted(options.signal);
 
   const isRareOrMagic =
     (item.rarity === 'Rare' || item.rarity === 'Magic') && !item.isUnique;
@@ -188,6 +277,9 @@ export async function runSearchLadder(
       ladderStep: 1,
       appliedFilters: built1.appliedFilters,
       tradeUrl: pass1.tradeUrl,
+      ...(pass1.remainingResultIds !== undefined
+        ? { remainingResultIds: pass1.remainingResultIds }
+        : {}),
       fromCache: pass1.fromCache === true,
     };
     if (built1.directCurrency !== undefined) {
@@ -253,6 +345,9 @@ export async function runSearchLadder(
       ladderStep: 1,
       appliedFilters: built1.appliedFilters,
       tradeUrl: pass1.tradeUrl,
+      ...(pass1.remainingResultIds !== undefined
+        ? { remainingResultIds: pass1.remainingResultIds }
+        : {}),
       fromCache: pass1.fromCache === true,
     };
     if (built1.directCurrency !== undefined) {
@@ -261,7 +356,8 @@ export async function runSearchLadder(
     return res;
   }
 
-  const pass2 = await client.searchAndFetch(league, built2.payload);
+  throwIfAborted(options.signal);
+  const pass2 = await client.searchAndFetch(league, built2.payload, searchOpts);
   const res: SearchLadderResult = {
     mode: 'trade-search',
     status,
@@ -271,6 +367,9 @@ export async function runSearchLadder(
     ladderStep: 2,
     appliedFilters: built2.appliedFilters,
     tradeUrl: pass2.tradeUrl,
+    ...(pass2.remainingResultIds !== undefined
+      ? { remainingResultIds: pass2.remainingResultIds }
+      : {}),
     fromCache: pass2.fromCache === true,
     relaxationReason,
   };

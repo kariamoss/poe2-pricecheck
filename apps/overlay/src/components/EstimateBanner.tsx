@@ -17,14 +17,19 @@ import {
   formatCurrencyAmount,
   formatShortCurrency,
 } from '../utils/filter-state.js';
-import type { SearchErrorInfo } from '../services/pricecheck-service.js';
+import type { ProvisionalNinjaEstimate, SearchErrorInfo } from '../services/pricecheck-service.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CheckIcon, CopyIcon, ExternalLinkIcon, SearchIcon } from './Icons.js';
+
+export type SearchPhase = 'idle' | 'searching' | 'fetching';
 
 interface EstimateBannerProps {
   estimate?: PriceEstimate;
   directEstimate?: DirectCurrencyEstimate;
   searchError?: SearchErrorInfo;
+  searchPhase?: SearchPhase;
+  provisionalEstimate?: ProvisionalNinjaEstimate;
+  searchReadyInfo?: { totalHits: number; tradeUrl: string };
   ladder: SearchLadderResult;
   staticData?: TradeStaticCategory[];
   priceOption: TradePriceOption;
@@ -114,6 +119,9 @@ export function EstimateBanner({
   estimate,
   directEstimate,
   searchError,
+  searchPhase = 'idle',
+  provisionalEstimate,
+  searchReadyInfo,
   ladder,
   staticData,
   priceOption,
@@ -300,6 +308,9 @@ export function EstimateBanner({
   const nonDefaultCurrencyLabel =
     priceOption !== 'any' ? priceOptionBadgeLabel(priceOption) : '';
 
+  const effectiveTradeUrl = searchReadyInfo?.tradeUrl ?? ladder.tradeUrl;
+  const isProgressLoading = searchPhase === 'searching' || searchPhase === 'fetching';
+
   return (
     <section className="estimate-banner">
       {searchError ? (
@@ -320,6 +331,33 @@ export function EstimateBanner({
               <span>Réessayer</span>
             </button>
           )}
+        </div>
+      ) : isProgressLoading ? (
+        <div className="estimate-top-row">
+          <div className="price-hero">
+            <div className="price-headline price-headline-loading" aria-live="polite">
+              <span className="loading-spinner loading-spinner-sm" aria-hidden="true" />
+              {provisionalEstimate ? (
+                <>
+                  <span className="price-primary mono">{provisionalEstimate.displayPrice}</span>
+                  <span className="price-loading-hint">
+                    {searchPhase === 'fetching' && searchReadyInfo
+                      ? `poe.ninja · ${searchReadyInfo.totalHits} offres — chargement Trade2…`
+                      : 'poe.ninja — vérification Trade2…'}
+                  </span>
+                </>
+              ) : searchPhase === 'fetching' && searchReadyInfo ? (
+                <>
+                  <span className="hits-subtle hits-strong mono">
+                    {searchReadyInfo.totalHits} offre{searchReadyInfo.totalHits > 1 ? 's' : ''}
+                  </span>
+                  <span className="price-loading-hint">Chargement des prix…</span>
+                </>
+              ) : (
+                <span className="price-loading-hint">Recherche Trade2…</span>
+              )}
+            </div>
+          </div>
         </div>
       ) : (
         <div className="estimate-top-row">
@@ -382,7 +420,7 @@ export function EstimateBanner({
                 {ladder.fromCache && (
                   <span
                     className="subtle-meta-pill mono"
-                    title="Résultat servi depuis le cache local (TTL 90 s, 0 requête Trade2)"
+                    title="Résultat servi depuis le cache local (TTL 5 min, 0 requête Trade2)"
                   >
                     cache
                   </span>
@@ -494,11 +532,11 @@ export function EstimateBanner({
               <span>{copiedFlash ? 'Copié' : '~price'}</span>
             </button>
           )}
-          {ladder.tradeUrl && (
+          {effectiveTradeUrl && (
             <button
               type="button"
               className="action-pill"
-              onClick={() => onOpenTrade(ladder.tradeUrl!)}
+              onClick={() => onOpenTrade(effectiveTradeUrl)}
               title="Ouvrir cette recherche sur pathofexile.com/trade2"
             >
               <span>Trade</span>

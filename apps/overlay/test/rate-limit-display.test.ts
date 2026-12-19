@@ -155,4 +155,19 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
     expect(cdPres.displayText).toBe('Pause 4s');
     expect(cdPres.tooltip).toContain('Quota presque atteint — attendre 4 s');
   });
+
+  it('includes Mode invité in API tooltip when authStatus is none', () => {
+    const snap: RateLimitSnapshot = {
+      searchUtilization: 0,
+      fetchUtilization: 0,
+      maxUtilization: 0,
+      cooldownMs: 0,
+      authStatus: 'none',
+    };
+    const guestPres = buildRateLimitPresentation(snap, BASE_TIME);
+    expect(guestPres.tooltip).toContain('Mode invité');
+
+    const connectedPres = buildRateLimitPresentation(snap, BASE_TIME, undefined, 'connected');
+    expect(connectedPres.tooltip).not.toContain('Mode invité');
+  });
 });

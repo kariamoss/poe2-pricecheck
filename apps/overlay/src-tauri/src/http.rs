@@ -181,6 +181,30 @@ mod tests {
     }
 
     #[test]
+    fn build_header_map_preserves_lowercase_poesessid_cookie_for_trade2() {
+        let mut input = HashMap::new();
+        input.insert("user-agent".to_string(), DEFAULT_USER_AGENT.to_string());
+        input.insert("accept".to_string(), "application/json".to_string());
+        input.insert("content-type".to_string(), "application/json".to_string());
+        input.insert("cookie".to_string(), "POESESSID=deadbeef0123456789".to_string());
+
+        assert!(validate_request_url(
+            "https://www.pathofexile.com/api/trade2/search/Conquerors%20of%20Wraeclast"
+        )
+        .is_ok());
+
+        let map = build_header_map(&input).expect("trade2 headers should build");
+        assert_eq!(
+            map.get("cookie").and_then(|v| v.to_str().ok()),
+            Some("POESESSID=deadbeef0123456789")
+        );
+        assert_eq!(
+            map.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+    }
+
+    #[test]
     fn build_header_map_respects_custom_user_agent() {
         let mut input = HashMap::new();
         input.insert("User-Agent".to_string(), "CustomAgent/2.0".to_string());

@@ -74,22 +74,8 @@ export function RitualFavourBanner({
     }
   }, [editing]);
 
-  if (!ritualState.detected && !ritualState.scanning) {
+  if (!ritualState.detected) {
     return null;
-  }
-
-  if (ritualState.scanning && ritualState.tributeCost === undefined) {
-    return (
-      <section className="ritual-banner ritual-banner-scanning" aria-live="polite">
-        <div className="ritual-header-row">
-          <span className="ritual-title">
-            <RitualAltarIcon size={13} />
-            <span>FAVEUR RITUAL</span>
-          </span>
-          <span className="ritual-scanning-hint">Analyse Tribute en cours…</span>
-        </div>
-      </section>
-    );
   }
 
   const commitDraft = (raw: string) => {

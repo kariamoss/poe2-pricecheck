@@ -1,4 +1,4 @@
-import type { RateLimitTierSummary } from '@poe2-pricecheck/core';
+import type { RateLimitTierSummary, TradeAuthStatus } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot } from '../services/pricecheck-service.js';
 
 export type RateLimitLevel = 'ok' | 'warn' | 'crit';
@@ -190,6 +190,7 @@ export function buildRateLimitPresentation(
   snapshot: RateLimitSnapshot,
   nowMs: number,
   fallbackRefMs?: number,
+  authStatus?: TradeAuthStatus,
 ): RateLimitPresentation {
   const decayed = computeDecayedRateLimit(snapshot, nowMs, fallbackRefMs);
   const cooldownSecs = decayed.cooldownMs > 0 ? Math.ceil(decayed.cooldownMs / 1000) : 0;
@@ -244,6 +245,10 @@ export function buildRateLimitPresentation(
   }
 
   const lines: string[] = [summaryLine];
+  const effectiveAuthStatus = authStatus ?? snapshot.authStatus;
+  if (effectiveAuthStatus === 'none') {
+    lines.push('Mode invité');
+  }
   if (displayTiers.length > 0) {
     const byLabel = new Map<string, string[]>();
     for (const t of displayTiers) {

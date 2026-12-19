@@ -1,5 +1,9 @@
 export {
+  HttpAbortedError,
+  isAbortError,
   normalizeHeaders,
+  throwIfAborted,
+  type HttpAbortSignal,
   type HttpMethod,
   type HttpRequest,
   type HttpResponse,
@@ -9,6 +13,9 @@ export {
 export {
   RateLimitExceededError,
   RateLimitGuard,
+  detectRateLimitAuthSignal,
+  hasAccountRateLimitRule,
+  hasIpOnlyRateLimitRule,
   parseRateLimitTriplets,
   parseRetryAfterMs,
   type RateLimitGuardOptions,
@@ -240,6 +247,9 @@ export {
   TradeClientError,
   buildSearchCacheKey,
   buildTrade2WebUrl,
+  isAuthOrComplexity400Error,
+  sanitizePoeSessId,
+  type TradeAuthStatus,
   type TradeClientOptions,
   type TradeListing,
   type TradeListingExtendedMod,
@@ -248,7 +258,10 @@ export {
   type TradeListingItemSummary,
   type TradeListingPrice,
   type TradeRateLimitStatus,
+  type TradeRequestOptions,
+  type TradeSearchAndFetchOptions,
   type TradeSearchAndFetchResult,
+  type TradeSearchReadyInfo,
   type TradeSearchResponse,
 } from './trade/trade-client.js';
 

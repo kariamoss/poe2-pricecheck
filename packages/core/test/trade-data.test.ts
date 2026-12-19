@@ -88,6 +88,57 @@ describe('TradeDataLoader', () => {
     expect(third.data).toEqual(first.data.leagues);
     expect(requests[4]?.headers?.['if-none-match']).toBe('"etag-leagues"');
   });
+
+  it('loads all 4 Trade2 endpoints in parallel inside loadAll()', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const pendingResolvers: Array<() => void> = [];
+
+    const transport: HttpTransport = {
+      request(req) {
+        inFlight++;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        const endpoint = req.url.split('/').pop()!;
+        const payloads: Record<string, unknown[]> = {
+          leagues: [{ id: 'Standard', realm: 'poe2', text: 'Standard' }],
+          stats: [{ id: 'explicit', entries: [] }],
+          items: [{ id: 'bow', entries: [] }],
+          static: [{ id: 'Currency', entries: [] }],
+        };
+
+        return new Promise((resolve) => {
+          pendingResolvers.push(() => {
+            inFlight--;
+            resolve({
+              status: 200,
+              headers: {},
+              body: JSON.stringify({ result: payloads[endpoint] ?? [] }),
+            });
+          });
+          // Once all 4 requests are simultaneously in flight, release them all
+          if (pendingResolvers.length === 4) {
+            for (const release of pendingResolvers) {
+              release();
+            }
+          }
+        });
+      },
+    };
+
+    const loader = new TradeDataLoader({
+      transport,
+      cache: new MemoryCacheStorage(),
+    });
+
+    const bundle = await loader.loadAll();
+    expect(peakInFlight).toBe(4);
+    expect(bundle.sources).toEqual({
+      leagues: 'network',
+      stats: 'network',
+      items: 'network',
+      static: 'network',
+    });
+  });
 });
 
 describe('JsonFileCacheStorage', () => {

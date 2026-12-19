@@ -1,4 +1,12 @@
-import { normalizeHeaders, type HttpRequest, type HttpResponse, type HttpTransport } from './http-transport.js';
+import {
+  HttpAbortedError,
+  normalizeHeaders,
+  throwIfAborted,
+  type HttpAbortSignal,
+  type HttpRequest,
+  type HttpResponse,
+  type HttpTransport,
+} from './http-transport.js';
 
 export interface RateLimitTriplet {
   count: number;
@@ -17,6 +25,7 @@ export interface RuleTierBucket {
 
 interface PolicyBucketState {
   rules: Map<string, RuleTierBucket[]>;
+  lastObservedRules: string[];
   retryAfterUntilMs: number;
   queue: Promise<void>;
 }
@@ -162,6 +171,61 @@ export function parseRetryAfterMs(headerValue: string | undefined, now: number):
 }
 
 /**
+ * Return `true` if GGG rate-limit headers indicate an authenticated account session
+ * (`X-Rate-Limit-Rules` contains `account` case-insensitively, or `X-Rate-Limit-Account` is present).
+ */
+export function hasAccountRateLimitRule(headers: Record<string, string> | undefined): boolean {
+  const normalized = normalizeHeaders(headers);
+  const rulesHeader = normalized['x-rate-limit-rules'];
+  if (rulesHeader) {
+    const rules = rulesHeader
+      .split(',')
+      .map((r) => r.trim().toLowerCase())
+      .filter((r) => r.length > 0);
+    if (rules.includes('account')) {
+      return true;
+    }
+  }
+  const accountHeader = normalized['x-rate-limit-account'];
+  return accountHeader !== undefined && accountHeader.trim().length > 0;
+}
+
+/**
+ * Return `true` if GGG rate-limit headers declare `ip` rule(s) WITHOUT any `account` rule.
+ */
+export function hasIpOnlyRateLimitRule(headers: Record<string, string> | undefined): boolean {
+  if (hasAccountRateLimitRule(headers)) {
+    return false;
+  }
+  const normalized = normalizeHeaders(headers);
+  const rulesHeader = normalized['x-rate-limit-rules'];
+  if (!rulesHeader) {
+    return false;
+  }
+  const rules = rulesHeader
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter((r) => r.length > 0);
+  return rules.includes('ip');
+}
+
+/**
+ * Passively classify the auth signal exposed by GGG rate-limit response headers.
+ * Returns `'account'`, `'ip'` (IP-only, no account rule), or `null` if no relevant header is present.
+ */
+export function detectRateLimitAuthSignal(
+  headers: Record<string, string> | undefined,
+): 'account' | 'ip' | null {
+  if (hasAccountRateLimitRule(headers)) {
+    return 'account';
+  }
+  if (hasIpOnlyRateLimitRule(headers)) {
+    return 'ip';
+  }
+  return null;
+}
+
+/**
  * In-memory GGG rate-limit guard implementing sliding-window tracking,
  * multi-rule/multi-tier triplet parsing, Retry-After handling,
  * and a 428 circuit-breaker when required waits exceed `maxWaitMs`.
@@ -182,18 +246,40 @@ export class RateLimitGuard {
 
   /**
    * Wait for an available slot under `policy`, or throw `RateLimitExceededError` (status 428)
-   * if the required delay exceeds `maxWaitMs`.
+   * if the required delay exceeds `maxWaitMs`. If `signal` is aborted while queued or waiting,
+   * rejects immediately with `HttpAbortedError` without reserving a slot or blocking the queue.
    */
-  async acquire(policy: string): Promise<void> {
+  async acquire(policy: string, signal?: HttpAbortSignal): Promise<void> {
+    throwIfAborted(signal);
     const state = this.getOrCreatePolicyState(policy);
 
     const run = state.queue.then(async () => {
-      await this.waitAndReserve(policy, state);
+      throwIfAborted(signal);
+      await this.waitAndReserve(policy, state, signal);
     });
 
-    // Keep queue alive even when an individual acquire rejects with 428
+    // Keep queue alive even when an individual acquire rejects with 428 or abort
     state.queue = run.catch(() => undefined);
-    return run;
+    if (!signal) {
+      return run;
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new HttpAbortedError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      run.then(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
   }
 
   /**
@@ -226,6 +312,7 @@ export class RateLimitGuard {
       .split(',')
       .map((r) => r.trim())
       .filter((r) => r.length > 0);
+    state.lastObservedRules = ruleNames.map((r) => r.toLowerCase());
 
     for (const ruleName of ruleNames) {
       const ruleKey = ruleName.toLowerCase();
@@ -523,9 +610,12 @@ export class RateLimitGuard {
     return {
       request: async (req: HttpRequest): Promise<HttpResponse> => {
         const policy = resolvePolicy(req);
-        await this.acquire(policy);
+        throwIfAborted(req.signal);
+        await this.acquire(policy, req.signal);
+        throwIfAborted(req.signal);
         const response = await transport.request(req);
         this.recordResponse(response, policy);
+        throwIfAborted(req.signal);
 
         if (retryOn429 && response.status === 429) {
           const observedPolicy =
@@ -535,7 +625,8 @@ export class RateLimitGuard {
             this.getRequiredWaitMs(observedPolicy),
           );
           if (waitMs <= max429RetryWaitMs) {
-            await this.acquire(observedPolicy);
+            await this.acquire(observedPolicy, req.signal);
+            throwIfAborted(req.signal);
             const retryResponse = await transport.request(req);
             this.recordResponse(retryResponse, observedPolicy);
             return retryResponse;
@@ -599,8 +690,13 @@ export class RateLimitGuard {
     return { requiredBaseWaitMs, blockingRule };
   }
 
-  private async waitAndReserve(policy: string, state: PolicyBucketState): Promise<void> {
+  private async waitAndReserve(
+    policy: string,
+    state: PolicyBucketState,
+    signal?: HttpAbortSignal,
+  ): Promise<void> {
     while (true) {
+      throwIfAborted(signal);
       const now = this.now();
       const { requiredBaseWaitMs, blockingRule } = this.computeRequiredWait(state, now);
 
@@ -619,8 +715,48 @@ export class RateLimitGuard {
         throw new RateLimitExceededError(policy, waitWithMarginMs, blockingRule);
       }
 
-      await this.sleep(waitWithMarginMs);
+      await this.sleepAbortable(waitWithMarginMs, signal);
     }
+  }
+
+  private sleepAbortable(ms: number, signal?: HttpAbortSignal): Promise<void> {
+    if (!signal) {
+      return this.sleep(ms);
+    }
+    if (signal.aborted) {
+      return Promise.reject(new HttpAbortedError());
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(new HttpAbortedError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.sleep(ms).then(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          if (settled) return;
+          settled = true;
+          resolve();
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          if (settled) return;
+          settled = true;
+          reject(err);
+        },
+      );
+    });
+  }
+
+  /**
+   * Last normalized `X-Rate-Limit-Rules` names observed for `policy` (lowercase).
+   */
+  getLastObservedRules(policy: string): string[] {
+    const state = this.policies.get(policy);
+    return state ? [...state.lastObservedRules] : [];
   }
 
   private getOrCreatePolicyState(policy: string): PolicyBucketState {
@@ -628,6 +764,7 @@ export class RateLimitGuard {
     if (!state) {
       state = {
         rules: new Map(),
+        lastObservedRules: [],
         retryAfterUntilMs: 0,
         queue: Promise.resolve(),
       };

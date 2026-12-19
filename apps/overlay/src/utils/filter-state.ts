@@ -225,6 +225,9 @@ function getModBadge(mod: ParsedMod): { text: string; variant: FilterBadgeVarian
   if (mod.section === 'rune') {
     return { text: 'Rune', variant: 'rune' };
   }
+  if (mod.section === 'skill' || /^grants\s+skill\s*:/i.test(mod.rawText.trim())) {
+    return { text: 'Skill', variant: 'implicit' };
+  }
   if (mod.section === 'crafted') {
     if (mod.affixType === 'prefix' && mod.tier) {
       return { text: `P${mod.tier.current}`, variant: 'prefix' };

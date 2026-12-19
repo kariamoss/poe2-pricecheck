@@ -1,4 +1,5 @@
 import {
+  sanitizePoeSessId,
   validateMetaWeights,
   type CacheStorage,
   type MetaWeights,
@@ -230,8 +231,11 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     settings.league = obj['league'].trim();
   }
 
-  if (typeof obj['poeSessId'] === 'string' && obj['poeSessId'].trim().length > 0) {
-    settings.poeSessId = obj['poeSessId'].trim();
+  if (typeof obj['poeSessId'] === 'string') {
+    const cleanSess = sanitizePoeSessId(obj['poeSessId']);
+    if (cleanSess) {
+      settings.poeSessId = cleanSess;
+    }
   }
 
   if (!('remoteMetaWeightsUrl' in obj)) {

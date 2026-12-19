@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HttpAbortedError,
   RateLimitGuard,
   StatMatcher,
   TradeClient,
@@ -54,7 +55,7 @@ function makeListing(id: string, amount = 5, currency = 'exalted') {
 }
 
 describe('TradeClient & SearchLadder', () => {
-  it('fetches 1 batch of 10 in securable mode, and a 2nd batch of 10 for online/any when total >= 15 and utilization < 0.6', async () => {
+  it('fetches strictly 1 batch of 10 by default in securable, online, and any modes and exposes remainingResultIds for fetchMore', async () => {
     const calls: HttpRequest[] = [];
     const ids = Array.from({ length: 25 }, (_, i) => `id_${i}`);
 
@@ -93,17 +94,18 @@ describe('TradeClient & SearchLadder', () => {
       rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
     });
 
-    // Securable mode: strictly 1 batch of 10 even when totalHits >= 15
+    // Securable mode: strictly 1 batch of 10 + 15 remaining IDs
     const secRes = await client.searchAndFetch('Conquerors of Wraeclast', {
       query: { status: { option: 'securable' }, filters: {} },
       sort: { price: 'asc' },
     });
     expect(secRes.totalHits).toBe(25);
     expect(secRes.listings).toHaveLength(10);
+    expect(secRes.remainingResultIds).toEqual(ids.slice(10));
     expect(secRes.fromCache).toBe(false);
     expect(calls.filter((c) => c.url.includes('/api/trade2/fetch/'))).toHaveLength(1);
 
-    // Online mode: 2 batches (20 listings) when totalHits >= 15 and utilization < 0.6
+    // Online mode: STILL strictly 1 batch of 10 by default (saves ~3.15s & 50% fetch quota)
     calls.length = 0;
     const onlineRes = await client.searchAndFetch('Conquerors of Wraeclast', {
       query: { status: { option: 'online' }, filters: {} },
@@ -111,14 +113,35 @@ describe('TradeClient & SearchLadder', () => {
     });
 
     expect(onlineRes.totalHits).toBe(25);
-    expect(onlineRes.listings).toHaveLength(20);
+    expect(onlineRes.listings).toHaveLength(10);
+    expect(onlineRes.remainingResultIds).toEqual(ids.slice(10));
     expect(onlineRes.tradeUrl).toBe(
       'https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast/q_20hits',
     );
-    expect(calls.filter((c) => c.url.includes('/api/trade2/fetch/'))).toHaveLength(2);
+    expect(calls.filter((c) => c.url.includes('/api/trade2/fetch/'))).toHaveLength(1);
+
+    // Any mode: strictly 1 batch of 10 by default
+    calls.length = 0;
+    const anyRes = await client.searchAndFetch('Conquerors of Wraeclast', {
+      query: { status: { option: 'any' }, filters: {} },
+      sort: { price: 'asc' },
+    });
+    expect(anyRes.listings).toHaveLength(10);
+    expect(anyRes.remainingResultIds).toHaveLength(15);
+    expect(calls.filter((c) => c.url.includes('/api/trade2/fetch/'))).toHaveLength(1);
+
+    // On-demand pagination via fetchMore returns the next 10 and keeps the last 5 remaining
+    const page2 = await client.fetchMore(
+      onlineRes.queryId,
+      onlineRes.remainingResultIds ?? [],
+      'online',
+    );
+    expect(page2.listings).toHaveLength(10);
+    expect(page2.listings[0]!.id).toBe('id_10');
+    expect(page2.remainingResultIds).toEqual(ids.slice(20));
   });
 
-  it('skips 2nd fetch batch when fetch bucket utilization >= 0.6', async () => {
+  it('skips opted-in 2nd fetch batch when fetch bucket utilization >= 0.6', async () => {
     const calls: HttpRequest[] = [];
     const ids = Array.from({ length: 20 }, (_, i) => `id_${i}`);
 
@@ -156,15 +179,8 @@ describe('TradeClient & SearchLadder', () => {
     const client = new TradeClient({
       transport,
       rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
+      autoFetchSecondBatch: true,
     });
-
-    const res = await client.searchAndFetch('Standard', {
-      query: { status: { option: 'online' }, filters: {} },
-      sort: { price: 'asc' },
-    });
-
-    expect(res.listings).toHaveLength(10);
-    expect(calls.filter((c) => c.url.includes('/api/trade2/fetch/'))).toHaveLength(1);
   });
 
   it('triggers Pass 2 on Rare items with total <= 1 by dropping lowest-scored filter (3+ filters)', async () => {
@@ -734,7 +750,11 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
         nowMs += ms;
       },
     });
-    const client = new TradeClient({ transport, rateLimiter: guard });
+    const client = new TradeClient({
+      transport,
+      rateLimiter: guard,
+      autoFetchSecondBatch: true,
+    });
 
     const res = await client.searchAndFetch('Standard', {
       query: { status: { option: 'online' }, filters: {} },
@@ -881,7 +901,6 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
       transport,
       rateLimiter: new RateLimitGuard({ now: () => nowMs, sleep: async () => {} }),
       now: () => nowMs,
-      searchCacheTtlMs: 90_000,
       searchCacheMaxEntries: 2,
     });
 
@@ -910,8 +929,8 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
     expect(rl.maxUtilization).toBeCloseTo(0.4, 4);
     expect(rl.cooldownMs).toBe(0);
 
-    // Identical query within 90s -> served from cache, 0 HTTP calls
-    nowMs += 45_000;
+    // Identical query within default 300s (5 min) TTL -> served from cache, 0 HTTP calls
+    nowMs += 200_000;
     const second = await client.searchAndFetch('Fate of the Vaal', basePayload);
     expect(second.fromCache).toBe(true);
     expect(second.listings).toHaveLength(2);
@@ -936,8 +955,8 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
     expect(third.fromCache).toBe(false);
     expect(httpCalls).toBe(4);
 
-    // Exceeding TTL (90s) expires the entry
-    nowMs += 91_000;
+    // Exceeding default TTL (300s) expires the entry
+    nowMs += 101_000;
     const fourth = await client.searchAndFetch('Fate of the Vaal', basePayload);
     expect(fourth.fromCache).toBe(false);
     expect(httpCalls).toBe(6);
@@ -1056,5 +1075,152 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
     const secondDetails = res.listings[1]!.itemDetails!;
     expect(secondDetails.implicitMods).toEqual(['+22% to Cold Resistance']);
     expect(secondDetails.explicitMods).toEqual(['+65 to maximum Life', '+31% to Fire Resistance']);
+  });
+
+  it('fires onSearchReady before /fetch, skips /fetch on 0 hits, and aborts cleanly via AbortSignal without blocking RateLimitGuard', async () => {
+    const events: string[] = [];
+    const ids = Array.from({ length: 12 }, (_, i) => `id_${i}`);
+
+    // 1. Progressive callback ordering: onSearchReady fires BEFORE /fetch resolves
+    const orderedClient = new TradeClient({
+      transport: {
+        async request(req): Promise<HttpResponse> {
+          if (req.url.includes('/api/trade2/search/')) {
+            events.push('http:search');
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({ id: 'q_prog', total: 12, result: ids }),
+            };
+          }
+          events.push('http:fetch');
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ result: ids.slice(0, 10).map((id) => makeListing(id, 9)) }),
+          };
+        },
+      },
+    });
+
+    const progRes = await orderedClient.searchAndFetch(
+      'Standard',
+      { query: { status: { option: 'securable' }, filters: {} }, sort: { price: 'asc' } },
+      {
+        onSearchReady: (info) => {
+          events.push(`cb:searchReady:${info.totalHits}:${info.remainingResultIds.length}`);
+          expect(info.tradeUrl).toContain('/q_prog');
+        },
+      },
+    );
+    events.push(`done:${progRes.listings.length}`);
+    expect(events).toEqual([
+      'http:search',
+      'cb:searchReady:12:2',
+      'http:fetch',
+      'done:10',
+    ]);
+
+    // 2. Zero hits (no Pass 2) skips /fetch completely
+    let fetchCountOnZero = 0;
+    const rawRing = `Item Class: Rings
+Rarity: Rare
+Zero Band
+Iron Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier "Vigorous" (Tier: 1) — Life }
++90(85-99) to maximum Life`;
+    const ringItem = parsePoE2Item(rawRing, matcher);
+    const ringRanking = rankItemMods(ringItem);
+
+    const zeroClient = new TradeClient({
+      transport: {
+        async request(req): Promise<HttpResponse> {
+          if (req.url.includes('/api/trade2/fetch/')) {
+            fetchCountOnZero++;
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ id: 'q_zero', total: 0, result: [] }),
+          };
+        },
+      },
+    });
+
+    const zeroReadyEvents: number[] = [];
+    const zeroLadder = await runSearchLadder({
+      item: ringItem,
+      ranking: ringRanking,
+      league: 'Standard',
+      client: zeroClient,
+      allowPass2: false,
+      queryOptions: { tradeStats: TEST_STATS },
+      onSearchReady: (info) => {
+        zeroReadyEvents.push(info.totalHits);
+      },
+    });
+    expect(zeroLadder.totalHits).toBe(0);
+    expect(zeroLadder.listings).toEqual([]);
+    expect(zeroLadder.remainingResultIds).toEqual([]);
+    expect(zeroReadyEvents).toEqual([0]);
+    expect(fetchCountOnZero).toBe(0);
+
+    // 3. AbortSignal cancels right after /search so /fetch is never dispatched
+    let fetchCountOnAbort = 0;
+    const controller = new AbortController();
+    const abortClient = new TradeClient({
+      transport: {
+        async request(req): Promise<HttpResponse> {
+          if (req.url.includes('/api/trade2/fetch/')) {
+            fetchCountOnAbort++;
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ id: 'q_abort', total: 10, result: ['a', 'b'] }),
+          };
+        },
+      },
+    });
+
+    await expect(
+      runSearchLadder({
+        item: ringItem,
+        ranking: ringRanking,
+        league: 'Standard',
+        client: abortClient,
+        queryOptions: { tradeStats: TEST_STATS },
+        signal: controller.signal,
+        onSearchReady: () => {
+          controller.abort();
+        },
+      }),
+    ).rejects.toBeInstanceOf(HttpAbortedError);
+    expect(fetchCountOnAbort).toBe(0);
+
+    // 4. Aborting while queued/sleeping in RateLimitGuard does not reserve a slot or block the next call
+    const guard = new RateLimitGuard({
+      now: () => 1_000_000,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Account',
+          'x-rate-limit-account': '2:10:60',
+          'x-rate-limit-account-state': '2:10:0',
+        },
+      },
+      'trade-search-request-limit',
+    );
+    const waitAbort = new AbortController();
+    const acquirePromise = guard.acquire('trade-search-request-limit', waitAbort.signal);
+    waitAbort.abort();
+    await expect(acquirePromise).rejects.toBeInstanceOf(HttpAbortedError);
   });
 });
