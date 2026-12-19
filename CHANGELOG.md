@@ -1,0 +1,59 @@
+# Changelog
+
+Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
+
+## v1.5.0
+
+### Améliorations
+- Meilleure évaluation et présélection des affixes sur les **joyaux**, les **flasques de vie et de mana**, les **charmes**, les **tablettes**, les **reliques** et les **bâtons de combat (*Quarterstaves*)**.
+- Les joyaux hybrides (dégâts + défenses) et les affixes très recherchés comme la **récupération de vie/mana à l'élimination**, les **défenses en %**, la **zone d'effet**, la **durée des compétences** et les bonus **Time-Lost** sont désormais mieux valorisés.
+- Les flasques de vie et de mana mettent en avant ce qui compte vraiment en jeu (*récupération instantanée*, *montant récupéré*, *charges gagnées*, *charges par seconde*, *coût réduit en charges*).
+- Les **bâtons de combat (*Quarterstaves*)** sont maintenant évalués comme des armes d'attaque (dégâts physiques/élémentaires, vitesse d'attaque, critique) plutôt que comme des armes de lanceur de sorts.
+- La base exacte est désormais filtrée automatiquement sur les **flasques**, **charmes**, **tablettes**, **reliques** et joyaux spéciaux (**Diamond**, **Time-Lost**, **Timeless**).
+- Les tablettes prennent aussi en compte le nombre de cartes à portée lorsqu'il dépasse le minimum de base, et les charmes évitent de compter deux fois leur effet de déclenchement lié à la base.
+- Lorsqu'un affixe n'est pas reconnu par Trade2, sa case est clairement désactivée avec une infobulle explicative au lieu de se décocher après recherche.
+
+### Corrections
+- Les affixes que vous cochez manuellement ne sont plus jamais décochés ni assouplis en silence lorsque vous relancez une recherche : si aucune offre ne correspond, un conseil discret vous propose d'élargir la tolérance ou de retirer un affixe.
+- Les effets de base des charmes (comme le déclenchement au gel) ne faussent plus la pondération des affixes bonus lors des mises à jour automatiques de la méta.
+
+## v1.4.1
+
+### Nouveautés
+- **Bandeau de mise à jour discret** sous la barre de titre dès qu'une nouvelle version est disponible, avec téléchargement direct, accès aux notes de version et bouton pour masquer le bandeau.
+- Bouton **Vérifier** dans les réglages et rappel dans le menu de l'icône de la barre des tâches lorsqu'une mise à jour est prête.
+
+### Améliorations
+- Vérification des mises à jour plus réactive au démarrage, au retour en jeu et lors d'une synchronisation manuelle.
+- Migration automatique de l'ancien dépôt vers le nouveau dépôt officiel pour recevoir les futures mises à jour et données de la méta sans reconfiguration.
+
+## v1.4.0
+
+### Nouveautés
+- **Affichage progressif instantané** : l'objet analysé, ses statistiques et ses affixes s'affichent immédiatement pendant que la recherche de prix s'exécute en arrière-plan.
+- Estimation provisoire immédiate pour les objets **Uniques** déjà connus, puis mise à jour dès le retour des offres en jeu.
+- Bouton **Charger +10 offres** en bas de la liste du marché pour explorer davantage d'annonces à la demande sans ralentir la première recherche.
+- **Indicateur discret de session Trade2** dans le pied de page et les réglages, avec alerte cliquable et bascule automatique en mode invité si votre session a expiré.
+
+### Améliorations
+- Temps de réponse réduit et annulation instantanée d'une recherche en cours dès que vous en lancez une autre ou changez de filtre.
+- Meilleure économie du quota de requêtes et mise en cache locale prolongée (5 minutes) pour des relances plus fluides.
+- Les lignes *Grants Skill* affichent désormais un badge **Skill** plus lisible.
+
+## v1.3.0
+
+### Nouveautés
+- **Analyseur de faveurs Ritual** : évalue automatiquement la rentabilité d'une offre Ritual (valeur par 1 000 Tribute, coût de report estimé et recommandation rapide), avec option *Patient Devotion* dans les réglages.
+- **Inspecteur d'offres côte à côte** : survolez ou cliquez sur l'icône œil pour comparer une annonce du marché à votre objet sans recouvrir la fenêtre principale, affixe par affixe, avec les écarts de dégâts, défenses, vie et résistances.
+
+### Améliorations
+- Jauge de quota Trade2 plus lisible et dynamique dans le pied de page, avec explications claires en français au survol.
+- Carte principale allégée : indicateur compact Préfixes/Suffixes dans le sous-titre (barre détaillée disponible en option dans les réglages) et badges plus concis.
+- Prise en charge étendue des taux poe.ninja (objets Ritual, Fragments, Essences, Runes, Delirium, Breach, Abyss).
+
+## v1.2.0
+
+### Nouveautés
+- **Analyseur de Recombinateur** accessible depuis la barre de titre dès que deux objets compatibles figurent dans votre historique récent : suggestions de combinaisons, mode personnalisé et estimation à la demande.
+- **Démarrage automatique avec Windows et mode veille intelligent** : l'application reste discrète tant que Path of Exile 2 n'est pas lancé et s'active automatiquement dès l'ouverture du jeu.
+- **Détection des synergies et affixes hors-build** pour mieux évaluer la cohérence globale d'un objet et repérer les combinaisons les plus recherchées.

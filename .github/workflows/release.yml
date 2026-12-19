@@ -72,7 +72,7 @@ jobs:
       - name: Build Tauri NSIS installer
         run: npm run build:release
 
-      - name: Compute SHA-256 checksums & resolve release tag
+      - name: Compute SHA-256 checksums, resolve tag & extract release notes
         id: artifacts
         shell: pwsh
         run: |
@@ -86,8 +86,8 @@ jobs:
             $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $line = "$hash  $($exe.Name)"
             $shaLines += $line
-            $shaFile = "$($exe.FullName).sha256"
-            Set-Content -Path $shaFile -Value $line -Encoding ascii
+            $shaFile = "$($exe.Name).sha256"
+            Set-Content -Path (Join-Path $nsisDir $shaFile) -Value $line -Encoding ascii
             Write-Host "Generated checksum: $line"
           }
           $summaryPath = Join-Path $nsisDir "SHA256SUMS.txt"
@@ -101,8 +101,52 @@ jobs:
           } else {
             "v$($conf.version)"
           }
+
+          $notes = ""
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content "CHANGELOG.md" -Encoding utf8
+            $escapedTag = [regex]::Escape($tag)
+            $startPattern = "^##\s+\[?$escapedTag\]?(?:\s|$)"
+            $inSection = $false
+            $collected = [System.Collections.Generic.List[string]]::new()
+            foreach ($l in $lines) {
+              if (-not $inSection) {
+                if ($l -match $startPattern) {
+                  $inSection = $true
+                }
+              } else {
+                if ($l -match "^##\s+") {
+                  break
+                }
+                $collected.Add($l)
+              }
+            }
+            $notes = ($collected -join "`n").Trim()
+          }
+
+          $bodyParts = [System.Collections.Generic.List[string]]::new()
+          if ($notes) {
+            Write-Host "Extracted changelog notes for $tag from CHANGELOG.md."
+            $bodyParts.Add($notes)
+            $bodyParts.Add("")
+            $bodyParts.Add("---")
+            $bodyParts.Add("")
+          } else {
+            Write-Host "::warning::No CHANGELOG.md section found for $tag; using fallback release body."
+          }
+
+          $bodyParts.Add("Installeur Windows (NSIS + WebView2 système, sans droits administrateur requis).")
+          $bodyParts.Add("")
+          $bodyParts.Add("### Empreinte SHA-256")
+          $bodyParts.Add('```')
+          $bodyParts.Add($shaLines[0])
+          $bodyParts.Add('```')
+
+          $bodyPath = Join-Path $env:RUNNER_TEMP "release-body.md"
+          Set-Content -Path $bodyPath -Value ($bodyParts -join "`n") -Encoding utf8
+
           Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha256=$($shaLines[0])"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "body_path=$bodyPath"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -112,13 +156,7 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
-          body: |
-            Installeur Windows (NSIS + WebView2 système, sans droits administrateur requis).
-
-            ### Empreinte SHA-256
-            ```
-            ${{ steps.artifacts.outputs.sha256 }}
-            ```
+          body_path: ${{ steps.artifacts.outputs.body_path }}
           files: |
             apps/overlay/src-tauri/target/release/bundle/nsis/*.exe
             apps/overlay/src-tauri/target/release/bundle/nsis/*.exe.sha256
