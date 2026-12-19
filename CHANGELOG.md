@@ -14,7 +14,7 @@ Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricech
 - Lorsqu'un affixe n'est pas reconnu par Trade2, sa case est clairement désactivée avec une infobulle explicative au lieu de se décocher après recherche.
 
 ### Corrections
-- Les affixes que vous cochez manuellement ne sont plus jamais décochés ni assouplis en silence lorsque vous relancez une recherche : si aucune offre ne correspond, un conseil discret vous propose d'élargir la tolérance ou de retirer un affixe.
+- Les affixes cochés manuellement ne sont plus jamais décochés ni assouplis en silence lors de la relance d'une recherche : si aucune offre ne correspond, un conseil discret propose d'élargir la tolérance ou de retirer un affixe.
 - Les effets de base des charmes (comme le déclenchement au gel) ne faussent plus la pondération des affixes bonus lors des mises à jour automatiques de la méta.
 
 ## v1.4.1
@@ -33,10 +33,10 @@ Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricech
 - **Affichage progressif instantané** : l'objet analysé, ses statistiques et ses affixes s'affichent immédiatement pendant que la recherche de prix s'exécute en arrière-plan.
 - Estimation provisoire immédiate pour les objets **Uniques** déjà connus, puis mise à jour dès le retour des offres en jeu.
 - Bouton **Charger +10 offres** en bas de la liste du marché pour explorer davantage d'annonces à la demande sans ralentir la première recherche.
-- **Indicateur discret de session Trade2** dans le pied de page et les réglages, avec alerte cliquable et bascule automatique en mode invité si votre session a expiré.
+- **Indicateur discret de session Trade2** dans le pied de page et les réglages, avec alerte cliquable et bascule automatique en mode invité en cas d'expiration de la session.
 
 ### Améliorations
-- Temps de réponse réduit et annulation instantanée d'une recherche en cours dès que vous en lancez une autre ou changez de filtre.
+- Temps de réponse réduit et annulation instantanée d'une recherche en cours dès le lancement d'une autre recherche ou un changement de filtre.
 - Meilleure économie du quota de requêtes et mise en cache locale prolongée (5 minutes) pour des relances plus fluides.
 - Les lignes *Grants Skill* affichent désormais un badge **Skill** plus lisible.
 
@@ -44,7 +44,7 @@ Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricech
 
 ### Nouveautés
 - **Analyseur de faveurs Ritual** : évalue automatiquement la rentabilité d'une offre Ritual (valeur par 1 000 Tribute, coût de report estimé et recommandation rapide), avec option *Patient Devotion* dans les réglages.
-- **Inspecteur d'offres côte à côte** : survolez ou cliquez sur l'icône œil pour comparer une annonce du marché à votre objet sans recouvrir la fenêtre principale, affixe par affixe, avec les écarts de dégâts, défenses, vie et résistances.
+- **Inspecteur d'offres côte à côte** : permet de comparer une annonce du marché à l'objet analysé au survol ou au clic sur l'icône œil, sans recouvrir la fenêtre principale, affixe par affixe, avec les écarts de dégâts, défenses, vie et résistances.
 
 ### Améliorations
 - Jauge de quota Trade2 plus lisible et dynamique dans le pied de page, avec explications claires en français au survol.
@@ -54,6 +54,6 @@ Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricech
 ## v1.2.0
 
 ### Nouveautés
-- **Analyseur de Recombinateur** accessible depuis la barre de titre dès que deux objets compatibles figurent dans votre historique récent : suggestions de combinaisons, mode personnalisé et estimation à la demande.
+- **Analyseur de Recombinateur** accessible depuis la barre de titre dès que deux objets compatibles figurent dans l'historique récent : suggestions de combinaisons, mode personnalisé et estimation à la demande.
 - **Démarrage automatique avec Windows et mode veille intelligent** : l'application reste discrète tant que Path of Exile 2 n'est pas lancé et s'active automatiquement dès l'ouverture du jeu.
 - **Détection des synergies et affixes hors-build** pour mieux évaluer la cohérence globale d'un objet et repérer les combinaisons les plus recherchées.
