@@ -258,6 +258,29 @@ Desecrated Prefix`;
     expect(desRow?.badge).toEqual({ text: 'Des P', variant: 'desecrated' });
   });
 
+  it('disables unmapped mods with explicit tooltip "Stat non reconnue par Trade2"', () => {
+    const rawJewel = `Item Class: Jewels
+Rarity: Rare
+Mystery Shard
+Ruby
+--------
+Item Level: 75
+--------
+{ Prefix Modifier "Exotic" (Tier: 1) }
+Some Unknown Exotic Stat 42%`;
+
+    const item = parsePoE2Item(rawJewel, matcher);
+    const ranking = rankItemMods(item);
+    const built = buildTradeQuery(item, ranking, { allowWeight2: false });
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+
+    const unknownRow = rows.find((r) => r.group === 'mod' && /Mystery|Unknown/i.test(r.label));
+    expect(unknownRow).toBeDefined();
+    expect(unknownRow?.selectable).toBe(false);
+    expect(unknownRow?.enabled).toBe(false);
+    expect(unknownRow?.scoreTooltip).toBe('Stat non reconnue par Trade2');
+  });
+
   it('detects single-seller clusters, stale underpriced anomalies, freshness tiers, median group, and sorts tier entries newest-first', () => {
     const mk = (
       id: string,

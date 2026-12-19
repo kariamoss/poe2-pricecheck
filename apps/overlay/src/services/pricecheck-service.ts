@@ -111,6 +111,8 @@ export interface InteractiveSearchParams {
   overrides?: FilterOverride[];
   forceSearch?: boolean;
   maxRequiredLevel?: number | boolean;
+  /** When `true`, strictly executes user-chosen filters with no Pass 2 mod relaxation */
+  manualFilters?: boolean;
 }
 
 export interface SearchErrorInfo {
@@ -1133,6 +1135,7 @@ export class OverlayPricecheckService {
           league: this.activeLeague,
           client: this.tradeClient,
           queryOptions,
+          ...(params.manualFilters ? { manualFilters: true, allowPass2: false } : {}),
           ...(callbacks?.signal ? { signal: callbacks.signal } : {}),
           ...(callbacks?.onSearchReady ? { onSearchReady: callbacks.onSearchReady } : {}),
         });

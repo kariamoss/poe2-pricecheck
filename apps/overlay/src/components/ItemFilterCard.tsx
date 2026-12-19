@@ -399,6 +399,12 @@ function ModFilterRow({
     ? `${row.synergyReason || 'Hors-build'} (${row.synergyDelta!.toFixed(2)})`
     : undefined;
 
+  const isUnmappedStat =
+    !row.selectable &&
+    row.group === 'mod' &&
+    !row.unrevealed &&
+    row.scoreTooltip === 'Stat non reconnue par Trade2';
+
   return (
     <div
       className={`mod-row ${
@@ -409,14 +415,16 @@ function ModFilterRow({
             : 'mod-row-unselected'
       } ${
         row.selectable ? 'mod-row-clickable' : 'mod-row-readonly'
-      } ${row.section === 'fractured' ? 'mod-row-fractured' : ''} ${
+      } ${isUnmappedStat ? 'mod-row-unmapped' : ''} ${row.section === 'fractured' ? 'mod-row-fractured' : ''} ${
         row.section === 'desecrated' ? 'mod-row-desecrated' : ''
       } ${row.section === 'implicit' || row.section === 'enchant' ? 'mod-row-implicit' : ''}`}
+      title={isUnmappedStat ? 'Stat non reconnue par Trade2' : undefined}
       onClick={() => {
         if (row.selectable) onToggle(row.rowKey);
       }}
-      role={row.selectable ? 'checkbox' : undefined}
-      aria-checked={row.selectable ? row.enabled : undefined}
+      role={row.selectable || isUnmappedStat ? 'checkbox' : undefined}
+      aria-checked={row.selectable ? row.enabled : isUnmappedStat ? false : undefined}
+      aria-disabled={isUnmappedStat ? true : undefined}
       tabIndex={row.selectable ? 0 : undefined}
       onKeyDown={(e) => {
         if (row.selectable && (e.key === ' ' || e.key === 'Spacebar')) {

@@ -30,6 +30,12 @@ export interface SearchLadderOptions {
   queryOptions?: BuildTradeQueryOptions;
   /** Allow Pass 2 relaxation fallback when hits are low or complexity fails (default: true) */
   allowPass2?: boolean;
+  /**
+   * When `true`, user manually selected/confirmed the active filters (e.g. clicking "Rechercher").
+   * Disables Pass 2 relaxation completely so no user-chosen mod is ever silently dropped or widened.
+   * On `totalHits === 0`, returns 0 listings with `ladderStep: 1` and all user filters intact.
+   */
+  manualFilters?: boolean;
   /** Minimum Pass 1 hits before triggering Pass 2 relaxation (default: 2 => only when totalHits <= 1) */
   minHitsForPass1?: number;
   /** Maximum search bucket utilization allowed to trigger Pass 2 (default: 0.50) */
@@ -87,7 +93,8 @@ export async function runSearchLadder(
   const { item, ranking, league, client } = options;
   const queryOptions = options.queryOptions ?? {};
   const status: TradeSearchStatus = queryOptions.status ?? 'securable';
-  const allowPass2 = options.allowPass2 ?? true;
+  const manualFilters = options.manualFilters === true;
+  const allowPass2 = manualFilters ? false : (options.allowPass2 ?? true);
   const minHits = options.minHitsForPass1 ?? 2;
   const maxUtilization = options.maxUtilizationForPass2 ?? 0.5;
   const pass1Fuzzy = queryOptions.fuzzyPct ?? 0.10;
@@ -140,9 +147,10 @@ export async function runSearchLadder(
       client.markAuthExpired();
     }
 
-    // Always allow guest fallback when an authenticated session triggers HTTP 400 complex/login;
-    // otherwise respect allowPass2. Respect rate-limit utilization headroom in both cases.
+    // Always allow guest fallback when an authenticated session triggers HTTP 400 complex/login
+    // unless manualFilters strictly locks the user's chosen filters; otherwise respect allowPass2.
     const canAttemptGuestFallback =
+      !manualFilters &&
       isComplexityOrAuthError &&
       (allowPass2 || hadSessionCookie) &&
       client.getSearchBucketUtilization() < maxUtilization;

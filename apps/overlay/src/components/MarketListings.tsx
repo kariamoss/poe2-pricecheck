@@ -75,7 +75,9 @@ export function MarketListings({
       <div className="poe-divider" />
 
       {groups.length === 0 ? (
-        <div className="market-empty">Aucune offre disponible pour ces filtres.</div>
+        <div className="market-empty">
+          Aucune offre avec ces filtres — essayez -10% ou retirez un affixe.
+        </div>
       ) : (
         <>
           <div className="market-list" role="list">

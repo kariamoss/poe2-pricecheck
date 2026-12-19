@@ -6,6 +6,7 @@ import {
   type PseudoModResult,
   type PseudoModsEvaluation,
 } from '../parser/pseudo-mods.js';
+import { classifyStatTagFamilies } from './meta-calibrator.js';
 import { DEFAULT_META_WEIGHTS, type MetaWeights } from './default-meta-weights.js';
 import {
   computeItemSynergies,
@@ -151,7 +152,45 @@ const ATTACK_WEAPON_CATEGORIES = new Set([
   'weapon.claw',
   'weapon.flail',
   'weapon.talisman',
+  'weapon.warstaff',
 ]);
+
+const SPECIAL_MAGIC_AFFIX_SLOTS = new Set([
+  'flask.life',
+  'flask.mana',
+  'flask.charm',
+  'map.tablet',
+  'sanctum.relic',
+]);
+
+const MANA_PENALTY_EXEMPT_BASE_STATS = new Set([
+  'stat_1604736568', // Recover #% of maximum Mana on Kill (Jewel)
+  'stat_1030153674', // Recover #% of maximum Mana on Kill
+]);
+
+const TIME_LOST_RADIUS_GRANT_RE = /^(?:Notable|Small)\s+Passive\s+Skills\s+in\s+Radius\s+also\s+grant\b/i;
+const TABLET_MAPS_IN_RANGE_RE = /\bmaps?\s+in\s+range\b/i;
+
+function isSpecialMagicAffixSlot(category: string): boolean {
+  return SPECIAL_MAGIC_AFFIX_SLOTS.has(category);
+}
+
+function isQuantitativeTabletImplicit(mod: ParsedMod): boolean {
+  if (mod.section !== 'implicit' || !mod.statMatch?.statId) {
+    return false;
+  }
+  if (!TABLET_MAPS_IN_RANGE_RE.test(mod.rawText)) {
+    return false;
+  }
+  const value = mod.statMatch.values[0]?.value;
+  if (value === undefined || !Number.isFinite(value) || value <= 1) {
+    return false;
+  }
+  if (mod.roll && !mod.roll.isFixed) {
+    return value > mod.roll.min;
+  }
+  return value >= 6;
+}
 
 const DPS_PROPERTIES = new Set<EquipmentPropertyKey>(['PDPS', 'EDPS', 'DPS']);
 const ARMOUR_DEFENCE_PROPERTIES: readonly EquipmentPropertyKey[] = [
@@ -234,8 +273,25 @@ export function scoreMod(
   }
 
   // 2. Tags component (descending sort * [0.75, 0.5, 0.25] + 0.5 mono-tag bonus if weight >= 2)
-  const weightedTags = mod.tags
-    .map((tag) => ({ tag, weight: categoryTagWeights[tag] ?? 0 }))
+  const bareBaseStatId = mod.statMatch?.baseStatId.split('|')[0] ?? '';
+  const skipManaPenalty = MANA_PENALTY_EXEMPT_BASE_STATS.has(bareBaseStatId);
+  const rawTags =
+    mod.tags.length > 0
+      ? mod.tags
+      : mod.statMatch &&
+          itemCategory !== undefined &&
+          (itemCategory === 'jewel' || isSpecialMagicAffixSlot(itemCategory) || itemCategory === 'flask')
+        ? classifyStatTagFamilies(mod.statMatch.baseStatId, mod.statMatch.templateText)
+        : mod.tags;
+
+  const weightedTags = rawTags
+    .map((tag) => {
+      let weight = categoryTagWeights[tag] ?? 0;
+      if (tag === 'Mana' && weight < 0 && skipManaPenalty) {
+        weight = 0;
+      }
+      return { tag, weight };
+    })
     .sort((a, b) => b.weight - a.weight);
 
   let tagsScore = 0;
@@ -270,9 +326,19 @@ export function scoreMod(
     }
   }
 
-  // 4. Stat overrides
+  // 4. Stat overrides (with Time-Lost radius grant fallback on jewels)
   const override = resolveStatOverride(mod, statOverrides);
-  const overrideScore = override.score;
+  let overrideScore = override.score;
+  let overrideStatId = override.matchedKey;
+  if (
+    overrideScore === 0 &&
+    itemCategory === 'jewel' &&
+    mod.statMatch &&
+    TIME_LOST_RADIUS_GRANT_RE.test(mod.statMatch.templateText)
+  ) {
+    overrideScore = 1.5;
+    overrideStatId = mod.statMatch.baseStatId;
+  }
 
   const rawBaseScore = tierScore + tagsScore + rollScore;
   const cappedBaseScore =
@@ -288,8 +354,8 @@ export function scoreMod(
     rollSource,
     overrideScore: round4(overrideScore),
   };
-  if (override.matchedKey !== undefined) {
-    explanation.overrideStatId = override.matchedKey;
+  if (overrideStatId !== undefined) {
+    explanation.overrideStatId = overrideStatId;
   }
   if (lowTierCap !== undefined && rawBaseScore > lowTierCap) {
     explanation.lowTierCapApplied = round4(lowTierCap);
@@ -876,9 +942,46 @@ export function rankItemMods(
     });
   }
 
+  // Tablet quantitative implicits (e.g. `# Maps in Range` rolling above base minimum)
+  if (item.category === 'map.tablet') {
+    for (const mod of item.mods) {
+      if (!isQuantitativeTabletImplicit(mod)) {
+        continue;
+      }
+      const statId = mod.statMatch!.statId;
+      if (filterCandidates.some((c) => c.id === statId)) {
+        continue;
+      }
+      filterCandidates.push({
+        kind: 'mod',
+        id: statId,
+        label: mod.rawText,
+        section: mod.section,
+        score: 3.1,
+        weightedSum: false,
+        mod,
+      });
+    }
+  }
+
+  const isJewelSlot = item.category === 'jewel';
+  const isEndgameAffixSlot = isSpecialMagicAffixSlot(item.category);
+
   const selectOpts: { minScore?: number; maxFilters?: number; maxWeightedSum?: number } = {};
-  if (options.minScore !== undefined) selectOpts.minScore = options.minScore;
-  if (options.maxFilters !== undefined) selectOpts.maxFilters = options.maxFilters;
+  if (options.minScore !== undefined) {
+    selectOpts.minScore = options.minScore;
+  } else if (isJewelSlot) {
+    // Jewels have max 4 affixes without P1/S1 tier scaling: lower threshold to pick 2-3 strong mods
+    selectOpts.minScore = 2.5;
+  } else if (isEndgameAffixSlot && item.rarity === 'Magic') {
+    // Magic 2-affix special slots (Flasks, Charms, Tablets, Relics): lower threshold for 1-2 mods
+    selectOpts.minScore = 2.0;
+  }
+  if (options.maxFilters !== undefined) {
+    selectOpts.maxFilters = options.maxFilters;
+  } else if (isJewelSlot) {
+    selectOpts.maxFilters = 3;
+  }
   if (options.maxWeightedSum !== undefined) selectOpts.maxWeightedSum = options.maxWeightedSum;
 
   let selectedFilters = selectTopRanked(filterCandidates, selectOpts);
@@ -923,12 +1026,8 @@ export function rankItemMods(
     }
   }
 
-  // Structural fallback for Rare items & endgame Magic items (Tablets, Sanctum Relics, Charms):
-  // ensure Magic 1-2 mod endgame items keep their positive-scored mods active when < 2 cleared minScore.
-  const isEndgameAffixSlot =
-    item.category === 'map.tablet' ||
-    item.category === 'sanctum.relic' ||
-    item.category === 'flask.charm';
+  // Structural fallback for Rare items & special Magic items (Flasks, Tablets, Sanctum Relics, Charms):
+  // ensure Magic 1-2 mod special items keep their positive-scored explicit mods active when < 2 cleared minScore.
   if (
     (item.rarity === 'Rare' || (isEndgameAffixSlot && item.rarity === 'Magic')) &&
     options.minScore === undefined &&
@@ -944,11 +1043,19 @@ export function rankItemMods(
         maxFilters: Math.min(2, maxFiltersLimit),
       });
     } else if (isEndgameAffixSlot && item.rarity === 'Magic') {
-      const modCount = selectedFilters.filter((f) => f.kind === 'mod').length;
-      if (modCount < 2 && selectedFilters.length < maxFiltersLimit) {
+      const explicitModCount = selectedFilters.filter(
+        (f) => f.kind === 'mod' && f.section !== 'implicit',
+      ).length;
+      if (explicitModCount < 2 && selectedFilters.length < maxFiltersLimit) {
         const chosenIds = new Set(selectedFilters.map((f) => f.id));
         const extraMods = filterCandidates
-          .filter((c) => c.kind === 'mod' && c.score > 0 && !chosenIds.has(c.id))
+          .filter(
+            (c) =>
+              c.kind === 'mod' &&
+              c.section !== 'implicit' &&
+              c.score > 0 &&
+              !chosenIds.has(c.id),
+          )
           .sort((a, b) => b.score - a.score);
         for (const extra of extraMods) {
           if (selectedFilters.length >= maxFiltersLimit) break;

@@ -519,7 +519,9 @@ export function buildInitialFilterRows(
     }
     if (ranked) {
       row.score = ranked.score;
-      row.scoreTooltip = formatModExplanationTooltip(ranked.score, ranked.explanation);
+      row.scoreTooltip = !statId
+        ? 'Stat non reconnue par Trade2'
+        : formatModExplanationTooltip(ranked.score, ranked.explanation);
       if (ranked.explanation.synergyDelta !== undefined) {
         row.synergyDelta = ranked.explanation.synergyDelta;
       }
@@ -532,7 +534,7 @@ export function buildInitialFilterRows(
     } else if (mod.unrevealed) {
       row.scoreTooltip = 'Mod Desecrated non révélé';
     } else if (!statId) {
-      row.scoreTooltip = 'Mod non mappé dans Trade2 (lecture seule)';
+      row.scoreTooltip = 'Stat non reconnue par Trade2';
     } else {
       row.scoreTooltip = `${mod.section}`;
     }

@@ -49,6 +49,26 @@ const GENERIC_ARMOUR_WEIGHTS: Record<string, number> = {
   Minion: -2,
 };
 
+const QUARTERSTAFF_WEIGHTS: Record<string, number> = {
+  Damage: 3,
+  Critical: 3,
+  Attack: 2,
+  Physical: 2,
+  Elemental: 2,
+  Speed: 2,
+  Life: 1,
+  Mana: -1,
+  Defences: -1,
+  Minion: -2,
+};
+
+const FLASK_BASE_WEIGHTS: Record<string, number> = {
+  Flask: 3,
+  Charges: 3,
+  Recovery: 3,
+  Speed: 2,
+};
+
 /**
  * Default MetaWeights table for PoE2, mapping slot tag weights (e3) and verified Trade2
  * `stat_*` IDs from `/api/trade2/data/stats`. Externalizable via JSON for seasonal updates.
@@ -76,7 +96,7 @@ export const DEFAULT_META_WEIGHTS: MetaWeights = {
     'weapon.rod': CASTER_WEAPON_WEIGHTS,
     'weapon.staff': CASTER_WEAPON_WEIGHTS,
     'weapon.wand': CASTER_WEAPON_WEIGHTS,
-    'weapon.warstaff': CASTER_WEAPON_WEIGHTS,
+    'weapon.warstaff': QUARTERSTAFF_WEIGHTS,
     'armour.focus': CASTER_WEAPON_WEIGHTS,
 
     'weapon.sceptre': {
@@ -95,9 +115,15 @@ export const DEFAULT_META_WEIGHTS: MetaWeights = {
     'armour.chest': GENERIC_ARMOUR_WEIGHTS,
     'armour.helmet': GENERIC_ARMOUR_WEIGHTS,
     'accessory.belt': GENERIC_ARMOUR_WEIGHTS,
-    flask: GENERIC_ARMOUR_WEIGHTS,
-    'flask.life': GENERIC_ARMOUR_WEIGHTS,
-    'flask.mana': GENERIC_ARMOUR_WEIGHTS,
+    flask: FLASK_BASE_WEIGHTS,
+    'flask.life': {
+      ...FLASK_BASE_WEIGHTS,
+      Life: 2,
+    },
+    'flask.mana': {
+      ...FLASK_BASE_WEIGHTS,
+      Mana: 2,
+    },
     'flask.charm': {
       Charm: 3,
       Rarity: 3,
@@ -201,6 +227,12 @@ export const DEFAULT_META_WEIGHTS: MetaWeights = {
       Resistance: 2,
       Life: 2,
       Attribute: 2,
+      Defences: 1.5,
+      Caster: 1.5,
+      Elemental: 1.5,
+      Physical: 1.5,
+      Aura: 1.5,
+      Spirit: 1.5,
       Attack: 1,
       Speed: 1,
       Mana: -1,
@@ -250,5 +282,30 @@ export const DEFAULT_META_WEIGHTS: MetaWeights = {
     stat_3134588943: 1.5, // #% increased chance to avoid Honour loss from Enemy Melee Hits
     stat_2545161750: -2.0, // Cannot restore Honour
     stat_4191312223: -2.0, // Maximum Honour is 1
+
+    // Jewels (verified against live /api/trade2/data/stats)
+    stat_1604736568: 2.0, // Recover #% of maximum Mana on Kill (Jewel)
+    stat_1030153674: 2.0, // Recover #% of maximum Mana on Kill
+    stat_2023107756: 2.0, // Recover #% of maximum Life on Kill
+    stat_2482852589: 1.5, // #% increased maximum Energy Shield
+    stat_2106365538: 1.5, // #% increased Evasion Rating
+    stat_2866361420: 1.5, // #% increased Armour
+    stat_4147897060: 1.5, // #% increased Block chance
+    stat_280731498: 1.5, // #% increased Area of Effect
+    stat_3377888098: 1.5, // #% increased Skill Effect Duration
+    stat_1060572482: 2.5, // #% increased Effect of Small Passive Skills in Radius (Time-Lost)
+
+    // Flasks (Life / Mana) — verified against live /api/trade2/data/stats
+    stat_1526933524: 3.0, // Instant Recovery
+    stat_2503377690: 2.5, // #% of Recovery applied Instantly
+    stat_1200347828: 2.0, // Life Flasks used while on Low Life apply Recovery Instantly
+    stat_1839832419: 2.0, // Mana Flasks used while on Low Mana apply Recovery Instantly
+    stat_700317374: 2.0, // #% increased Amount Recovered
+    stat_3196823591: 2.0, // #% increased Charges gained
+    stat_1873752457: 2.5, // Gains # Charges per Second
+    stat_644456512: 2.0, // #% reduced Flask Charges used
+    stat_388617051: 2.0, // #% increased Charges per use (negated via reduced -> increased)
+    stat_173226756: 1.5, // #% increased Recovery rate
+    stat_1366840608: 1.0, // #% increased maximum Charges
   },
 };

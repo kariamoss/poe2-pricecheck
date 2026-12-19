@@ -1417,6 +1417,11 @@ select {
   opacity: 0.78;
 }
 
+.mod-row-unmapped {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
 .mod-row-main {
   display: flex;
   align-items: center;

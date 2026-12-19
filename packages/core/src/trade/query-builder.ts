@@ -407,7 +407,18 @@ const EXACT_BASE_ENDGAME_CATEGORIES = new Set([
   'map.ultimatum',
   'sanctum.relic',
   'flask.charm',
+  'flask.life',
+  'flask.mana',
 ]);
+
+export function isSpecialJewelBase(baseType: string): boolean {
+  const trimmed = baseType.trim();
+  return (
+    /^time-lost\b/i.test(trimmed) ||
+    /^diamond$/i.test(trimmed) ||
+    /^timeless jewel$/i.test(trimmed)
+  );
+}
 
 const AREA_LEVEL_ENDGAME_CATEGORIES = new Set([
   'map.logbook',
@@ -1354,8 +1365,10 @@ export function buildTradeQuery(
 
   // Crafter & Endgame Base filters: Base (query.type), iLvl (type_filters.ilvl), and Rarity (type_filters.rarity)
   const isCrafterDefault = isCrafterBaseItem(item);
-  const isEndgameExactBase = EXACT_BASE_ENDGAME_CATEGORIES.has(item.category);
   const resolvedBaseType = resolveExactBaseType(item, options.tradeItems);
+  const isEndgameExactBase =
+    EXACT_BASE_ENDGAME_CATEGORIES.has(item.category) ||
+    (item.category === 'jewel' && isSpecialJewelBase(resolvedBaseType));
   const baseOverride = overrideByKey.get('type.base');
   const ilvlOverride = overrideByKey.get('type.ilvl');
   const rarityOverride = overrideByKey.get('type.rarity');

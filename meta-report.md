@@ -26,7 +26,7 @@
 | `jewel` | 80H / 80L | 6 | 6996 | 4201 | 28 | #% increased Attack Speed (+1.84) | #% increased Trap Damage (-1.01) |
 | `map.tablet` | 80H / 80L | 4 | 10000 | 2181 | 18 | #% increased Experience gain in Map (+1.32) | Monsters from Verisium Remnants drop #% increased Verisium (-1.51) |
 | `sanctum.relic` | 80H / 80L | 4 | 779 | 2281 | 23 | #% to Honour Resistance (+3.29) | Monsters have #% chance to drop double Sacred Water (-1.93) |
-| `flask.charm` | 80H / 80L | 6 | 922 | 4084 | 24 | Used when you become Frozen (+2.24) | Used when you take Cold damage from a Hit (-1.18) |
+| `flask.charm` | 80H / 80L | 6 | 922 | 4084 | 14 | Recover # Mana when Used (+0.95) | — |
 
 ## weapon.crossbow
 
@@ -39,7 +39,7 @@
 | # to Level of all Attack Skills (`stat_3035140377`) | Gem, Attack | 37 (46%) | 0 (0%) | — | +2.98 | 0.00 → **0.92** (+0.92) |
 | #% increased Physical Damage (`stat_1509134228`) | Physical, Damage | 53 (66%) | 33 (41%) | 103.0 / 55.0 | +1.14 | 0.00 → **0.51** (+0.51) |
 | Adds # to # Fire Damage (`stat_709508406`) | Elemental, Damage | 38 (48%) | 35 (44%) | 137.3 / 53.5 | +0.98 | 0.00 → **0.25** (+0.25) |
-| #% increased Cooldown Recovery Rate (`stat_1004011302`) | — | 15 (19%) | 6 (8%) | 19.0 / 17.0 | +0.93 | 0.00 → **0.32** (+0.32) |
+| #% increased Cooldown Recovery Rate (`stat_1004011302`) | Recovery | 15 (19%) | 6 (8%) | 19.0 / 17.0 | +0.93 | 0.00 → **0.32** (+0.32) |
 | Adds # to # Physical Damage (`stat_1940865751`) | Physical, Damage | 52 (65%) | 32 (40%) | 33.0 / 23.8 | +0.88 | 0.00 → **0.34** (+0.34) |
 
 ### En baisse — Stats dévalorisées (Top 3, score < 0)
@@ -47,7 +47,7 @@
 | Stat | Famille | High | Low | Médiane H/L | Score | Prior → Nouveau |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Grants # Life per Enemy Hit (`stat_821021828`) | Life | 2 (3%) | 13 (16%) | — | -1.34 | 0.00 → **-0.32** (-0.32) |
-| #% increased Cooldown Recovery Rate for Grenade Skills (`stat_1544773869`) | — | 2 (3%) | 10 (13%) | — | -1.09 | 0.00 → **-0.37** (-0.37) |
+| #% increased Cooldown Recovery Rate for Grenade Skills (`stat_1544773869`) | Recovery | 2 (3%) | 10 (13%) | — | -1.09 | 0.00 → **-0.37** (-0.37) |
 | Cannot load or fire Ammunition (`stat_3663551379`) | Elemental | 2 (3%) | 10 (13%) | — | -1.09 | 0.00 → **-0.37** (-0.37) |
 
 ### Ajustements `slotTagWeights`
@@ -70,6 +70,7 @@
 | --- | --- | ---: | ---: | ---: | ---: |
 | `Attribute+Critical` | Synergie (+) | 8 (10%) | 6 (8%) | +0.62 | **+0.13** |
 | `Attribute+Physical` | Synergie (+) | 20 (25%) | 14 (18%) | +0.34 | **+0.10** |
+| `Attribute+Recovery` | Synergie (+) | 6 (8%) | 4 (5%) | +0.45 | **+0.08** |
 | `Critical+Mana` | Anti-synergie (-) | 1 (1%) | 9 (11%) | -1.09 | **-0.20** |
 | `Attribute+Life` | Anti-synergie (-) | 2 (3%) | 11 (14%) | -0.90 | **-0.19** |
 
@@ -568,7 +569,7 @@ _Aucune stat dévalorisée (score < 0)._
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | #% increased Explicit Resistance Modifier magnitudes (`stat_1972391381`) | Resistance | 12 (15%) | 0 (0%) | — | +1.78 | 0.00 → **0.60** (+0.60) |
 | #% to Chaos Resistance (`stat_2923486259`) | Resistance | 26 (33%) | 6 (8%) | 20.5 / 15.0 | +1.70 | 0.00 → **0.32** (+0.32) |
-| #% increased Flask Mana Recovery rate (`stat_1412217137`) | Mana | 15 (19%) | 8 (10%) | 31.0 / 26.0 | +0.75 | 0.00 → **0.26** (+0.26) |
+| #% increased Flask Mana Recovery rate (`stat_1412217137`) | Flask, Recovery, Mana | 15 (19%) | 8 (10%) | 31.0 / 26.0 | +0.75 | 0.00 → **0.26** (+0.26) |
 | #% increased Charm Effect Duration (`stat_1389754388`) | Charm | 24 (30%) | 22 (28%) | 18.5 / 20.0 | +0.10 | 1.50 → **1.53** (+0.03) |
 
 ### En baisse — Stats dévalorisées (Top 3, score < 0)
@@ -577,7 +578,7 @@ _Aucune stat dévalorisée (score < 0)._
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | # Life Regeneration per second (`stat_3325883026`) | Life | 4 (5%) | 23 (29%) | 19.9 / 16.1 | -1.36 | -2.00 → **-2.18** (-0.18) |
 | # to # Physical Thorns damage (`stat_2881298780`) | Physical, Damage | 13 (16%) | 31 (39%) | 96.5 / 105.0 | -0.93 | 0.00 → **-0.24** (-0.24) |
-| #% increased Mana Recovery from Flasks (`stat_2222186378`) | Mana | 3 (4%) | 9 (11%) | 33.0 / 31.0 | -0.73 | 0.00 → **-0.25** (-0.25) |
+| #% increased Mana Recovery from Flasks (`stat_2222186378`) | Flask, Recovery, Mana | 3 (4%) | 9 (11%) | 33.0 / 31.0 | -0.73 | 0.00 → **-0.25** (-0.25) |
 
 ### Ajustements `slotTagWeights`
 
@@ -619,8 +620,8 @@ _Aucune stat dévalorisée (score < 0)._
 | Stat | Famille | High | Low | Médiane H/L | Score | Prior → Nouveau |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | #% increased Trap Damage (`stat_2941585404`) | Damage | 1 (1%) | 7 (9%) | — | -1.01 | 0.00 → **-0.34** (-0.34) |
-| Recover #% of maximum Life on Kill (`stat_2023107756`) | Life | 2 (3%) | 8 (10%) | — | -0.89 | 0.00 → **-0.30** (-0.30) |
 | #% increased Magnitude of Damaging Ailments you inflict with Critical Hits (`stat_440490623`) | Critical | 2 (3%) | 6 (8%) | — | -0.66 | 0.00 → **-0.22** (-0.22) |
+| Shades have #% increased maximum Life (`stat_3725547027`) | Life | 2 (3%) | 6 (8%) | — | -0.66 | 0.00 → **-0.22** (-0.22) |
 
 ### Ajustements `slotTagWeights`
 
@@ -629,17 +630,19 @@ _Aucune stat dévalorisée (score < 0)._
 | Attack | 1.00 | 0.99 | **1.50** | +0.50 |
 | Speed | 1.00 | 0.81 | **1.41** | +0.41 |
 | Life | 2.00 | -0.63 | **1.68** | -0.32 |
+| Caster | 1.50 | 0.25 | **1.62** | +0.12 |
 | Damage | 3.00 | 0.21 | **3.10** | +0.10 |
 | Critical | 3.00 | -0.17 | **2.92** | -0.08 |
+| Elemental | 1.50 | 0.15 | **1.58** | +0.08 |
+| Defences | 1.50 | -0.14 | **1.43** | -0.07 |
 | Mana | -1.00 | 0.00 | **-1.00** | +0.00 |
+| Physical | 1.50 | 0.00 | **1.50** | +0.00 |
 
 ### Synergies détectées
 
 | Paire (mods distincts) | Type | High | Low | Lift | Delta |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `Caster+Critical` | Synergie (+) | 6 (8%) | 2 (3%) | +0.65 | **+0.10** |
-| `Defences+Elemental` | Anti-synergie (-) | 2 (3%) | 8 (10%) | -0.73 | **-0.13** |
-| `Attack+Defences` | Anti-synergie (-) | 5 (6%) | 6 (8%) | -0.62 | **-0.12** |
 
 ## map.tablet
 
@@ -709,25 +712,19 @@ _Aucune stat dévalorisée (score < 0)._
 
 ## flask.charm
 
-Échantillon retenu : **80H / 80L** (hits: 922H / 4084L) — `minSupport=6`, 24 stats éligibles.
+Échantillon retenu : **80H / 80L** (hits: 922H / 4084L) — `minSupport=6`, 14 stats éligibles.
 
 ### En hausse — Stars de la méta (Top 5, score > 0)
 
 | Stat | Famille | High | Low | Médiane H/L | Score (Lift + Mag) | Prior → Nouveau |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| Used when you become Frozen (`stat_1691862754`) | — | 19 (24%) | 0 (0%) | — | +2.24 | 0.00 → **0.76** (+0.76) |
 | Recover # Mana when Used (`stat_1120862500`) | Mana | 17 (21%) | 12 (15%) | 117.0 / 61.5 | +0.95 | 0.00 → **0.32** (+0.32) |
-| #% increased Charges gained (`stat_3196823591`) | — | 15 (19%) | 7 (9%) | 46.0 / 38.0 | +0.88 | 0.00 → **0.30** (+0.30) |
+| #% increased Charges gained (`stat_3196823591`) | Flask, Charges | 15 (19%) | 7 (9%) | 46.0 / 38.0 | +0.88 | 2.00 → **2.30** (+0.30) |
 | #% increased Duration (Charm) (`stat_2541588185`) | Charm | 14 (18%) | 7 (9%) | 24.0 / 19.0 | +0.85 | 0.00 → **0.29** (+0.29) |
 | Also grants # Guard (`stat_2676834156`) | — | 11 (14%) | 9 (11%) | 187.0 / 107.0 | +0.71 | 0.00 → **0.24** (+0.24) |
+| #% Chance to gain a charge when you kill an enemy (`stat_828533480`) | — | 12 (15%) | 6 (8%) | 25.5 / 27.5 | +0.60 | 0.00 → **0.20** (+0.20) |
 
-### En baisse — Stats dévalorisées (Top 3, score < 0)
-
-| Stat | Famille | High | Low | Médiane H/L | Score | Prior → Nouveau |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| Used when you take Cold damage from a Hit (`stat_2994271459`) | Elemental | 0 (0%) | 6 (8%) | — | -1.18 | 0.00 → **-0.40** (-0.40) |
-| Gains # Charges per Second (`stat_1873752457`) | — | 4 (5%) | 12 (15%) | 0.1 / 0.2 | -0.89 | 0.00 → **-0.30** (-0.30) |
-| Used when you become Shocked (`stat_3699444296`) | — | 2 (3%) | 8 (10%) | — | -0.89 | 0.00 → **-0.30** (-0.30) |
+_Aucune stat dévalorisée (score < 0)._
 
 ### Ajustements `slotTagWeights`
 
@@ -739,6 +736,14 @@ _Aucune stat dévalorisée (score < 0)._
 | Elemental | 0.00 | -0.68 | **-0.34** | -0.34 |
 | Life | 2.00 | 0.41 | **2.21** | +0.21 |
 | Rarity | 3.00 | 0.29 | **3.15** | +0.15 |
+| Flask | 1.00 | 0.26 | **1.13** | +0.13 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Flask+Rarity` | Synergie (+) | 9 (11%) | 3 (4%) | +0.34 | **+0.07** |
+| `Charges+Rarity` | Synergie (+) | 9 (11%) | 3 (4%) | +0.34 | **+0.07** |
 
 ## Waystones T15–T16 (`map.waystone`)
 

@@ -58,6 +58,7 @@ const ATTACK_WEAPON_OR_QUIVER_CATEGORIES = new Set([
   'weapon.claw',
   'weapon.flail',
   'weapon.talisman',
+  'weapon.warstaff',
   'armour.quiver',
 ]);
 
@@ -544,11 +545,37 @@ function evaluateBusinessPrior(
   };
 }
 
+const JEWEL_HYBRID_OFFENSIVE_TAGS = new Set([
+  'Damage',
+  'Attack',
+  'Elemental',
+  'Physical',
+  'Caster',
+  'Critical',
+  'Speed',
+]);
+
+function isProtectedJewelHybridPair(pairKey: string, itemCategory: string): boolean {
+  if (itemCategory !== 'jewel') {
+    return false;
+  }
+  const parts = pairKey.split('+');
+  if (parts.length !== 2) {
+    return false;
+  }
+  const [a, b] = parts;
+  return (
+    (a === 'Defences' && JEWEL_HYBRID_OFFENSIVE_TAGS.has(b!)) ||
+    (b === 'Defences' && JEWEL_HYBRID_OFFENSIVE_TAGS.has(a!))
+  );
+}
+
 function evaluateCalibratedMatrix(
   target: ModSemanticProfile,
   others: readonly ModSemanticProfile[],
   dominant: OffensiveArchetype | null,
   slotMatrix: Readonly<Record<string, number>> | undefined,
+  itemCategory: string,
 ): { delta: number; reason: string } {
   if (!slotMatrix || target.families.size === 0 || target.isAccuracyOnly) {
     return { delta: 0, reason: '' };
@@ -571,6 +598,8 @@ function evaluateCalibratedMatrix(
         if (val === undefined || !Number.isFinite(val) || val === 0) continue;
         // Never penalize a mod on the dominant axis via a negative co-occurrence
         if (val < 0 && isTargetOnDominantAxis) continue;
+        // Never penalize hybrid offensive+defensive jewel pairs (e.g. Damage+Defences, Attack+Defences)
+        if (val < 0 && isProtectedJewelHybridPair(pairKey, itemCategory)) continue;
         activePairs.set(pairKey, clampMetaWeight(val, META_SYNERGY_MIN, META_SYNERGY_MAX));
       }
     }
@@ -654,7 +683,13 @@ export function computeItemSynergies(
 
     const others = profiles.filter((o) => isDistinctMod(profile, o));
     const prior = evaluateBusinessPrior(profile, others, dominantArchetype);
-    const matrix = evaluateCalibratedMatrix(profile, others, dominantArchetype, slotMatrix);
+    const matrix = evaluateCalibratedMatrix(
+      profile,
+      others,
+      dominantArchetype,
+      slotMatrix,
+      item.category,
+    );
 
     const hasExplicitConflict = prior.delta < 0;
     // If PoE2 business rules detected an explicit archetype conflict, never allow any positive

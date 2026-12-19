@@ -189,6 +189,48 @@ const DEFAULT_CALIBRATION_SECTIONS: readonly StatSectionCategory[] = [
   'sanctum',
 ];
 
+// Slots whose implicits are intrinsic to the base type (`useBaseType = true`),
+// so calibrating implicits would pollute explicit affix `statOverrides` (e.g. "Used when you become Frozen").
+const EXCLUDED_IMPLICIT_CALIBRATION_SLOTS = new Set(['flask.charm', 'map.tablet']);
+
+const PROTECTED_JEWEL_HYBRID_OFFENSIVE_TAGS = new Set([
+  'Damage',
+  'Attack',
+  'Elemental',
+  'Physical',
+  'Caster',
+  'Critical',
+  'Speed',
+]);
+
+function isExcludedNegativeCooccurrence(slot: string, pairKey: string): boolean {
+  if (pairKey === 'Damage+Defences') {
+    return true;
+  }
+  if (slot !== 'jewel') {
+    return false;
+  }
+  const parts = pairKey.split('+');
+  if (parts.length !== 2) {
+    return false;
+  }
+  const [a, b] = parts;
+  return (
+    (a === 'Defences' && PROTECTED_JEWEL_HYBRID_OFFENSIVE_TAGS.has(b!)) ||
+    (b === 'Defences' && PROTECTED_JEWEL_HYBRID_OFFENSIVE_TAGS.has(a!))
+  );
+}
+
+function getEffectiveCalibrationSections(
+  slot: string,
+  baseSections: readonly StatSectionCategory[],
+): readonly StatSectionCategory[] {
+  if (EXCLUDED_IMPLICIT_CALIBRATION_SLOTS.has(slot)) {
+    return baseSections.filter((s) => s !== 'implicit');
+  }
+  return baseSections;
+}
+
 const CURATED_STAT_TAG_HINTS: Readonly<Record<string, readonly string[]>> = {
   stat_3299347043: ['Life'], // # to maximum Life
   stat_3325883026: ['Life'], // # Life Regeneration per second
@@ -238,6 +280,27 @@ const CURATED_STAT_TAG_HINTS: Readonly<Record<string, readonly string[]>> = {
   stat_1389754388: ['Charm'], // Charm Effect Duration
   stat_3138466258: ['Drop', 'Map'], // increased Tablets found
   stat_1715784068: ['Delirium', 'Map'], // Players in Area are #% Delirious
+  // Jewels curated hints
+  stat_1604736568: ['Mana'], // Recover #% of maximum Mana on Kill (Jewel)
+  stat_1030153674: ['Mana'], // Recover #% of maximum Mana on Kill
+  stat_2023107756: ['Life'], // Recover #% of maximum Life on Kill
+  stat_2482852589: ['Defences'], // #% increased maximum Energy Shield
+  stat_2106365538: ['Defences'], // #% increased Evasion Rating
+  stat_2866361420: ['Defences'], // #% increased Armour
+  stat_4147897060: ['Defences'], // #% increased Block chance
+  stat_1060572482: ['Jewel'], // #% increased Effect of Small Passive Skills in Radius
+  // Flasks curated hints
+  stat_1526933524: ['Flask', 'Recovery'], // Instant Recovery
+  stat_2503377690: ['Flask', 'Recovery'], // #% of Recovery applied Instantly
+  stat_1200347828: ['Flask', 'Recovery', 'Life'], // Life Flasks used while on Low Life apply Recovery Instantly
+  stat_1839832419: ['Flask', 'Recovery', 'Mana'], // Mana Flasks used while on Low Mana apply Recovery Instantly
+  stat_700317374: ['Flask', 'Recovery'], // #% increased Amount Recovered
+  stat_3196823591: ['Flask', 'Charges'], // #% increased Charges gained
+  stat_1873752457: ['Flask', 'Charges'], // Gains # Charges per Second
+  stat_644456512: ['Flask', 'Charges'], // #% reduced Flask Charges used
+  stat_388617051: ['Flask', 'Charges'], // #% increased Charges per use
+  stat_173226756: ['Flask', 'Recovery', 'Speed'], // #% increased Recovery rate
+  stat_1366840608: ['Flask', 'Charges'], // #% increased maximum Charges
 };
 
 function round3(value: number): number {
@@ -274,6 +337,15 @@ export function classifyStatTagFamilies(baseStatId: string, templateText: string
   }
   if (/\bcharm\b|\bcharms\b/.test(text)) {
     families.add('Charm');
+  }
+  if (/\bflask\b|\bflasks\b/.test(text)) {
+    families.add('Flask');
+  }
+  if (/\bcharges?\s+(?:gained|per second|used|per use)\b|\bmaximum charges\b/.test(text)) {
+    families.add('Charges');
+  }
+  if (/\brecover(?:y|ed)\b|\binstant(?:ly)?\b/.test(text) && !/\bon kill\b/.test(text)) {
+    families.add('Recovery');
   }
   if (/\bbreach\b|\bbreaches\b/.test(text)) {
     families.add('Breach');
@@ -1028,17 +1100,18 @@ export function calibrateMetaWeights(
       continue;
     }
 
+    const slotSections = getEffectiveCalibrationSections(slot, sections);
     const obsMap = new Map<string, StatObservation>();
-    extractSlotStatObservations(slot, highItems, true, matcher, sections, obsMap);
-    extractSlotStatObservations(slot, lowItems, false, matcher, sections, obsMap);
+    extractSlotStatObservations(slot, highItems, true, matcher, slotSections, obsMap);
+    extractSlotStatObservations(slot, lowItems, false, matcher, slotSections, obsMap);
 
     const pairAcc: SlotPairObservations = {
       pairObsMap: new Map<string, PairObservation>(),
       tagHighCounts: new Map<string, number>(),
       tagLowCounts: new Map<string, number>(),
     };
-    extractSlotPairObservations(slot, highItems, true, matcher, sections, pairAcc);
-    extractSlotPairObservations(slot, lowItems, false, matcher, sections, pairAcc);
+    extractSlotPairObservations(slot, highItems, true, matcher, slotSections, pairAcc);
+    extractSlotPairObservations(slot, lowItems, false, matcher, slotSections, pairAcc);
 
     const eligibleEntries: Array<{
       obs: StatObservation;
@@ -1214,7 +1287,11 @@ export function calibrateMetaWeights(
           continue;
         }
       } else {
-        if (pmiH >= -minPmiThreshold || highRate > lowRate) {
+        if (
+          pmiH >= -minPmiThreshold ||
+          highRate > lowRate ||
+          isExcludedNegativeCooccurrence(slot, pObs.pairKey)
+        ) {
           continue;
         }
       }

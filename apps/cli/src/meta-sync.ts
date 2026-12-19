@@ -37,25 +37,42 @@ export const DEFAULT_META_SYNC_SLOTS: readonly string[] = [
   'weapon.crossbow',
   'weapon.wand',
   'weapon.staff',
+  'weapon.warstaff',
   'weapon.sceptre',
   'armour.chest',
   'armour.helmet',
   'armour.boots',
   'armour.gloves',
   'armour.shield',
+  'armour.focus',
   'armour.quiver',
   'accessory.amulet',
   'accessory.ring',
   'accessory.belt',
   'jewel',
+  'flask.life',
+  'flask.mana',
+  'flask.charm',
+  'map.tablet',
+  'sanctum.relic',
+  'map.waystone',
+];
+
+const ENDGAME_NON_RARE_SLOTS = new Set([
+  'flask.life',
+  'flask.mana',
+  'map.tablet',
+  'sanctum.relic',
+  'flask.charm',
+]);
+const ILVL_EXEMPT_SLOTS = new Set([
+  'flask.life',
+  'flask.mana',
   'map.tablet',
   'sanctum.relic',
   'flask.charm',
   'map.waystone',
-];
-
-const ENDGAME_NON_RARE_SLOTS = new Set(['map.tablet', 'sanctum.relic', 'flask.charm']);
-const ILVL_EXEMPT_SLOTS = new Set(['map.tablet', 'sanctum.relic', 'flask.charm', 'map.waystone']);
+]);
 
 const BATCH_MAX_WAIT_MS = 65_000;
 const BATCH_ABORT_WAIT_MS = 90_000;

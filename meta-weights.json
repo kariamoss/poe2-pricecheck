@@ -210,13 +210,15 @@
       "Physical": 0.298
     },
     "weapon.warstaff": {
-      "Caster": 3,
+      "Damage": 3,
       "Critical": 3,
+      "Attack": 2,
+      "Physical": 2,
       "Elemental": 2,
+      "Speed": 2,
       "Life": 1,
-      "Defences": 1,
       "Mana": -1,
-      "Attack": -2,
+      "Defences": -1,
       "Minion": -2
     },
     "armour.focus": {
@@ -304,31 +306,24 @@
       "Damage": -0.394
     },
     "flask": {
-      "Resistance": 3,
-      "Attribute": 2,
-      "Life": 2,
-      "Defences": 2,
-      "Mana": -1,
-      "Critical": -1,
-      "Minion": -2
+      "Flask": 3,
+      "Charges": 3,
+      "Recovery": 3,
+      "Speed": 2
     },
     "flask.life": {
-      "Resistance": 3,
-      "Attribute": 2,
-      "Life": 2,
-      "Defences": 2,
-      "Mana": -1,
-      "Critical": -1,
-      "Minion": -2
+      "Flask": 3,
+      "Charges": 3,
+      "Recovery": 3,
+      "Speed": 2,
+      "Life": 2
     },
     "flask.mana": {
-      "Resistance": 3,
-      "Attribute": 2,
-      "Life": 2,
-      "Defences": 2,
-      "Mana": -1,
-      "Critical": -1,
-      "Minion": -2
+      "Flask": 3,
+      "Charges": 3,
+      "Recovery": 3,
+      "Speed": 2,
+      "Mana": 2
     },
     "flask.charm": {
       "Charm": 3.362,
@@ -338,7 +333,7 @@
       "Defences": 2,
       "Life": 2.206,
       "Mana": 1.405,
-      "Flask": 1,
+      "Flask": 1.129,
       "Elemental": -0.339
     },
     "map.tablet": {
@@ -441,6 +436,12 @@
       "Resistance": 2,
       "Life": 1.683,
       "Attribute": 2,
+      "Defences": 1.432,
+      "Caster": 1.623,
+      "Elemental": 1.576,
+      "Physical": 1.5,
+      "Aura": 1.5,
+      "Spirit": 1.5,
       "Attack": 1.497,
       "Speed": 1.405,
       "Mana": -1,
@@ -488,6 +489,27 @@
     "stat_3134588943": 1.5,
     "stat_2545161750": -2,
     "stat_4191312223": -2,
+    "stat_1604736568": 2,
+    "stat_1030153674": 2,
+    "stat_2023107756": 1.698,
+    "stat_2482852589": 1.83,
+    "stat_2106365538": 1.571,
+    "stat_2866361420": 1.474,
+    "stat_4147897060": 1.5,
+    "stat_280731498": 1.5,
+    "stat_3377888098": 1.5,
+    "stat_1060572482": 2.5,
+    "stat_1526933524": 3,
+    "stat_2503377690": 2.5,
+    "stat_1200347828": 2,
+    "stat_1839832419": 2,
+    "stat_700317374": 2,
+    "stat_3196823591": 2.299,
+    "stat_1873752457": 2.198,
+    "stat_644456512": 1.769,
+    "stat_388617051": 2.11,
+    "stat_173226756": 1.5,
+    "stat_1366840608": 1.198,
     "stat_1940865751": 0.344,
     "stat_709508406": 0.251,
     "stat_210067635": 0.468,
@@ -499,7 +521,6 @@
     "stat_821021828": -0.323,
     "stat_124131830": 0.615,
     "stat_3489782002": 0.321,
-    "stat_2482852589": 0.33,
     "stat_2901986750": 0.264,
     "stat_2162097452": 0.427,
     "stat_1379411836": 0.347,
@@ -534,13 +555,11 @@
     "stat_2144192055": -0.253,
     "stat_958696139": -0.264,
     "stat_1412217137": 0.256,
-    "stat_644456512": -0.231,
     "stat_1972391381": 0.604,
     "stat_1836676211": -0.237,
     "stat_2222186378": -0.25,
     "stat_440490623": -0.223,
     "stat_3725547027": -0.223,
-    "stat_2023107756": -0.302,
     "stat_3141070085": 0.302,
     "stat_1839076647": 0.4,
     "stat_2843214518": 0.576,
@@ -563,23 +582,16 @@
     "stat_408585189": -0.256,
     "stat_231205265": -0.656,
     "stat_2492340460": -0.576,
-    "stat_1873752457": -0.302,
     "stat_2541588185": 0.289,
     "stat_2676834156": 0.24,
     "stat_1120862500": 0.324,
-    "stat_1691862754": 0.763,
-    "stat_828533480": 0.205,
-    "stat_3196823591": 0.299,
-    "stat_3854901951": -0.223,
-    "stat_2016937536": -0.223,
-    "stat_1412682799": 0.212,
-    "stat_3699444296": -0.302,
-    "stat_2994271459": -0.4
+    "stat_828533480": 0.205
   },
   "slotTagSynergies": {
     "weapon.crossbow": {
       "Attribute+Physical": 0.1,
       "Attribute+Critical": 0.134,
+      "Attribute+Recovery": 0.081,
       "Mana+Speed": -0.11,
       "Attribute+Life": -0.188,
       "Critical+Mana": -0.199
@@ -654,6 +666,7 @@
     },
     "accessory.belt": {
       "Damage+Resistance": -0.068,
+      "Charges+Mana": -0.091,
       "Charm+Physical": -0.064,
       "Attribute+Physical": -0.083,
       "Attribute+Damage": -0.131,
@@ -661,13 +674,14 @@
       "Damage+Mana": -0.151
     },
     "jewel": {
-      "Caster+Critical": 0.103,
-      "Defences+Speed": -0.061,
-      "Attack+Defences": -0.119,
-      "Defences+Elemental": -0.134
+      "Caster+Critical": 0.103
     },
     "sanctum.relic": {
       "Damage+Resistance": 0.06
+    },
+    "flask.charm": {
+      "Flask+Rarity": 0.067,
+      "Charges+Rarity": 0.067
     }
   },
   "sampleSummary": {

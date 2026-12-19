@@ -845,6 +845,7 @@ export function App() {
           fuzzyPct: effectiveFuzzy,
           forceSearch: nextForceSearch,
           overrides,
+          manualFilters: true,
         };
         const result = await pricecheckService.repriceItem(
           outcome.item,
@@ -881,12 +882,9 @@ export function App() {
         if (requestIdRef.current !== reqId) {
           return;
         }
-        const nextRows = buildInitialFilterRows(
-          result.item,
-          result.ranking,
-          result.ladder.appliedFilters,
-          result.searchParams.fuzzyPct,
-        );
+        // Strictly preserve the user's filterRows on manual recheck/search — never let
+        // backend response rebuild or uncheck manually selected affixes.
+        const nextRows = effectiveRows;
         const markWellStale = (prevWell: WellOfSoulsUiState | null | undefined) => {
           if (!prevWell || Object.keys(prevWell.priceEstimates).length === 0) {
             return prevWell;
