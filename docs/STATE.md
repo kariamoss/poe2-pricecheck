@@ -612,3 +612,18 @@ npm run dev:overlay
   - Scan OCR Ritual silencieux en arrière-plan : `RitualFavourBanner` n'est jamais affiché pendant l'analyse ni sur un ancien item en cours de remplacement (`detected === true` requis).
   - Badge discret `"Skill"` (style `implicit`) pour les lignes `"Grants Skill: ..."` (`mod.section === 'skill'` ou regex) au lieu de `"Mod"`.
 - **Vérifications** : `packages/core/test/search-ladder.test.ts` (`14` tests : `onSearchReady`, `0` hits sans `/fetch`, `AbortSignal`, 1 seul lot `/fetch` + `fetchMore`, TTL `300 s`), `packages/core/test/trade-data.test.ts` (`3` tests : `loadAll()` parallèle) et `apps/overlay/test/filter-state.test.ts` (`6` tests : badge `"Skill"`) ; `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `172/172` (`25/25` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `30/30` OK.
+
+---
+
+### Vérification des mises à jour avec ETag, migration dépôt & bandeau UI (`apps/overlay/` & `src-tauri/`) (Terminée)
+- **Requêtes conditionnelles `ETag`, `downloadUrl` & migration dépôt** (`apps/overlay/src/services/update-checker.ts`, `user-settings.ts`, `pricecheck-service.ts`) :
+  - Support `If-None-Match` / HTTP `304 Not Modified` : sauvegarde `etag` dans `github-latest-release.json`, conserve la dernière release connue et met à jour `checkedAt` sans consommer le quota GitHub.
+  - Options `forceRefresh?: boolean`, `bypassTtl?: boolean` et `ttlMs?: number` : TTL silencieux ramené de `24 h` à `4 h` ; check conditionnel systématique au démarrage (`bypassTtl: true`), check sur réveil `poe2-lifecycle` (`running: true`) dès `>= 10 min` (`GITHUB_RELEASE_RESUME_MIN_AGE_MS`), et `forceRefresh: true` sur `↻ Sync` et le bouton `Vérifier` des réglages.
+  - Extraction de l'URL directe d'installeur Windows (`downloadUrl` : asset `-setup.exe` prioritaire, puis `.exe`) en plus de `releaseUrl` (`html_url`).
+  - Migration automatique de l'ancien dépôt `kariamoss/poe2-overlay-pricing` vers `kariamoss/poe2-pricecheck` (`migrateLegacyRepoUrl`, `extractGithubOwnerRepo`), invalidation du cache `github-latest-release.json` si `repo` diffère, et persistance de `dismissedUpdateVersion` dans `user-settings`.
+- **Bandeau de notification, Réglages & Tray Rust** (`apps/overlay/src/components/UpdateBanner.tsx`, `SettingsDrawer.tsx`, `FooterBar.tsx`, `App.tsx`, `styles.css`, `adapters/tauri-win32.ts`, `apps/overlay/src-tauri/src/lib.rs`) :
+  - Nouveau composant compact `UpdateBanner` (1 ligne, style PoE2 or/obsidienne, sans emoji) affiché sous la barre de titre lorsqu'une version plus récente n'a pas été masquée (`Télécharger` → `downloadUrl ?? releaseUrl`, lien `Notes` si différent, `✕` masquant le bandeau tout en conservant la pastille `↑ vX.Y.Z` dans `FooterBar`).
+  - Ligne de version dans `SettingsDrawer` enrichie avec le bouton `Vérifier` (`forceRefresh: true`) et retour visuel immédiat (`À jour` / `vX.Y.Z disponible` / `Vérification impossible`).
+  - Commande Rust `set_tray_update_available(version, url)` mettant dynamiquement à jour le menu clic-droit du tray (`"Mise à jour vX.Y.Z disponible…"`, événement `tray-open-update`).
+  - Nettoyage de deux lignes mortes `const authStatus` dans les cleanups `useEffect` de `App.tsx` et alignement du fallback `getOverlayVersion()` sur `1.4.0`.
+- **Tests & vérifications** : `apps/overlay/test/onboarding-and-updates.test.ts` (`6` tests : TTL `4 h`, `If-None-Match` + HTTP `304`, `bypassTtl`/`forceRefresh`, migration legacy + invalidation cache + `downloadUrl` + `dismissedUpdateVersion`) ; `npm run typecheck` OK, `npm test` `182/182` (`26/26` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `31/31` OK.

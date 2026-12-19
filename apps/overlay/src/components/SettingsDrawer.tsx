@@ -40,6 +40,7 @@ interface SettingsDrawerProps {
   onRefreshRemoteWeights: (
     url: string,
   ) => Promise<{ ok: true; weights: MetaWeights } | { ok: false; error: string }>;
+  onCheckUpdates: () => Promise<ReleaseCheckResult | null>;
   onOpenReleaseUrl: (url: string) => void;
   onReopenOnboarding: () => void;
   onAutostartChange: (enabled: boolean) => void;
@@ -87,6 +88,7 @@ export function SettingsDrawer({
   focusPoeSessId = false,
   releaseInfo,
   onRefreshRemoteWeights,
+  onCheckUpdates,
   onOpenReleaseUrl,
   onReopenOnboarding,
   onAutostartChange,
@@ -127,6 +129,8 @@ export function SettingsDrawer({
     message: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const poeSessIdInputRef = useRef<HTMLInputElement | null>(null);
@@ -216,6 +220,28 @@ export function SettingsDrawer({
       });
     } finally {
       setUpdatingRemote(false);
+    }
+  };
+
+  const handleManualCheckUpdates = async () => {
+    if (checkingUpdates) {
+      return;
+    }
+    setCheckingUpdates(true);
+    setUpdateCheckMessage(null);
+    try {
+      const res = await onCheckUpdates();
+      if (!res) {
+        setUpdateCheckMessage('Vérification impossible');
+      } else if (res.hasUpdate && res.latestVersion) {
+        setUpdateCheckMessage(`v${res.latestVersion} disponible`);
+      } else {
+        setUpdateCheckMessage('À jour');
+      }
+    } catch {
+      setUpdateCheckMessage('Vérification impossible');
+    } finally {
+      setCheckingUpdates(false);
     }
   };
 
@@ -677,23 +703,45 @@ export function SettingsDrawer({
 
             <div className="settings-about-row">
               <div className="settings-version-status">
-                {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl ? (
+                {releaseInfo?.hasUpdate &&
+                releaseInfo.latestVersion &&
+                (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) ? (
                   <>
                     <span className="settings-update-text">
-                      Mise à jour <strong>v{releaseInfo.latestVersion}</strong> disponible
+                      <span className="mono">v{appVersion}</span> ·{' '}
+                      <strong>v{releaseInfo.latestVersion}</strong> disponible
                     </span>
                     <button
                       type="button"
                       className="mini-btn settings-download-btn"
-                      onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
+                      onClick={() =>
+                        onOpenReleaseUrl(
+                          (releaseInfo.downloadUrl ??
+                            releaseInfo.releaseUrl ??
+                            releaseInfo.htmlUrl)!,
+                        )
+                      }
                     >
                       <ExternalLinkIcon size={12} />
                       <span>Télécharger</span>
                     </button>
                   </>
                 ) : (
-                  <span className="settings-uptodate-text">À jour (v{appVersion})</span>
+                  <span className="settings-uptodate-text">
+                    <span className="mono">v{appVersion}</span> ·{' '}
+                    {updateCheckMessage ?? 'À jour'}
+                  </span>
                 )}
+                <button
+                  type="button"
+                  className="mini-btn settings-download-btn"
+                  disabled={checkingUpdates}
+                  onClick={() => void handleManualCheckUpdates()}
+                  title="Vérifier immédiatement les mises à jour sur GitHub"
+                >
+                  <RefreshIcon size={11} />
+                  <span>{checkingUpdates ? 'Vérif…' : 'Vérifier'}</span>
+                </button>
               </div>
 
               <button
@@ -701,7 +749,7 @@ export function SettingsDrawer({
                 className="settings-guide-link"
                 onClick={onReopenOnboarding}
               >
-                Revoir le guide rapide
+                Guide rapide
               </button>
             </div>
           </div>

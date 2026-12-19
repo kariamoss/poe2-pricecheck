@@ -1,8 +1,18 @@
-import type { CacheStorage, HttpTransport } from '@poe2-pricecheck/core';
-import { DEFAULT_REMOTE_META_WEIGHTS_URL } from './user-settings.js';
+import {
+  normalizeHeaders,
+  type CacheEntry,
+  type CacheStorage,
+  type HttpTransport,
+} from '@poe2-pricecheck/core';
+import {
+  CURRENT_GITHUB_REPO,
+  DEFAULT_REMOTE_META_WEIGHTS_URL,
+  LEGACY_GITHUB_REPO,
+} from './user-settings.js';
 
 export const GITHUB_RELEASE_CACHE_KEY = 'github-latest-release';
-export const GITHUB_RELEASE_TTL_MS = 24 * 60 * 60 * 1000;
+export const GITHUB_RELEASE_TTL_MS = 4 * 60 * 60 * 1000;
+export const GITHUB_RELEASE_RESUME_MIN_AGE_MS = 10 * 60 * 1000;
 
 export interface GithubRepoSlug {
   owner: string;
@@ -14,6 +24,9 @@ interface CachedReleasePayload {
   tagName: string;
   latestVersion: string;
   htmlUrl: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  etag?: string;
 }
 
 export interface ReleaseCheckResult {
@@ -21,9 +34,13 @@ export interface ReleaseCheckResult {
   latestVersion?: string;
   tagName?: string;
   htmlUrl?: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
   hasUpdate: boolean;
   repo: string;
   checkedAt: number;
+  fromCache?: boolean;
+  notModified?: boolean;
 }
 
 interface ParsedSemver {
@@ -102,15 +119,28 @@ function tryExtractSlugFromUrl(rawUrl: string | undefined): GithubRepoSlug | nul
   return null;
 }
 
+function normalizeLegacyRepoSlug(slug: GithubRepoSlug): GithubRepoSlug {
+  const full = `${slug.owner}/${slug.repo}`.toLowerCase();
+  if (full === LEGACY_GITHUB_REPO.toLowerCase()) {
+    const [owner, repo] = CURRENT_GITHUB_REPO.split('/');
+    if (owner && repo) {
+      return { owner, repo };
+    }
+  }
+  return slug;
+}
+
 /**
  * Extract `{ owner, repo }` from the configured remote `meta-weights.json` URL,
- * falling back to `DEFAULT_REMOTE_META_WEIGHTS_URL`.
+ * automatically migrating the legacy renamed repo (`kariamoss/poe2-overlay-pricing`)
+ * and falling back to `DEFAULT_REMOTE_META_WEIGHTS_URL`.
  */
 export function extractGithubOwnerRepo(
   configuredUrl?: string,
   fallbackUrl = DEFAULT_REMOTE_META_WEIGHTS_URL,
 ): GithubRepoSlug | null {
-  return tryExtractSlugFromUrl(configuredUrl) ?? tryExtractSlugFromUrl(fallbackUrl);
+  const raw = tryExtractSlugFromUrl(configuredUrl) ?? tryExtractSlugFromUrl(fallbackUrl);
+  return raw ? normalizeLegacyRepoSlug(raw) : null;
 }
 
 /**
@@ -207,16 +237,54 @@ function isSafeHttpUrl(raw: unknown): raw is string {
   }
 }
 
+/**
+ * Extract the direct Windows installer download URL from GitHub release `assets[]`.
+ * Prefers assets ending with `-setup.exe`, then falls back to any `.exe` asset.
+ */
+export function extractWindowsInstallerUrl(assets: unknown): string | undefined {
+  if (!Array.isArray(assets)) {
+    return undefined;
+  }
+  let fallbackExe: string | undefined;
+  for (const asset of assets) {
+    if (!asset || typeof asset !== 'object') {
+      continue;
+    }
+    const obj = asset as Record<string, unknown>;
+    const name = typeof obj['name'] === 'string' ? obj['name'].trim().toLowerCase() : '';
+    const url = isSafeHttpUrl(obj['browser_download_url'])
+      ? obj['browser_download_url'].trim()
+      : '';
+    if (!name || !url) {
+      continue;
+    }
+    if (name.endsWith('-setup.exe')) {
+      return url;
+    }
+    if (!fallbackExe && name.endsWith('.exe')) {
+      fallbackExe = url;
+    }
+  }
+  return fallbackExe;
+}
+
 export interface CheckLatestReleaseOptions {
   currentVersion: string;
   configuredMetaUrl?: string;
   transport: HttpTransport;
   cache: CacheStorage;
   now?: () => number;
+  /** Force a conditional network check bypassing the TTL cache. */
+  forceRefresh?: boolean;
+  /** Bypass the TTL cache (e.g. startup or resume check) while still sending `If-None-Match`. */
+  bypassTtl?: boolean;
+  /** Override silent cache TTL in milliseconds (defaults to 4 h). */
+  ttlMs?: number;
 }
 
 /**
- * Check GitHub Releases (`/releases/latest`) silently with a 24h local cache.
+ * Check GitHub Releases (`/releases/latest`) silently with ETag conditional requests
+ * (`If-None-Match` / HTTP 304) and a 4 h in-session local cache.
  * Never throws on network errors or non-2xx responses.
  */
 export async function checkLatestGithubRelease(
@@ -229,29 +297,47 @@ export async function checkLatestGithubRelease(
     return null;
   }
   const repoKey = `${slug.owner}/${slug.repo}`;
+  const skipCache = Boolean(options.forceRefresh || options.bypassTtl);
+  const ttlMs = options.ttlMs ?? GITHUB_RELEASE_TTL_MS;
 
-  const buildResult = (cached: CachedReleasePayload, checkedAt: number): ReleaseCheckResult => {
+  const buildResult = (
+    cached: CachedReleasePayload,
+    checkedAt: number,
+    flags?: { fromCache?: boolean; notModified?: boolean },
+  ): ReleaseCheckResult => {
     const hasUpdate = isStrictlyNewerVersion(cached.tagName, currentVersion);
+    const releaseUrl = isSafeHttpUrl(cached.releaseUrl)
+      ? cached.releaseUrl
+      : cached.htmlUrl;
     return {
       currentVersion,
       latestVersion: cached.latestVersion,
       tagName: cached.tagName,
-      htmlUrl: cached.htmlUrl,
+      htmlUrl: releaseUrl,
+      releaseUrl,
+      ...(cached.downloadUrl && isSafeHttpUrl(cached.downloadUrl)
+        ? { downloadUrl: cached.downloadUrl }
+        : {}),
       hasUpdate,
       repo: cached.repo,
       checkedAt,
+      ...(flags?.fromCache ? { fromCache: true } : {}),
+      ...(flags?.notModified ? { notModified: true } : {}),
     };
   };
 
+  let validCache: CacheEntry<CachedReleasePayload> | null = null;
   try {
     const entry = await options.cache.get<CachedReleasePayload>(GITHUB_RELEASE_CACHE_KEY);
     if (
       entry?.data &&
-      entry.data.repo === repoKey &&
-      isSafeHttpUrl(entry.data.htmlUrl) &&
-      now() - entry.fetchedAt < GITHUB_RELEASE_TTL_MS
+      entry.data.repo.toLowerCase() === repoKey.toLowerCase() &&
+      isSafeHttpUrl(entry.data.releaseUrl ?? entry.data.htmlUrl)
     ) {
-      return buildResult(entry.data, entry.fetchedAt);
+      validCache = entry;
+      if (!skipCache && now() - entry.fetchedAt < ttlMs) {
+        return buildResult(entry.data, entry.fetchedAt, { fromCache: true });
+      }
     }
   } catch {
     // Ignore corrupted release cache and proceed to silent refresh
@@ -259,14 +345,37 @@ export async function checkLatestGithubRelease(
 
   try {
     const apiUrl = `https://api.github.com/repos/${encodeURIComponent(slug.owner)}/${encodeURIComponent(slug.repo)}/releases/latest`;
+    const reqHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+    };
+    if (validCache?.data.etag && validCache.data.etag.trim().length > 0) {
+      reqHeaders['If-None-Match'] = validCache.data.etag.trim();
+    }
+
     const response = await options.transport.request({
       method: 'GET',
       url: apiUrl,
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
+      headers: reqHeaders,
       timeoutMs: 8_000,
     });
+
+    if (response.status === 304) {
+      if (!validCache) {
+        return null;
+      }
+      const checkedAt = now();
+      const respEtag = normalizeHeaders(response.headers)['etag']?.trim();
+      const updatedPayload: CachedReleasePayload = {
+        ...validCache.data,
+        repo: repoKey,
+        ...(respEtag ? { etag: respEtag } : {}),
+      };
+      await options.cache.set<CachedReleasePayload>(GITHUB_RELEASE_CACHE_KEY, {
+        data: updatedPayload,
+        fetchedAt: checkedAt,
+      });
+      return buildResult(updatedPayload, checkedAt, { notModified: true });
+    }
 
     if (response.status < 200 || response.status >= 300) {
       return null;
@@ -282,17 +391,23 @@ export async function checkLatestGithubRelease(
     }
 
     const rawTag = typeof obj['tag_name'] === 'string' ? obj['tag_name'].trim() : '';
-    const htmlUrl = isSafeHttpUrl(obj['html_url']) ? obj['html_url'].trim() : '';
+    const releaseUrl = isSafeHttpUrl(obj['html_url']) ? obj['html_url'].trim() : '';
     const latestVersion = normalizeVersionTag(rawTag);
-    if (!rawTag || !htmlUrl || !parseSemver(latestVersion)) {
+    if (!rawTag || !releaseUrl || !parseSemver(latestVersion)) {
       return null;
     }
+
+    const downloadUrl = extractWindowsInstallerUrl(obj['assets']);
+    const etag = normalizeHeaders(response.headers)['etag']?.trim();
 
     const payload: CachedReleasePayload = {
       repo: repoKey,
       tagName: rawTag,
       latestVersion,
-      htmlUrl,
+      htmlUrl: releaseUrl,
+      releaseUrl,
+      ...(downloadUrl ? { downloadUrl } : {}),
+      ...(etag ? { etag } : {}),
     };
     const fetchedAt = now();
     await options.cache.set<CachedReleasePayload>(GITHUB_RELEASE_CACHE_KEY, {

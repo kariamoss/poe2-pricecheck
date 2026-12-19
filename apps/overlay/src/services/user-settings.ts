@@ -9,8 +9,17 @@ import {
 } from '@poe2-pricecheck/core';
 
 export const USER_SETTINGS_CACHE_KEY = 'user-settings';
-export const DEFAULT_REMOTE_META_WEIGHTS_URL =
-  'https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json';
+export const LEGACY_GITHUB_REPO = 'kariamoss/poe2-overlay-pricing';
+export const CURRENT_GITHUB_REPO = 'kariamoss/poe2-pricecheck';
+export const DEFAULT_REMOTE_META_WEIGHTS_URL = `https://raw.githubusercontent.com/${CURRENT_GITHUB_REPO}/meta-data/meta-weights.json`;
+
+/**
+ * Migrate references to the renamed legacy repository (`kariamoss/poe2-overlay-pricing`)
+ * to the canonical repository (`kariamoss/poe2-pricecheck`).
+ */
+export function migrateLegacyRepoUrl(url: string): string {
+  return url.replace(/kariamoss\/poe2-overlay-pricing/gi, CURRENT_GITHUB_REPO);
+}
 
 export type FuzzyPresetPct = 0 | 0.05 | 0.1 | 0.15;
 export type UiScalePreset = 0.9 | 1 | 1.15 | 1.3;
@@ -47,6 +56,8 @@ export interface UserSettings {
   showDetailedAffixBar: boolean;
   /** Whether the user has completed or bypassed the initial onboarding check */
   hasCompletedOnboarding: boolean;
+  /** Release version whose top update banner was dismissed by the user (e.g. "1.4.0") */
+  dismissedUpdateVersion?: string;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -241,7 +252,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
   if (!('remoteMetaWeightsUrl' in obj)) {
     settings.remoteMetaWeightsUrl = DEFAULT_REMOTE_META_WEIGHTS_URL;
   } else if (typeof obj['remoteMetaWeightsUrl'] === 'string') {
-    const trimmedRemote = obj['remoteMetaWeightsUrl'].trim();
+    const trimmedRemote = migrateLegacyRepoUrl(obj['remoteMetaWeightsUrl'].trim());
     if (trimmedRemote.length === 0) {
       settings.remoteMetaWeightsUrl = '';
     } else {
@@ -250,6 +261,13 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
         settings.remoteMetaWeightsUrl = validUrl.url;
       }
     }
+  }
+
+  if (
+    typeof obj['dismissedUpdateVersion'] === 'string' &&
+    obj['dismissedUpdateVersion'].trim().length > 0
+  ) {
+    settings.dismissedUpdateVersion = obj['dismissedUpdateVersion'].trim();
   }
 
   if (obj['customMetaWeights'] !== undefined) {

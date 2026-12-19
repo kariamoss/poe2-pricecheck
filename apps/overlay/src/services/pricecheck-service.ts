@@ -701,7 +701,21 @@ export class OverlayPricecheckService {
     return saved;
   }
 
-  async checkForUpdates(currentVersion: string): Promise<ReleaseCheckResult | null> {
+  async dismissUpdateVersion(version: string): Promise<UserSettings> {
+    await this.ensureSettingsLoaded();
+    const trimmed = version.trim();
+    const saved = await saveUserSettings(this.cache, {
+      ...this.settings,
+      dismissedUpdateVersion: trimmed,
+    });
+    this.settings = saved;
+    return saved;
+  }
+
+  async checkForUpdates(
+    currentVersion: string,
+    options?: { forceRefresh?: boolean; bypassTtl?: boolean; ttlMs?: number },
+  ): Promise<ReleaseCheckResult | null> {
     await this.ensureSettingsLoaded();
     return checkLatestGithubRelease({
       currentVersion,
@@ -710,6 +724,9 @@ export class OverlayPricecheckService {
         : {}),
       transport: this.transport,
       cache: this.cache,
+      ...(options?.forceRefresh !== undefined ? { forceRefresh: options.forceRefresh } : {}),
+      ...(options?.bypassTtl !== undefined ? { bypassTtl: options.bypassTtl } : {}),
+      ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     });
   }
 

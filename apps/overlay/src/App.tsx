@@ -44,6 +44,7 @@ import {
   setAutostartEnabled,
   setOnboardingActive,
   setPinned,
+  setTrayUpdateAvailable,
   showOnboardingCentered,
   type ElevationStatus,
   type InspectorHoverEvent,
@@ -66,6 +67,7 @@ import {
 } from './components/RecombinatorPanel.js';
 import { RitualFavourBanner } from './components/RitualFavourBanner.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
+import { UpdateBanner } from './components/UpdateBanner.js';
 import {
   pricecheckService,
   type PricecheckOutcome,
@@ -74,7 +76,10 @@ import {
   type RecombinatorComboEstimate,
   type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
-import type { ReleaseCheckResult } from './services/update-checker.js';
+import {
+  GITHUB_RELEASE_RESUME_MIN_AGE_MS,
+  type ReleaseCheckResult,
+} from './services/update-checker.js';
 import { DEFAULT_USER_SETTINGS, type UserSettings } from './services/user-settings.js';
 import {
   applySelectionPreset,
@@ -1292,6 +1297,37 @@ export function App() {
     void openExternalReleaseUrl(url);
   }, []);
 
+  const handleCheckUpdates = useCallback(async (): Promise<ReleaseCheckResult | null> => {
+    const res = await pricecheckService.checkForUpdates(appVersionRef.current, {
+      forceRefresh: true,
+    });
+    if (res) {
+      setReleaseInfo(res);
+    }
+    return res;
+  }, []);
+
+  const handleDismissUpdate = useCallback(() => {
+    const version = releaseInfo?.latestVersion;
+    if (!version) {
+      return;
+    }
+    setSettings((prev) => ({ ...prev, dismissedUpdateVersion: version }));
+    void pricecheckService.dismissUpdateVersion(version).then((saved) => {
+      setSettings(saved);
+    });
+  }, [releaseInfo?.latestVersion]);
+
+  // Keep the Windows tray context menu in sync with detected updates
+  useEffect(() => {
+    const url = releaseInfo?.downloadUrl ?? releaseInfo?.releaseUrl ?? releaseInfo?.htmlUrl ?? null;
+    if (releaseInfo?.hasUpdate && releaseInfo.latestVersion && url) {
+      void setTrayUpdateAvailable(releaseInfo.latestVersion, url);
+    } else {
+      void setTrayUpdateAvailable(null, null);
+    }
+  }, [releaseInfo]);
+
   const handleHeaderMouseDown = useCallback((event: MouseEvent<HTMLElement>) => {
     if (event.button !== 0) {
       return;
@@ -1872,10 +1908,7 @@ export function App() {
     };
 
     window.addEventListener('keydown', onKeyDown);
-    const authStatus: TradeAuthStatus =
-    rateLimit.authStatus ?? (settings.poeSessId ? 'configured' : 'none');
-
-  return () => window.removeEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     converterOpen,
     handleClose,
@@ -1895,7 +1928,10 @@ export function App() {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
-    const runStartupNetworkSideEffects = (version: string) => {
+    const runStartupNetworkSideEffects = (
+      version: string,
+      updateOpts?: { forceRefresh?: boolean; bypassTtl?: boolean; ttlMs?: number },
+    ) => {
       void checkElevationMismatch()
         .then((st) => {
           if (active) setElevation(st);
@@ -1904,7 +1940,7 @@ export function App() {
           // Ignore outside Tauri runtime
         });
       void pricecheckService
-        .checkForUpdates(version)
+        .checkForUpdates(version, updateOpts)
         .then((res) => {
           if (active && res) {
             setReleaseInfo(res);
@@ -1926,7 +1962,7 @@ export function App() {
 
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current);
+            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
           }
 
           setOnboardingOpen(false);
@@ -1968,7 +2004,7 @@ export function App() {
           const decision = bootCoordinatorRef.current.onPoe2Active();
           if (decision.runInitialNetworkBoot) {
             void runSync(false);
-            runStartupNetworkSideEffects(appVersionRef.current);
+            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
           } else if (decision.refreshIfStale) {
             void pricecheckService
               .refreshCachesIfStale()
@@ -1981,7 +2017,9 @@ export function App() {
               .catch(() => {
                 // Silent stale refresh fallback
               });
-            runStartupNetworkSideEffects(appVersionRef.current);
+            runStartupNetworkSideEffects(appVersionRef.current, {
+              ttlMs: GITHUB_RELEASE_RESUME_MIN_AGE_MS,
+            });
           }
         });
         unlisteners.push(unlistenLifecycle);
@@ -1990,7 +2028,7 @@ export function App() {
           if (!active) return;
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current);
+            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
           }
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -2009,9 +2047,15 @@ export function App() {
           if (!active) return;
           bootCoordinatorRef.current.onManualOpen();
           void runSync(true);
-          runStartupNetworkSideEffects(appVersionRef.current);
+          runStartupNetworkSideEffects(appVersionRef.current, { forceRefresh: true });
         });
         unlisteners.push(unlistenSync);
+
+        const unlistenOpenUpdate = await listen<string>('tray-open-update', (event) => {
+          if (!active || !event.payload) return;
+          void openExternalReleaseUrl(event.payload);
+        });
+        unlisteners.push(unlistenOpenUpdate);
       } catch {
         // Running in plain Vite browser preview without Tauri runtime
       }
@@ -2044,15 +2088,12 @@ export function App() {
       }
 
       void runSync(false);
-      runStartupNetworkSideEffects(ver);
+      runStartupNetworkSideEffects(ver, { bypassTtl: true });
     };
 
     void boot();
 
-    const authStatus: TradeAuthStatus =
-    rateLimit.authStatus ?? (settings.poeSessId ? 'configured' : 'none');
-
-  return () => {
+    return () => {
       active = false;
       for (const unlisten of unlisteners) {
         unlisten();
@@ -2130,6 +2171,13 @@ export function App() {
   const authStatus: TradeAuthStatus =
     rateLimit.authStatus ?? (settings.poeSessId ? 'configured' : 'none');
 
+  const showUpdateBanner = Boolean(
+    releaseInfo?.hasUpdate &&
+      releaseInfo.latestVersion &&
+      (releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) &&
+      settings.dismissedUpdateVersion !== releaseInfo.latestVersion,
+  );
+
   return (
     <div className="overlay-shell" ref={shellRef}>
       <div
@@ -2169,6 +2217,17 @@ export function App() {
         <div className="overlay-body-stage">
           <main className="overlay-body" ref={bodyElRef}>
             <div className="overlay-body-inner" ref={bodyInnerRef}>
+              {showUpdateBanner && releaseInfo?.latestVersion && (
+                <UpdateBanner
+                  version={releaseInfo.latestVersion}
+                  downloadUrl={releaseInfo.downloadUrl}
+                  releaseUrl={(releaseInfo.releaseUrl ?? releaseInfo.htmlUrl)!}
+                  onDownload={handleOpenReleaseUrl}
+                  onOpenNotes={handleOpenReleaseUrl}
+                  onDismiss={handleDismissUpdate}
+                />
+              )}
+
               {elevation?.mismatch && (
                 <div className="banner banner-warn">
                   <div className="banner-title">Avertissement UAC / UIPI</div>
@@ -2331,6 +2390,7 @@ export function App() {
               focusPoeSessId={focusPoeSessId}
               releaseInfo={releaseInfo}
               onRefreshRemoteWeights={(url) => pricecheckService.refreshRemoteMetaWeights(url)}
+              onCheckUpdates={handleCheckUpdates}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onReopenOnboarding={handleReopenOnboarding}
               onAutostartChange={setAutostartEnabledState}
@@ -2364,7 +2424,10 @@ export function App() {
             onCopyValue={handleCopyPrice}
             onOpenReleaseUrl={handleOpenReleaseUrl}
             onOpenExpiredSessionSettings={handleOpenExpiredSessionSettings}
-            onSync={() => void runSync(true)}
+            onSync={() => {
+              void runSync(true);
+              void handleCheckUpdates();
+            }}
           />
         </div>
       </div>

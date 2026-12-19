@@ -138,11 +138,17 @@ export function FooterBar({
         </div>
 
         <div className="footer-right">
-          {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl && (
+          {releaseInfo?.hasUpdate &&
+            releaseInfo.latestVersion &&
+            (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) && (
             <button
               type="button"
               className="update-badge-btn mono"
-              onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
+              onClick={() =>
+                onOpenReleaseUrl(
+                  (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl)!,
+                )
+              }
               title="Nouvelle version disponible — ouvrir la page de téléchargement"
               aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
             >

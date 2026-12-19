@@ -141,7 +141,24 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.3.0';
+    return '1.4.0';
+  }
+}
+
+export async function setTrayUpdateAvailable(
+  version: string | null,
+  url: string | null,
+): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await invoke<void>('set_tray_update_available', {
+      version,
+      url,
+    });
+  } catch {
+    // Ignore outside Tauri runtime
   }
 }
 

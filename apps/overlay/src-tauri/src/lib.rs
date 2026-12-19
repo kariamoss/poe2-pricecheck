@@ -22,6 +22,16 @@ const DEFAULT_OVERLAY_HEIGHT: i32 = 640;
 const MIN_OVERLAY_HEIGHT_LOGICAL: f64 = 320.0;
 const MAX_OVERLAY_HEIGHT_RATIO: f64 = 0.85;
 
+pub struct TrayMenuState {
+    pub tray: tauri::tray::TrayIcon<tauri::Wry>,
+    pub status_item: MenuItem<tauri::Wry>,
+    pub update_item: MenuItem<tauri::Wry>,
+    pub test_item: MenuItem<tauri::Wry>,
+    pub settings_item: MenuItem<tauri::Wry>,
+    pub sync_item: MenuItem<tauri::Wry>,
+    pub quit_item: MenuItem<tauri::Wry>,
+}
+
 pub struct OverlayState {
     pub last_shown_at: Mutex<Option<Instant>>,
     pub last_poe_hwnd: Mutex<Option<isize>>,
@@ -29,6 +39,8 @@ pub struct OverlayState {
     pub pending_ritual_capture: Mutex<Option<ritual::PendingRitualCapture>>,
     pub active_well_panel_rect: Mutex<Option<win32::WindowRect>>,
     pub lifecycle_machine: Mutex<win32::Poe2LifecycleMachine>,
+    pub tray_menu_state: Mutex<Option<TrayMenuState>>,
+    pub tray_update_url: Mutex<Option<String>>,
     pub started_with_autostart: bool,
     pub is_capturing: AtomicBool,
     pub is_pinned: AtomicBool,
@@ -46,6 +58,8 @@ impl Default for OverlayState {
             pending_ritual_capture: Mutex::new(None),
             active_well_panel_rect: Mutex::new(None),
             lifecycle_machine: Mutex::new(win32::Poe2LifecycleMachine::new()),
+            tray_menu_state: Mutex::new(None),
+            tray_update_url: Mutex::new(None),
             started_with_autostart: win32::has_autostart_arg(std::env::args()),
             is_capturing: AtomicBool::new(false),
             is_pinned: AtomicBool::new(false),
@@ -307,6 +321,79 @@ fn get_autostart_enabled() -> Result<bool, String> {
 #[tauri::command]
 fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     win32::set_autostart_enabled(enabled)
+}
+
+#[tauri::command]
+fn set_tray_update_available(
+    app: AppHandle,
+    state: State<'_, OverlayState>,
+    version: Option<String>,
+    url: Option<String>,
+) -> Result<(), String> {
+    let clean_version = version
+        .map(|v| v.trim().trim_start_matches('v').trim_start_matches('V').to_string())
+        .filter(|v| !v.is_empty());
+    let clean_url = url
+        .map(|u| u.trim().to_string())
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+
+    let show_update = clean_version.is_some() && clean_url.is_some();
+    if let Ok(mut guard) = state.tray_update_url.lock() {
+        *guard = if show_update { clean_url } else { None };
+    }
+
+    let maybe_tray_state = state.tray_menu_state.lock().ok().and_then(|g| {
+        g.as_ref().map(|t| TrayMenuState {
+            tray: t.tray.clone(),
+            status_item: t.status_item.clone(),
+            update_item: t.update_item.clone(),
+            test_item: t.test_item.clone(),
+            settings_item: t.settings_item.clone(),
+            sync_item: t.sync_item.clone(),
+            quit_item: t.quit_item.clone(),
+        })
+    });
+
+    if let Some(t) = maybe_tray_state {
+        let status_sep = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+        let sep = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+        let menu = if let Some(ver) = clean_version.filter(|_| show_update) {
+            let _ = t
+                .update_item
+                .set_text(format!("Mise à jour v{ver} disponible…"));
+            Menu::with_items(
+                &app,
+                &[
+                    &t.status_item,
+                    &t.update_item,
+                    &status_sep,
+                    &t.test_item,
+                    &t.settings_item,
+                    &t.sync_item,
+                    &sep,
+                    &t.quit_item,
+                ],
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            Menu::with_items(
+                &app,
+                &[
+                    &t.status_item,
+                    &status_sep,
+                    &t.test_item,
+                    &t.settings_item,
+                    &t.sync_item,
+                    &sep,
+                    &t.quit_item,
+                ],
+            )
+            .map_err(|e| e.to_string())?
+        };
+        let _ = t.tray.set_menu(Some(menu));
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -1407,6 +1494,7 @@ pub fn run() {
             get_autostart_enabled,
             set_autostart_enabled,
             get_startup_context,
+            set_tray_update_available,
             hide_to_tray,
             resize_overlay_height,
             show_inspector_window,
@@ -1554,6 +1642,13 @@ pub fn run() {
                 None::<&str>,
             )?;
             let status_sep = PredefinedMenuItem::separator(app)?;
+            let update_item = MenuItem::with_id(
+                app,
+                "tray_open_update",
+                "Mise à jour disponible…",
+                true,
+                None::<&str>,
+            )?;
             let test_item = MenuItem::with_id(
                 app,
                 "tray_test_clipboard",
@@ -1611,6 +1706,17 @@ pub fn run() {
                     "tray_sync_caches" => {
                         let _ = app.emit("tray-sync-caches", ());
                     }
+                    "tray_open_update" => {
+                        let maybe_url = app
+                            .state::<OverlayState>()
+                            .tray_update_url
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        if let Some(url) = maybe_url {
+                            let _ = app.emit("tray-open-update", url);
+                        }
+                    }
                     "tray_quit" => {
                         app.exit(0);
                     }
@@ -1635,6 +1741,18 @@ pub fn run() {
             }
 
             let tray = tray_builder.build(app)?;
+
+            if let Ok(mut guard) = app.state::<OverlayState>().tray_menu_state.lock() {
+                *guard = Some(TrayMenuState {
+                    tray: tray.clone(),
+                    status_item: status_item.clone(),
+                    update_item: update_item.clone(),
+                    test_item: test_item.clone(),
+                    settings_item: settings_item.clone(),
+                    sync_item: sync_item.clone(),
+                    quit_item: quit_item.clone(),
+                });
+            }
 
             // Apply initial standby/active state (registers Alt+E only if PoE2 is running)
             apply_lifecycle_tick(

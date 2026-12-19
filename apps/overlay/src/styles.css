@@ -2622,7 +2622,8 @@ select {
 .settings-version-status {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
+  flex-wrap: wrap;
+  gap: 0.36rem;
   min-width: 0;
 }
 
@@ -3119,6 +3120,83 @@ select {
   background: rgba(200, 168, 88, 0.28);
   border-color: var(--gold-bright);
   color: #fff6dc;
+}
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.28rem 0.48rem 0.28rem 0.58rem;
+  margin-bottom: 0.42rem;
+  border-radius: 2px;
+  border: 1px solid rgba(200, 168, 88, 0.52);
+  background: linear-gradient(90deg, rgba(196, 154, 69, 0.18), rgba(20, 16, 10, 0.92));
+  color: #f3e4bc;
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+.update-banner-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.update-banner-text strong {
+  color: var(--gold-bright);
+}
+
+.update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-shrink: 0;
+}
+
+.update-banner-dl-btn {
+  padding: 0.14rem 0.48rem;
+  border-radius: 2px;
+  border: 1px solid rgba(226, 193, 109, 0.78);
+  background: rgba(196, 154, 69, 0.28);
+  color: #fff4d4;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.update-banner-dl-btn:hover {
+  background: rgba(200, 168, 88, 0.42);
+  border-color: var(--gold-bright);
+}
+
+.update-banner-notes-btn {
+  border: none;
+  background: transparent;
+  padding: 0.1rem 0.22rem;
+  color: #cfc6b4;
+  font-size: 0.74rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.update-banner-notes-btn:hover {
+  color: var(--gold-bright);
+}
+
+.update-banner-close-btn {
+  width: 1.28rem;
+  height: 1.28rem;
+  color: #b7aa92;
+}
+
+.update-banner-close-btn:hover {
+  color: #f3e4bc;
 }
 
 /* ---------- Well of Souls Analyzer ---------- */
