@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_META_WEIGHTS,
   StatMatcher,
+  buildListingFingerprint,
+  buildStratifiedHighSample,
   calibrateMetaWeights,
   classifyStatTagFamilies,
   computeLaplaceLift,
   deduplicateListingsBySeller,
+  isStratifiedEligibleSlot,
   mergeMetaSnapshots,
   parsePoE2Item,
   rankItemMods,
@@ -522,5 +525,370 @@ describe('calibrateMetaWeights', () => {
     const merged = mergeMetaSnapshots([day1, day2], 1);
     expect(merged.slots['accessory.amulet']!.highTierItems).toHaveLength(200);
     expect(merged.slots['accessory.amulet']!.lowTierItems).toHaveLength(200);
+  });
+
+  it('merges 2 snapshots with listingId/fingerprint/seller dedup, tracks merge stats, and scales adaptive minSupport (160 -> 13)', () => {
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const makeNoIdListing = (
+      name: string,
+      baseType: string,
+      explicitMods: string[],
+      accountName: string,
+    ): TradeListing => ({
+      id: '',
+      indexed: '2026-12-18T12:00:00Z',
+      indexedMs: Date.parse('2026-12-18T12:00:00Z'),
+      accountName,
+      onlineStatus: 'securable',
+      itemDetails: {
+        name,
+        typeLine: baseType,
+        baseType,
+        corrupted: false,
+        fractured: false,
+        properties: [],
+        implicitMods: [],
+        enchantMods: [],
+        fracturedMods: [],
+        explicitMods,
+        desecratedMods: [],
+        craftedMods: [],
+        runeMods: [],
+      },
+    });
+
+    // Day 1: 80 unique high + 80 unique low (including 1 item without ID)
+    const run1: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-14T10:00:00.000Z',
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      lowMaxEx: 5,
+      slots: {
+        'accessory.amulet': {
+          slot: 'accessory.amulet',
+          highTierItems: [
+            ...Array.from({ length: 79 }, (_, i) =>
+              makeMockListing(`r1-h-${i}`, ['+45 to Spirit'], `seller-r1-h-${i}`),
+            ),
+            makeNoIdListing(
+              'Doom Collar',
+              'Stellar Amulet',
+              ['+40 to Spirit', '+60 to maximum Life'],
+              'seller-noid-1',
+            ),
+          ],
+          lowTierItems: Array.from({ length: 80 }, (_, i) =>
+            makeMockListing(`r1-l-${i}`, ['10 Life Regeneration per second'], `seller-r1-l-${i}`),
+          ),
+        },
+      },
+    };
+
+    // Day 2: 80 fresh high + 80 fresh low, PLUS:
+    // - 3 overlapping listingIds from run1
+    // - 1 identical item without ID (different seller, normalized mod order) -> fingerprint dedup
+    // - 2 new listingIds from sellers already present in run1 -> seller cap dedup
+    const fpDup = makeNoIdListing(
+      'doom collar',
+      'stellar amulet',
+      ['+60 to maximum Life', '+40 to Spirit'],
+      'seller-noid-2',
+    );
+    expect(buildListingFingerprint(fpDup)).toBe(
+      buildListingFingerprint(run1.slots['accessory.amulet']!.highTierItems[79]!),
+    );
+
+    const run2: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-18T10:00:00.000Z',
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      lowMaxEx: 5,
+      slots: {
+        'accessory.amulet': {
+          slot: 'accessory.amulet',
+          highTierItems: [
+            ...Array.from({ length: 3 }, (_, i) =>
+              makeMockListing(`r1-h-${i}`, ['+45 to Spirit'], `seller-r1-h-${i}`),
+            ),
+            fpDup,
+            ...Array.from({ length: 2 }, (_, i) =>
+              makeMockListing(`r2-same-seller-${i}`, ['+45 to Spirit'], `seller-r1-h-${10 + i}`),
+            ),
+            ...Array.from({ length: 80 }, (_, i) =>
+              makeMockListing(`r2-h-${i}`, ['+45 to Spirit'], `seller-r2-h-${i}`),
+            ),
+          ],
+          lowTierItems: [
+            makeMockListing('r1-l-0', ['10 Life Regeneration per second'], 'seller-r1-l-0'),
+            ...Array.from({ length: 80 }, (_, i) =>
+              makeMockListing(`r2-l-${i}`, ['10 Life Regeneration per second'], `seller-r2-l-${i}`),
+            ),
+          ],
+        },
+      },
+    };
+
+    const merged = mergeMetaSnapshots([run1, run2], { maxItemsPerSeller: 1, maxAgeDays: 14, nowMs });
+    expect(merged.highMaxDiv).toBe(50);
+    expect(merged.slots['accessory.amulet']!.highTierItems).toHaveLength(160);
+    expect(merged.slots['accessory.amulet']!.lowTierItems).toHaveLength(160);
+    expect(merged.mergeInfo).toBeDefined();
+    expect(merged.mergeInfo!.snapshotCount).toBe(2);
+    expect(merged.mergeInfo!.snapshotDates).toEqual([
+      '2026-12-14T10:00:00.000Z',
+      '2026-12-18T10:00:00.000Z',
+    ]);
+    // Raw = (80 + 86) high + (80 + 81) low = 327; kept = 320; dupes = 7
+    expect(merged.mergeInfo!.rawHighItems).toBe(166);
+    expect(merged.mergeInfo!.rawLowItems).toBe(161);
+    expect(merged.mergeInfo!.duplicatesRemoved).toBe(7);
+    expect(merged.mergeInfo!.duplicateRatePct).toBeCloseTo((7 / 327) * 100, 1);
+
+    const { weights, report } = calibrateMetaWeights(
+      merged,
+      { ...DEFAULT_META_WEIGHTS, statOverrides: {} },
+      { statMatcher: matcher },
+    );
+
+    const amuletRep = report.slots[0]!;
+    expect(amuletRep.highSampleSize).toBe(160);
+    expect(amuletRep.lowSampleSize).toBe(160);
+    expect(amuletRep.highDuplicatesRemoved).toBe(6);
+    expect(amuletRep.lowDuplicatesRemoved).toBe(1);
+    // Adaptive minSupport = max(5, round(160 * 0.08)) = round(12.8) = 13
+    expect(amuletRep.minSupportUsed).toBe(13);
+    expect(report.minSupport).toBe(13);
+    expect(report.snapshotCount).toBe(2);
+    expect(report.rawTotalItems).toBe(327);
+    expect(report.duplicatesRemoved).toBe(7);
+    expect(weights.sampleSummary?.snapshotCount).toBe(2);
+    expect(weights.sampleSummary?.snapshotDates).toEqual([
+      '2026-12-14T10:00:00.000Z',
+      '2026-12-18T10:00:00.000Z',
+    ]);
+    expect(weights.sampleSummary?.duplicatesRemoved).toBe(7);
+    expect(weights.sampleSummary?.rawTotalItems).toBe(327);
+    expect(weights.sampleSummary?.slotCounts?.['accessory.amulet']?.high).toBe(160);
+    expect(weights.sampleSummary?.slotCounts?.['accessory.amulet']?.duplicatesRemoved).toBe(7);
+
+    const revalidated = validateMetaWeights(weights);
+    expect(revalidated.ok).toBe(true);
+  });
+
+  it('rejects merging snapshots from different leagues and skips snapshots older than maxAgeDays with a warning', () => {
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const leagueA: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-18T10:00:00.000Z',
+      slots: {
+        'armour.boots': {
+          slot: 'armour.boots',
+          highTierItems: [makeMockListing('a-1', ['+30% increased Movement Speed'], 'seller-a')],
+          lowTierItems: [],
+        },
+      },
+    };
+    const leagueB: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Standard',
+      collectedAt: '2026-12-18T10:00:00.000Z',
+      slots: {
+        'armour.boots': {
+          slot: 'armour.boots',
+          highTierItems: [makeMockListing('b-1', ['+30% increased Movement Speed'], 'seller-b')],
+          lowTierItems: [],
+        },
+      },
+    };
+
+    expect(() =>
+      mergeMetaSnapshots([leagueA, leagueB], { maxAgeDays: 14, nowMs }),
+    ).toThrow(/ligues différentes/i);
+
+    const tooOld: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-01T10:00:00.000Z', // 19 days old > 14
+      slots: {
+        'armour.boots': {
+          slot: 'armour.boots',
+          highTierItems: [makeMockListing('old-1', ['+30% increased Movement Speed'], 'seller-old')],
+          lowTierItems: [],
+        },
+      },
+    };
+
+    const warnings: string[] = [];
+    const merged = mergeMetaSnapshots([tooOld, leagueA], {
+      maxAgeDays: 14,
+      nowMs,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/19 jours/i);
+    expect(merged.mergeInfo?.snapshotCount).toBe(1);
+    expect(merged.mergeInfo?.skippedOldCount).toBe(1);
+    expect(merged.slots['armour.boots']!.highTierItems).toHaveLength(1);
+    expect(merged.slots['armour.boots']!.highTierItems[0]!.id).toBe('a-1');
+
+    expect(() =>
+      mergeMetaSnapshots([tooOld], { maxAgeDays: 14, nowMs }),
+    ).toThrow(/Aucun snapshot récent/i);
+  });
+
+  it('stratifies main slots 40+40 with automatic Classic backfill, deduplicates across sub-tiers, and exempts low-ceiling slots', () => {
+    // Special / low-ceiling slots must NOT be stratified
+    expect(isStratifiedEligibleSlot('sanctum.relic')).toBe(false);
+    expect(isStratifiedEligibleSlot('flask.charm')).toBe(false);
+    expect(isStratifiedEligibleSlot('map.tablet')).toBe(false);
+    expect(isStratifiedEligibleSlot('flask.life')).toBe(false);
+    expect(isStratifiedEligibleSlot('flask.mana')).toBe(false);
+    expect(isStratifiedEligibleSlot('map.waystone')).toBe(false);
+    // Main equipment/jewelry/jewel slots MUST be stratified
+    expect(isStratifiedEligibleSlot('weapon.bow')).toBe(true);
+    expect(isStratifiedEligibleSlot('armour.shield')).toBe(true);
+    expect(isStratifiedEligibleSlot('accessory.ring')).toBe(true);
+    expect(isStratifiedEligibleSlot('jewel')).toBe(true);
+
+    // 1. Balanced 40 Premium + 40 Classic (with 2 overlapping listingId & 2 overlapping sellers in Classic)
+    const premium40 = Array.from({ length: 40 }, (_, i) =>
+      makeMockListing(`prem-${i}`, ['+45 to Spirit'], `prem-seller-${i}`),
+    );
+    const classic45 = [
+      // 2 overlapping listingIds from premium
+      makeMockListing('prem-0', ['+45 to Spirit'], 'prem-seller-0'),
+      makeMockListing('prem-1', ['+45 to Spirit'], 'prem-seller-1'),
+      // 2 distinct listingIds from sellers already picked in premium
+      makeMockListing('cls-dup-seller-0', ['+40 to Spirit'], 'prem-seller-2'),
+      makeMockListing('cls-dup-seller-1', ['+40 to Spirit'], 'prem-seller-3'),
+      // 41 fresh classic items
+      ...Array.from({ length: 41 }, (_, i) =>
+        makeMockListing(`cls-${i}`, ['+35 to Spirit'], `cls-seller-${i}`),
+      ),
+    ];
+
+    const balanced = buildStratifiedHighSample({
+      slot: 'weapon.bow',
+      sampleSize: 80,
+      premiumListings: premium40,
+      classicListings: classic45,
+      maxItemsPerSeller: 1,
+    });
+    expect(balanced.items).toHaveLength(80);
+    expect(balanced.breakdown.premium).toBe(40);
+    expect(balanced.breakdown.classic).toBe(40);
+    expect(balanced.breakdown.backfilledFromClassic).toBe(0);
+    expect(balanced.breakdown.duplicatesRemoved).toBe(4);
+    // Premium items prioritized when seller appears in both sub-tiers
+    expect(balanced.items.filter((i) => i.accountName === 'prem-seller-2')).toHaveLength(1);
+    expect(balanced.items.find((i) => i.accountName === 'prem-seller-2')?.metaSubTier).toBe('premium');
+
+    // 2. Scarce Premium (only 18 unique sellers on armour.shield) -> Classic backfills 22 to reach 80!
+    const scarcePremium = Array.from({ length: 18 }, (_, i) =>
+      makeMockListing(`sp-${i}`, ['+120 to maximum Energy Shield'], `sp-seller-${i}`),
+    );
+    const richClassic = Array.from({ length: 70 }, (_, i) =>
+      makeMockListing(`rc-${i}`, ['+60 to maximum Life'], `rc-seller-${i}`),
+    );
+
+    const backfilled = buildStratifiedHighSample({
+      slot: 'armour.shield',
+      sampleSize: 80,
+      premiumListings: scarcePremium,
+      classicListings: richClassic,
+      maxItemsPerSeller: 1,
+    });
+    expect(backfilled.items).toHaveLength(80);
+    expect(backfilled.breakdown.premium).toBe(18);
+    expect(backfilled.breakdown.classic).toBe(62);
+    expect(backfilled.breakdown.backfilledFromClassic).toBe(22);
+
+    // 3. Merging 2 stratified snapshots preserves exact Classic/Premium counts post-dedup
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const snap1: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-16T04:00:00.000Z',
+      tier: 'stratified',
+      highMinDiv: 3,
+      premiumMinDiv: 10,
+      highMaxDiv: 50,
+      lowMaxEx: 5,
+      slots: {
+        'weapon.bow': {
+          slot: 'weapon.bow',
+          highTierItems: balanced.items,
+          lowTierItems: Array.from({ length: 80 }, (_, i) =>
+            makeMockListing(`l1-${i}`, ['10 Life Regeneration per second'], `ls1-${i}`),
+          ),
+          highBreakdown: balanced.breakdown,
+        },
+      },
+    };
+    const balanced2 = buildStratifiedHighSample({
+      slot: 'weapon.bow',
+      sampleSize: 80,
+      premiumListings: [
+        // 5 overlapping from snap1 + 35 fresh
+        ...premium40.slice(0, 5),
+        ...Array.from({ length: 35 }, (_, i) =>
+          makeMockListing(`prem2-${i}`, ['+48 to Spirit'], `prem2-seller-${i}`),
+        ),
+      ],
+      classicListings: Array.from({ length: 40 }, (_, i) =>
+        makeMockListing(`cls2-${i}`, ['+36 to Spirit'], `cls2-seller-${i}`),
+      ),
+      maxItemsPerSeller: 1,
+    });
+    const snap2: MetaSyncSnapshot = {
+      version: 1,
+      league: 'Conquerors of Wraeclast',
+      collectedAt: '2026-12-19T04:00:00.000Z',
+      tier: 'stratified',
+      highMinDiv: 3,
+      premiumMinDiv: 10,
+      highMaxDiv: 50,
+      lowMaxEx: 5,
+      slots: {
+        'weapon.bow': {
+          slot: 'weapon.bow',
+          highTierItems: balanced2.items,
+          lowTierItems: Array.from({ length: 80 }, (_, i) =>
+            makeMockListing(`l2-${i}`, ['10 Life Regeneration per second'], `ls2-${i}`),
+          ),
+          highBreakdown: balanced2.breakdown,
+        },
+      },
+    };
+
+    const merged = mergeMetaSnapshots([snap1, snap2], { maxAgeDays: 14, nowMs });
+    expect(merged.tier).toBe('stratified');
+    expect(merged.premiumMinDiv).toBe(10);
+    // 40 + 35 fresh premium = 75 ; 40 + 40 fresh classic = 80 ; total high = 155
+    expect(merged.slots['weapon.bow']!.highTierItems).toHaveLength(155);
+    expect(merged.mergeInfo?.highPremiumCount).toBe(75);
+    expect(merged.mergeInfo?.highClassicCount).toBe(80);
+    expect(merged.slots['weapon.bow']!.highBreakdown?.premium).toBe(75);
+    expect(merged.slots['weapon.bow']!.highBreakdown?.classic).toBe(80);
+
+    const { weights, report } = calibrateMetaWeights(
+      merged,
+      { ...DEFAULT_META_WEIGHTS, statOverrides: {} },
+      { statMatcher: matcher },
+    );
+    expect(report.highPremiumCount).toBe(75);
+    expect(report.highClassicCount).toBe(80);
+    expect(report.slots[0]!.minSupportUsed).toBe(Math.max(5, Math.round(155 * 0.08))); // 12
+    expect(weights.sampleSummary?.highPremiumCount).toBe(75);
+    expect(weights.sampleSummary?.highClassicCount).toBe(80);
+    expect(weights.sampleSummary?.slotCounts?.['weapon.bow']?.highPremiumCount).toBe(75);
+    expect(weights.sampleSummary?.slotCounts?.['weapon.bow']?.highClassicCount).toBe(80);
+    expect(validateMetaWeights(weights).ok).toBe(true);
   });
 });

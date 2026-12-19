@@ -1,10 +1,15 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
   CurrencyRatesLoader,
+  DEFAULT_HIGH_MAX_DIV,
+  DEFAULT_HIGH_MIN_DIV,
+  DEFAULT_MAX_SNAPSHOT_AGE_DAYS,
   DEFAULT_META_WEIGHTS,
+  DEFAULT_PREMIUM_MIN_DIV,
   DEFAULT_TRADE_FETCH_POLICY,
   DEFAULT_TRADE_SEARCH_POLICY,
+  NON_STRATIFIED_HIGH_SLOTS,
   RateLimitExceededError,
   RateLimitGuard,
   StatMatcher,
@@ -12,11 +17,15 @@ import {
   TradeClientError,
   TradeDataError,
   TradeDataLoader,
+  buildStratifiedHighSample,
   calibrateMetaWeights,
+  deduplicateListingsBySeller,
+  isStratifiedEligibleSlot,
   mergeMetaSnapshots,
   validateMetaOverridesFile,
   validateMetaWeights,
   type MetaCalibrationReport,
+  type MetaCalibrationTier,
   type MetaOverridesFile,
   type MetaSlotCollectionParams,
   type MetaSlotReport,
@@ -58,6 +67,12 @@ export const DEFAULT_META_SYNC_SLOTS: readonly string[] = [
   'map.waystone',
 ];
 
+export const LOW_CEILING_SLOTS = NON_STRATIFIED_HIGH_SLOTS;
+export { DEFAULT_HIGH_MIN_DIV, DEFAULT_PREMIUM_MIN_DIV, DEFAULT_HIGH_MAX_DIV };
+export const PREMIUM_HIGH_MIN_DIV = DEFAULT_PREMIUM_MIN_DIV;
+export const DEFAULT_MAX_AGE_DAYS = DEFAULT_MAX_SNAPSHOT_AGE_DAYS;
+const RESUME_MAX_AGE_MS = 12 * 3_600_000;
+
 const ENDGAME_NON_RARE_SLOTS = new Set([
   'flask.life',
   'flask.mana',
@@ -65,14 +80,7 @@ const ENDGAME_NON_RARE_SLOTS = new Set([
   'sanctum.relic',
   'flask.charm',
 ]);
-const ILVL_EXEMPT_SLOTS = new Set([
-  'flask.life',
-  'flask.mana',
-  'map.tablet',
-  'sanctum.relic',
-  'flask.charm',
-  'map.waystone',
-]);
+const ILVL_EXEMPT_SLOTS = NON_STRATIFIED_HIGH_SLOTS;
 
 const BATCH_MAX_WAIT_MS = 65_000;
 const BATCH_ABORT_WAIT_MS = 90_000;
@@ -84,14 +92,20 @@ export interface MetaSyncCliOptions {
   league?: string;
   slots: string[];
   highMinDiv: number;
+  premiumMinDiv?: number;
   highMaxDiv: number;
   lowMaxEx: number;
   minIlvl: number;
   sampleSize: number;
+  tier?: MetaCalibrationTier;
+  explicitHighMin?: boolean;
+  maxAgeDays?: number;
   outPath: string;
   reportPath: string;
   fromSnapshot?: string;
+  fromSnapshots?: string[];
   mergeSnapshots?: string[];
+  mergeLatest?: number;
   overridesPath?: string;
   delayMs: number;
   fresh: boolean;
@@ -122,6 +136,178 @@ function slugifyLeague(league: string): string {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'default'
   );
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function formatSnapshotTimestamp(date: Date = new Date()): string {
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}-${pad2(date.getUTCHours())}${pad2(date.getUTCMinutes())}`;
+}
+
+export function resolveSlotHighRange(
+  slot: string,
+  opts: {
+    highMinDiv: number;
+    premiumMinDiv?: number;
+    highMaxDiv: number;
+    tier?: MetaCalibrationTier;
+    explicitHighMin?: boolean;
+  },
+): { highMinDiv: number; highMaxDiv: number; stratified: boolean; premiumMinDiv?: number } {
+  const tier = opts.tier ?? 'stratified';
+  const eligible = isStratifiedEligibleSlot(slot);
+  let minDiv = opts.highMinDiv;
+  if (tier === 'premium' && !eligible) {
+    minDiv = opts.explicitHighMin
+      ? Math.min(opts.highMinDiv, DEFAULT_HIGH_MIN_DIV)
+      : DEFAULT_HIGH_MIN_DIV;
+  }
+  const maxDiv = Math.max(minDiv, opts.highMaxDiv);
+  if (tier === 'stratified' && eligible) {
+    const premMin = Math.min(
+      maxDiv,
+      Math.max(minDiv, opts.premiumMinDiv ?? DEFAULT_PREMIUM_MIN_DIV),
+    );
+    if (premMin > minDiv && premMin < maxDiv) {
+      return { highMinDiv: minDiv, highMaxDiv: maxDiv, stratified: true, premiumMinDiv: premMin };
+    }
+  }
+  return { highMinDiv: minDiv, highMaxDiv: maxDiv, stratified: false };
+}
+
+function isTimestampedSnapshotFilename(filename: string): boolean {
+  return /^meta-sync-snapshot-.+-\d{4}-\d{2}-\d{2}-\d{4}\.json$/i.test(filename);
+}
+
+export interface DiscoveredSnapshotEntry {
+  path: string;
+  filename: string;
+  timestamped: boolean;
+  collectedAtMs: number;
+  snapshot: MetaSyncSnapshot;
+}
+
+export async function discoverLatestSnapshots(
+  cacheDir: string,
+  count: number,
+  options: {
+    league?: string;
+    maxAgeDays?: number;
+    nowMs?: number;
+    onWarning?: (message: string) => void;
+  } = {},
+): Promise<{ paths: string[]; snapshots: MetaSyncSnapshot[]; league: string }> {
+  const limit = Math.max(1, Math.floor(count));
+  const maxAgeDays = options.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS;
+  const nowMs = options.nowMs ?? Date.now();
+  const maxAgeMs = maxAgeDays > 0 ? maxAgeDays * 86_400_000 : 0;
+
+  let dirEntries: string[];
+  try {
+    dirEntries = await readdir(cacheDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error(`Dossier cache introuvable : ${cacheDir}`);
+    }
+    throw err;
+  }
+
+  const candidates: DiscoveredSnapshotEntry[] = [];
+  for (const filename of dirEntries) {
+    if (!filename.startsWith('meta-sync-snapshot-') || !filename.endsWith('.json')) {
+      continue;
+    }
+    if (filename.endsWith('-merged.json')) {
+      continue;
+    }
+    const fullPath = resolve(cacheDir, filename);
+    let snap: MetaSyncSnapshot | null = null;
+    try {
+      snap = await readJsonFileIfExists<MetaSyncSnapshot>(fullPath);
+    } catch {
+      options.onWarning?.(`Snapshot illisible ignoré : ${fullPath}`);
+      continue;
+    }
+    if (!snap || !snap.slots || typeof snap.league !== 'string' || snap.league.trim().length === 0) {
+      continue;
+    }
+    const parsedDate = snap.collectedAt ? Date.parse(snap.collectedAt) : Number.NaN;
+    let collectedAtMs = parsedDate;
+    if (!Number.isFinite(collectedAtMs)) {
+      const info = await stat(fullPath);
+      collectedAtMs = info.mtimeMs;
+    }
+    candidates.push({
+      path: fullPath,
+      filename,
+      timestamped: isTimestampedSnapshotFilename(filename),
+      collectedAtMs,
+      snapshot: snap,
+    });
+  }
+
+  if (candidates.length === 0) {
+    throw new Error(`Aucun snapshot meta-sync trouvé dans "${cacheDir}".`);
+  }
+
+  // Prefer timestamped files first when dates match so "latest" copies aren't counted twice
+  candidates.sort((a, b) => {
+    if (b.collectedAtMs !== a.collectedAtMs) {
+      return b.collectedAtMs - a.collectedAtMs;
+    }
+    if (a.timestamped !== b.timestamped) {
+      return a.timestamped ? -1 : 1;
+    }
+    return b.filename.localeCompare(a.filename);
+  });
+
+  const targetLeagueRaw = options.league?.trim() || candidates[0]!.snapshot.league.trim();
+  const targetLeagueKey = targetLeagueRaw.toLowerCase();
+
+  const seenFingerprints = new Set<string>();
+  const selected: DiscoveredSnapshotEntry[] = [];
+
+  for (const entry of candidates) {
+    if (entry.snapshot.league.trim().toLowerCase() !== targetLeagueKey) {
+      options.onWarning?.(
+        `Snapshot ${entry.filename} ignoré (ligue "${entry.snapshot.league}" != "${targetLeagueRaw}").`,
+      );
+      continue;
+    }
+    // Deduplicate identical latest-copy files against their timestamped original
+    const copyKey = `${entry.snapshot.league.trim().toLowerCase()}::${entry.snapshot.collectedAt}`;
+    if (seenFingerprints.has(copyKey)) {
+      continue;
+    }
+    seenFingerprints.add(copyKey);
+
+    if (maxAgeMs > 0 && nowMs - entry.collectedAtMs > maxAgeMs) {
+      const ageDays = Math.floor((nowMs - entry.collectedAtMs) / 86_400_000);
+      options.onWarning?.(
+        `Snapshot ${entry.filename} ignoré (${ageDays} jours > max ${maxAgeDays} jours).`,
+      );
+      continue;
+    }
+
+    selected.push(entry);
+    if (selected.length >= limit) {
+      break;
+    }
+  }
+
+  if (selected.length === 0) {
+    throw new Error(
+      `Aucun snapshot récent (< ${maxAgeDays} jours) trouvé pour la ligue "${targetLeagueRaw}" dans "${cacheDir}".`,
+    );
+  }
+
+  return {
+    paths: selected.map((s) => s.path),
+    snapshots: selected.map((s) => s.snapshot),
+    league: selected[0]!.snapshot.league.trim(),
+  };
 }
 
 function usesIlvlFilter(slot: string, minIlvl: number): boolean {
@@ -265,16 +451,27 @@ function formatRollMedianCell(medianHigh?: number, medianLow?: number): string {
 
 function formatSampleDedupLabel(s: MetaSlotReport): string {
   const totalDup = s.highDuplicatesRemoved + s.lowDuplicatesRemoved;
+  const subTier =
+    s.highClassicCount !== undefined && s.highPremiumCount !== undefined
+      ? ` [${s.highClassicCount}C+${s.highPremiumCount}P]`
+      : '';
   const dupNote =
     totalDup > 0
-      ? ` (${totalDup} doublon${totalDup > 1 ? 's' : ''} vendeur écarté${totalDup > 1 ? 's' : ''})`
+      ? ` (${totalDup} doublon${totalDup > 1 ? 's' : ''} écarté${totalDup > 1 ? 's' : ''})`
       : '';
-  return `${s.highSampleSize}H / ${s.lowSampleSize}L${dupNote}`;
+  return `${s.highSampleSize}H${subTier} / ${s.lowSampleSize}L${dupNote}`;
 }
 
 export function renderMetaCalibrationMarkdown(
   report: MetaCalibrationReport,
-  snapshotMeta: { highMinDiv?: number; highMaxDiv?: number; lowMaxEx?: number; minIlvl?: number },
+  snapshotMeta: {
+    highMinDiv?: number;
+    premiumMinDiv?: number;
+    highMaxDiv?: number;
+    lowMaxEx?: number;
+    minIlvl?: number;
+    tier?: MetaCalibrationTier;
+  },
 ): string {
   const lines: string[] = [];
   lines.push(`# Rapport de calibration méta PoE2 — ${report.league}`);
@@ -283,17 +480,49 @@ export function renderMetaCalibrationMarkdown(
   lines.push(
     `- **Paramètres** : \`alpha=${report.alpha}\`, \`minSupport=${report.minSupport}\` (adaptatif \`max(5, round(8%))\`), \`epsilon=${report.epsilon}\`, max 1 item/vendeur`,
   );
+  if (report.snapshotCount > 0) {
+    const datesText =
+      report.snapshotDates.length > 0
+        ? ` (${report.snapshotDates.map((d) => `\`${d}\``).join(', ')})`
+        : '';
+    lines.push(
+      `- **Snapshots fusionnés** : ${report.snapshotCount}${datesText}`,
+    );
+  }
+  if (report.rawTotalItems > 0) {
+    lines.push(
+      `- **Doublons éliminés** : ${report.duplicatesRemoved} / ${report.rawTotalItems} items bruts (${report.duplicateRatePct.toFixed(1)}%)`,
+    );
+  }
+  if (report.highClassicCount !== undefined && report.highPremiumCount !== undefined) {
+    const backfillPart =
+      report.highBackfilledCount && report.highBackfilledCount > 0
+        ? ` (dont ${report.highBackfilledCount} complété${report.highBackfilledCount > 1 ? 's' : ''} depuis Classique)`
+        : '';
+    lines.push(
+      `- **Répartition High stratifiée** : ${report.highClassicCount} Classique / ${report.highPremiumCount} Premium${backfillPart}`,
+    );
+  }
   if (snapshotMeta.highMinDiv !== undefined && snapshotMeta.lowMaxEx !== undefined) {
-    const highRange =
+    const maxDiv = snapshotMeta.highMaxDiv ?? DEFAULT_HIGH_MAX_DIV;
+    const premMin = snapshotMeta.premiumMinDiv ?? DEFAULT_PREMIUM_MIN_DIV;
+    let highRange =
       snapshotMeta.highMaxDiv !== undefined
         ? `${snapshotMeta.highMinDiv}–${snapshotMeta.highMaxDiv} div`
         : `>= ${snapshotMeta.highMinDiv} div`;
+    let tierNote = '';
+    if (snapshotMeta.tier === 'stratified') {
+      highRange = `${snapshotMeta.highMinDiv}–${premMin} div (Classique) + ${premMin}–${maxDiv} div (Premium)`;
+      tierNote = ` [mode \`stratified\` ; slots à plafond bas \`${snapshotMeta.highMinDiv}–${maxDiv} div\`]`;
+    } else if (snapshotMeta.tier === 'premium') {
+      tierNote = ` [mode \`premium\` ; slots à plafond bas \`${DEFAULT_HIGH_MIN_DIV}–${maxDiv} div\`]`;
+    }
     const ilvlPart =
       snapshotMeta.minIlvl && snapshotMeta.minIlvl > 0
         ? `, \`iLvl >= ${snapshotMeta.minIlvl}\``
         : '';
     lines.push(
-      `- **Fenêtres prix** : Haut de gamme \`${highRange}\` vs Bas de gamme \`1–${snapshotMeta.lowMaxEx} ex\` (\`securable\`, \`mirrored: false\`, \`1day/3days\`, \`indexed: desc\`${ilvlPart})`,
+      `- **Fenêtres prix** : Haut de gamme \`${highRange}\`${tierNote} vs Bas de gamme \`1–${snapshotMeta.lowMaxEx} ex\` (\`securable\`, \`mirrored: false\`, \`1day/3days\`, \`indexed: desc\`${ilvlPart})`,
     );
   }
   lines.push(
@@ -510,6 +739,10 @@ async function fetchSampleSliceWithFallbacks(
   league: string,
   slot: string,
   tier: 'high' | 'low',
+  slotHighMinDiv: number,
+  slotHighMaxDiv: number,
+  fetchLimit: number,
+  allowLowDivFallback: boolean,
   opts: MetaSyncCliOptions,
   divineInExalted: number,
   hasPriorRequest: { value: boolean },
@@ -520,7 +753,7 @@ async function fetchSampleSliceWithFallbacks(
       slot,
       tier,
       minDiv,
-      opts.highMaxDiv,
+      slotHighMaxDiv,
       opts.lowMaxEx,
       opts.minIlvl,
       indexed,
@@ -533,7 +766,7 @@ async function fetchSampleSliceWithFallbacks(
     DEFAULT_TRADE_SEARCH_POLICY,
     hasPriorRequest.value ? opts.delayMs : 0,
     isInterrupted,
-    () => tradeClient.search(league, buildFor('1day', opts.highMinDiv)),
+    () => tradeClient.search(league, buildFor('1day', slotHighMinDiv)),
   );
   hasPriorRequest.value = true;
 
@@ -544,21 +777,22 @@ async function fetchSampleSliceWithFallbacks(
       DEFAULT_TRADE_SEARCH_POLICY,
       opts.delayMs,
       isInterrupted,
-      () => tradeClient.search(league, buildFor('3days', opts.highMinDiv)),
+      () => tradeClient.search(league, buildFor('3days', slotHighMinDiv)),
     );
   }
 
-  // 3. Fallback on gear/jewel high tier to 1 div if totalHits < 15
+  // 3. Fallback on gear/jewel high tier to 1 div if totalHits < 15 (disabled for Premium sub-tier so Classic backfills)
   const isGearSlot = slot !== 'map.waystone' && !ENDGAME_NON_RARE_SLOTS.has(slot);
   if (
+    allowLowDivFallback &&
     tier === 'high' &&
     isGearSlot &&
-    opts.highMinDiv > 1 &&
+    slotHighMinDiv > 1 &&
     searchRes.totalHits < MIN_HITS_FOR_HIGH_DIV_FLOOR &&
     !isInterrupted()
   ) {
     console.log(
-      `  ${slot} : seulement ${searchRes.totalHits} résultats à ${opts.highMinDiv}–${opts.highMaxDiv} div → repli 1–${opts.highMaxDiv} div.`,
+      `  ${slot} : seulement ${searchRes.totalHits} résultats à ${slotHighMinDiv}–${slotHighMaxDiv} div → repli 1–${slotHighMaxDiv} div.`,
     );
     searchRes = await runWithBatchRateLimit(
       rateLimiter,
@@ -569,8 +803,9 @@ async function fetchSampleSliceWithFallbacks(
     );
   }
 
-  // 4. Fetch up to `sampleSize` items (max 100) in batches of 10
-  const targetIds = searchRes.resultIds.slice(0, opts.sampleSize);
+  // 4. Fetch up to `fetchLimit` items (max 100) in batches of 10
+  const cappedLimit = Math.min(100, Math.max(0, Math.floor(fetchLimit)));
+  const targetIds = searchRes.resultIds.slice(0, cappedLimit);
   const listings: TradeListing[] = [];
 
   for (let offset = 0; offset < targetIds.length; offset += 10) {
@@ -620,9 +855,11 @@ export interface CalibrateAndWriteParams {
   notes?: string;
   reportMeta: {
     highMinDiv?: number;
+    premiumMinDiv?: number;
     highMaxDiv?: number;
     lowMaxEx?: number;
     minIlvl?: number;
+    tier?: MetaCalibrationTier;
   };
 }
 
@@ -689,19 +926,21 @@ export async function runMetaSync(
   const isCi = opts.ci === true;
   const manualOverrides = await loadOptionalOverrides(opts.overridesPath);
 
-  // Mode offline 1 : fusion de plusieurs snapshots (--merge-snapshots a.json,b.json)
-  if (opts.mergeSnapshots && opts.mergeSnapshots.length > 0) {
-    const loadedSnapshots: MetaSyncSnapshot[] = [];
-    for (const relPath of opts.mergeSnapshots) {
-      const absPath = resolve(process.cwd(), relPath);
-      const snap = await readJsonFileIfExists<MetaSyncSnapshot>(absPath);
-      if (!snap || !snap.slots || typeof snap.league !== 'string') {
-        throw new Error(`Snapshot invalide ou introuvable pour fusion : ${absPath}`);
-      }
-      loadedSnapshots.push(snap);
-    }
+  const maxAgeDays = opts.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS;
 
-    const merged = mergeMetaSnapshots(loadedSnapshots, 1);
+  // Mode offline 1 : fusion automatique des N snapshots les plus récents (--merge-latest <N>)
+  if (opts.mergeLatest !== undefined) {
+    const discovered = await discoverLatestSnapshots(opts.cacheDir, opts.mergeLatest, {
+      ...(opts.league !== undefined ? { league: opts.league } : {}),
+      maxAgeDays,
+      onWarning: (msg) => console.warn(`Avertissement : ${msg}`),
+    });
+
+    const merged = mergeMetaSnapshots(discovered.snapshots, {
+      maxItemsPerSeller: 1,
+      maxAgeDays,
+      onWarning: (msg) => console.warn(`Avertissement : ${msg}`),
+    });
     const mergedSnapshotPath = resolve(
       opts.cacheDir,
       `meta-sync-snapshot-${slugifyLeague(merged.league)}-merged.json`,
@@ -716,10 +955,13 @@ export async function runMetaSync(
       reportAbsPath,
       minSlots,
       ...(manualOverrides ? { manualOverrides } : {}),
-      notes: `Fusion offline de ${loadedSnapshots.length} snapshots`,
+      notes: `Fusion offline des ${discovered.snapshots.length} snapshots les plus récents`,
       reportMeta: {
         ...(merged.highMinDiv !== undefined ? { highMinDiv: merged.highMinDiv } : {}),
+        ...(merged.premiumMinDiv !== undefined ? { premiumMinDiv: merged.premiumMinDiv } : {}),
+        ...(merged.highMaxDiv !== undefined ? { highMaxDiv: merged.highMaxDiv } : {}),
         ...(merged.lowMaxEx !== undefined ? { lowMaxEx: merged.lowMaxEx } : {}),
+        ...(merged.tier !== undefined ? { tier: merged.tier } : {}),
       },
     });
 
@@ -728,12 +970,67 @@ export async function runMetaSync(
       outAbsPath,
       reportAbsPath,
       mergedSnapshotPath,
-      `offline --merge-snapshots (${loadedSnapshots.length} fichiers)`,
+      `offline --merge-latest ${opts.mergeLatest} (${discovered.snapshots.length} snapshot(s))`,
     );
     return;
   }
 
-  // Mode offline 2 : recalcule instantanément depuis un snapshot existant (0 appel réseau)
+  // Mode offline 2 : fusion de plusieurs snapshots (--from-snapshots / --merge-snapshots)
+  const multiSnapshotPaths = [
+    ...(opts.fromSnapshots ?? []),
+    ...(opts.mergeSnapshots ?? []),
+  ];
+  if (multiSnapshotPaths.length > 0) {
+    const loadedSnapshots: MetaSyncSnapshot[] = [];
+    for (const relPath of multiSnapshotPaths) {
+      const absPath = resolve(process.cwd(), relPath);
+      const snap = await readJsonFileIfExists<MetaSyncSnapshot>(absPath);
+      if (!snap || !snap.slots || typeof snap.league !== 'string') {
+        throw new Error(`Snapshot invalide ou introuvable pour fusion : ${absPath}`);
+      }
+      loadedSnapshots.push(snap);
+    }
+
+    const merged = mergeMetaSnapshots(loadedSnapshots, {
+      maxItemsPerSeller: 1,
+      maxAgeDays,
+      onWarning: (msg) => console.warn(`Avertissement : ${msg}`),
+    });
+    const mergedSnapshotPath = resolve(
+      opts.cacheDir,
+      `meta-sync-snapshot-${slugifyLeague(merged.league)}-merged.json`,
+    );
+    await writeTextEnsureDir(mergedSnapshotPath, `${JSON.stringify(merged, null, 2)}\n`);
+
+    const statsData = await loadCachedStatsOffline(opts.cacheDir);
+    const { report } = await calibrateAndWriteOutputs({
+      snapshot: merged,
+      statsData,
+      outAbsPath,
+      reportAbsPath,
+      minSlots,
+      ...(manualOverrides ? { manualOverrides } : {}),
+      notes: `Fusion offline de ${merged.mergeInfo?.snapshotCount ?? loadedSnapshots.length} snapshots`,
+      reportMeta: {
+        ...(merged.highMinDiv !== undefined ? { highMinDiv: merged.highMinDiv } : {}),
+        ...(merged.premiumMinDiv !== undefined ? { premiumMinDiv: merged.premiumMinDiv } : {}),
+        ...(merged.highMaxDiv !== undefined ? { highMaxDiv: merged.highMaxDiv } : {}),
+        ...(merged.lowMaxEx !== undefined ? { lowMaxEx: merged.lowMaxEx } : {}),
+        ...(merged.tier !== undefined ? { tier: merged.tier } : {}),
+      },
+    });
+
+    printCalibrationConsoleSummary(
+      report,
+      outAbsPath,
+      reportAbsPath,
+      mergedSnapshotPath,
+      `offline multi-snapshots (${merged.mergeInfo?.snapshotCount ?? loadedSnapshots.length} retenu(s)/${loadedSnapshots.length})`,
+    );
+    return;
+  }
+
+  // Mode offline 3 : recalcule instantanément depuis un snapshot existant (0 appel réseau)
   if (opts.fromSnapshot) {
     const snapshotPath = resolve(process.cwd(), opts.fromSnapshot);
     const snapshot = await readJsonFileIfExists<MetaSyncSnapshot>(snapshotPath);
@@ -751,7 +1048,10 @@ export async function runMetaSync(
       ...(manualOverrides ? { manualOverrides } : {}),
       reportMeta: {
         ...(snapshot.highMinDiv !== undefined ? { highMinDiv: snapshot.highMinDiv } : {}),
+        ...(snapshot.premiumMinDiv !== undefined ? { premiumMinDiv: snapshot.premiumMinDiv } : {}),
+        ...(snapshot.highMaxDiv !== undefined ? { highMaxDiv: snapshot.highMaxDiv } : {}),
         ...(snapshot.lowMaxEx !== undefined ? { lowMaxEx: snapshot.lowMaxEx } : {}),
+        ...(snapshot.tier !== undefined ? { tier: snapshot.tier } : {}),
       },
     });
 
@@ -798,28 +1098,61 @@ export async function runMetaSync(
       staticData: staticRes.data,
     });
 
+    const leagueSlug = slugifyLeague(activeLeague);
+    const latestSnapshotPath = resolve(opts.cacheDir, `meta-sync-snapshot-${leagueSlug}.json`);
     const snapshotPath = resolve(
       opts.cacheDir,
-      `meta-sync-snapshot-${slugifyLeague(activeLeague)}.json`,
+      `meta-sync-snapshot-${leagueSlug}-${formatSnapshotTimestamp()}.json`,
     );
+    const effectiveTier: MetaCalibrationTier = opts.tier ?? 'stratified';
+    const effectivePremiumMin = opts.premiumMinDiv ?? DEFAULT_PREMIUM_MIN_DIV;
+    const nowIso = new Date().toISOString();
 
     let snapshot: MetaSyncSnapshot = {
       version: 1,
       league: activeLeague,
-      collectedAt: new Date().toISOString(),
+      collectedAt: nowIso,
+      generatedAt: nowIso,
       highMinDiv: opts.highMinDiv,
+      premiumMinDiv: effectivePremiumMin,
+      highMaxDiv: opts.highMaxDiv,
       lowMaxEx: opts.lowMaxEx,
+      tier: effectiveTier,
       slots: {},
     };
 
     if (!opts.fresh) {
-      const existing = await readJsonFileIfExists<MetaSyncSnapshot>(snapshotPath);
+      const existing = await readJsonFileIfExists<MetaSyncSnapshot>(latestSnapshotPath);
       if (existing && existing.league === activeLeague && existing.slots) {
-        snapshot = existing;
-        snapshot.highMinDiv = opts.highMinDiv;
-        snapshot.lowMaxEx = opts.lowMaxEx;
+        const existingMs = existing.collectedAt ? Date.parse(existing.collectedAt) : Number.NaN;
+        const isRecentSession =
+          Number.isFinite(existingMs) && Date.now() - existingMs <= RESUME_MAX_AGE_MS;
+        const sameRange =
+          existing.highMinDiv === opts.highMinDiv &&
+          (existing.premiumMinDiv === undefined || existing.premiumMinDiv === effectivePremiumMin) &&
+          (existing.highMaxDiv === undefined || existing.highMaxDiv === opts.highMaxDiv) &&
+          (existing.tier ?? 'stratified') === effectiveTier;
+        const hasPendingSlot = opts.slots.some((slot) => !existing.slots[slot]?.completed);
+        if (isRecentSession && sameRange && hasPendingSlot) {
+          snapshot = existing;
+          snapshot.highMinDiv = opts.highMinDiv;
+          snapshot.premiumMinDiv = effectivePremiumMin;
+          snapshot.highMaxDiv = opts.highMaxDiv;
+          snapshot.lowMaxEx = opts.lowMaxEx;
+          snapshot.tier = effectiveTier;
+          console.log(
+            `Reprise de la session récente depuis ${latestSnapshotPath} (${Object.values(existing.slots).filter((s) => s.completed).length}/${opts.slots.length} slots complets).`,
+          );
+        }
       }
     }
+
+    const persistSnapshot = async (): Promise<void> => {
+      snapshot.generatedAt = snapshot.collectedAt;
+      const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
+      await writeTextEnsureDir(snapshotPath, serialized);
+      await writeTextEnsureDir(latestSnapshotPath, serialized);
+    };
 
     const sessionCookie = process.env['POE_SESSID'];
     const hasSessionCookie = Boolean(sessionCookie && sessionCookie.trim().length > 0);
@@ -834,10 +1167,16 @@ export async function runMetaSync(
     }
     const tradeClient = new TradeClient(clientOpts);
 
+    const tierLabel =
+      effectiveTier === 'stratified'
+        ? ` | Tier: stratified (${opts.highMinDiv}–${effectivePremiumMin}C + ${effectivePremiumMin}–${opts.highMaxDiv}P div, slots bas ${opts.highMinDiv}–${opts.highMaxDiv} div)`
+        : effectiveTier === 'premium'
+          ? ` | Tier: premium (${opts.highMinDiv}–${opts.highMaxDiv} div, slots bas ${DEFAULT_HIGH_MIN_DIV}–${opts.highMaxDiv} div)`
+          : '';
     console.log(`=== Meta-Sync PoE2 (${activeLeague}) ===`);
     console.log(`  Auth          : ${hasSessionCookie ? 'POESESSID actif' : 'Anonyme (IP)'}`);
     console.log(
-      `  Slots cibles  : ${opts.slots.length} | Sample: ${opts.sampleSize}/tranche | iLvl >= ${opts.minIlvl} | High ${opts.highMinDiv}–${opts.highMaxDiv} div | Low 1–${opts.lowMaxEx} ex | 1 div = ${rates.divineInExalted.toFixed(1)} ex`,
+      `  Slots cibles  : ${opts.slots.length} | Sample: ${opts.sampleSize}/tranche | iLvl >= ${opts.minIlvl} | High ${opts.highMinDiv}–${opts.highMaxDiv} div${tierLabel} | Low 1–${opts.lowMaxEx} ex | 1 div = ${rates.divineInExalted.toFixed(1)} ex`,
     );
     console.log(`  Délai requêtes: ${opts.delayMs} ms | Snapshot : ${snapshotPath}`);
 
@@ -850,18 +1189,29 @@ export async function runMetaSync(
       }
       const slot = opts.slots[idx]!;
       const existingSlot = snapshot.slots[slot];
+      const slotRange = resolveSlotHighRange(slot, {
+        highMinDiv: opts.highMinDiv,
+        premiumMinDiv: effectivePremiumMin,
+        highMaxDiv: opts.highMaxDiv,
+        tier: effectiveTier,
+        ...(opts.explicitHighMin !== undefined ? { explicitHighMin: opts.explicitHighMin } : {}),
+      });
       const desiredParams: MetaSlotCollectionParams = {
         sampleSize: opts.sampleSize,
-        highMinDiv: opts.highMinDiv,
-        highMaxDiv: opts.highMaxDiv,
+        highMinDiv: slotRange.highMinDiv,
+        ...(slotRange.premiumMinDiv !== undefined ? { premiumMinDiv: slotRange.premiumMinDiv } : {}),
+        highMaxDiv: slotRange.highMaxDiv,
         minIlvl: usesIlvlFilter(slot, opts.minIlvl) ? opts.minIlvl : 0,
+        tier: effectiveTier,
       };
       const paramsMatch = Boolean(
         existingSlot?.collectionParams &&
           existingSlot.collectionParams.sampleSize === desiredParams.sampleSize &&
           existingSlot.collectionParams.highMinDiv === desiredParams.highMinDiv &&
+          existingSlot.collectionParams.premiumMinDiv === desiredParams.premiumMinDiv &&
           existingSlot.collectionParams.highMaxDiv === desiredParams.highMaxDiv &&
-          existingSlot.collectionParams.minIlvl === desiredParams.minIlvl,
+          existingSlot.collectionParams.minIlvl === desiredParams.minIlvl &&
+          (existingSlot.collectionParams.tier ?? 'stratified') === effectiveTier,
       );
 
       if (existingSlot?.completed && paramsMatch) {
@@ -896,22 +1246,87 @@ export async function runMetaSync(
 
       try {
         if (slotSample.highTierItems.length === 0) {
-          const highRes = await fetchSampleSliceWithFallbacks(
-            tradeClient,
-            rateLimiter,
-            activeLeague,
-            slot,
-            'high',
-            opts,
-            rates.divineInExalted,
-            hasPriorRequest,
-            () => interrupted,
-          );
-          slotSample.highTierItems = highRes.listings;
-          slotSample.highTotalHits = highRes.totalHits;
+          if (slotRange.stratified && slotRange.premiumMinDiv !== undefined) {
+            const premiumTarget = Math.ceil(opts.sampleSize / 2);
+            const classicTarget = Math.floor(opts.sampleSize / 2);
+
+            const premiumRes = await fetchSampleSliceWithFallbacks(
+              tradeClient,
+              rateLimiter,
+              activeLeague,
+              slot,
+              'high',
+              slotRange.premiumMinDiv,
+              slotRange.highMaxDiv,
+              premiumTarget,
+              false,
+              opts,
+              rates.divineInExalted,
+              hasPriorRequest,
+              () => interrupted,
+            );
+
+            const uniquePremiumCount = Math.min(
+              premiumTarget,
+              deduplicateListingsBySeller(premiumRes.listings, 1).items.length,
+            );
+            const shortfall = Math.max(0, premiumTarget - uniquePremiumCount);
+            const classicFetchLimit = Math.min(100, classicTarget + shortfall);
+
+            let classicTotalHits = 0;
+            let classicListings: TradeListing[] = [];
+            if (!interrupted) {
+              const classicRes = await fetchSampleSliceWithFallbacks(
+                tradeClient,
+                rateLimiter,
+                activeLeague,
+                slot,
+                'high',
+                slotRange.highMinDiv,
+                slotRange.premiumMinDiv,
+                classicFetchLimit,
+                true,
+                opts,
+                rates.divineInExalted,
+                hasPriorRequest,
+                () => interrupted,
+              );
+              classicTotalHits = classicRes.totalHits;
+              classicListings = classicRes.listings;
+            }
+
+            const stratified = buildStratifiedHighSample({
+              slot,
+              sampleSize: opts.sampleSize,
+              classicListings,
+              premiumListings: premiumRes.listings,
+              maxItemsPerSeller: 1,
+            });
+            slotSample.highTierItems = stratified.items;
+            slotSample.highTotalHits = classicTotalHits + premiumRes.totalHits;
+            slotSample.highBreakdown = stratified.breakdown;
+          } else {
+            const highRes = await fetchSampleSliceWithFallbacks(
+              tradeClient,
+              rateLimiter,
+              activeLeague,
+              slot,
+              'high',
+              slotRange.highMinDiv,
+              slotRange.highMaxDiv,
+              opts.sampleSize,
+              true,
+              opts,
+              rates.divineInExalted,
+              hasPriorRequest,
+              () => interrupted,
+            );
+            slotSample.highTierItems = highRes.listings;
+            slotSample.highTotalHits = highRes.totalHits;
+          }
           snapshot.slots[slot] = slotSample;
           snapshot.collectedAt = new Date().toISOString();
-          await writeTextEnsureDir(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+          await persistSnapshot();
         }
 
         if (slotSample.lowTierItems.length === 0 && !interrupted) {
@@ -921,6 +1336,10 @@ export async function runMetaSync(
             activeLeague,
             slot,
             'low',
+            slotRange.highMinDiv,
+            slotRange.highMaxDiv,
+            opts.sampleSize,
+            true,
             opts,
             rates.divineInExalted,
             hasPriorRequest,
@@ -936,19 +1355,22 @@ export async function runMetaSync(
         }
         snapshot.slots[slot] = slotSample;
         snapshot.collectedAt = new Date().toISOString();
-        await writeTextEnsureDir(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+        await persistSnapshot();
 
+        const stratInfo = slotSample.highBreakdown
+          ? ` [${slotSample.highBreakdown.classic}C+${slotSample.highBreakdown.premium}P${slotSample.highBreakdown.backfilledFromClassic > 0 ? `, backfill +${slotSample.highBreakdown.backfilledFromClassic}` : ''}]`
+          : '';
         console.log(
-          `  [${idx + 1}/${opts.slots.length}] ${slot} — OK (${slotSample.highTierItems.length}H [${slotSample.highTotalHits ?? '?'} hits], ${slotSample.lowTierItems.length}L [${slotSample.lowTotalHits ?? '?'} hits])`,
+          `  [${idx + 1}/${opts.slots.length}] ${slot} — OK (${slotSample.highTierItems.length}H${stratInfo} [${slotSample.highTotalHits ?? '?'} hits], ${slotSample.lowTierItems.length}L [${slotSample.lowTotalHits ?? '?'} hits], High ${slotRange.highMinDiv}–${slotRange.highMaxDiv} div)`,
         );
       } catch (err) {
-        await writeTextEnsureDir(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+        await persistSnapshot();
         const abortWaitMs = getRateLimitAbortWaitMs(err, rateLimiter);
         if (abortWaitMs !== null) {
           rateLimitAborted = true;
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(
-            `\nCooldown rate-limit > 90s sur "${slot}" (${Math.ceil(abortWaitMs / 1000)}s) : ${msg}\nProgression sauvegardée dans ${snapshotPath}. Relancez la même commande après expiration du cooldown pour reprendre.`,
+            `\nCooldown rate-limit > 90s sur "${slot}" (${Math.ceil(abortWaitMs / 1000)}s) : ${msg}\nProgression sauvegardée dans ${snapshotPath} (et ${latestSnapshotPath}). Relancez la même commande après expiration du cooldown pour reprendre.`,
           );
           break;
         }
@@ -973,9 +1395,11 @@ export async function runMetaSync(
       ...(manualOverrides ? { manualOverrides } : {}),
       reportMeta: {
         ...(snapshot.highMinDiv !== undefined ? { highMinDiv: snapshot.highMinDiv } : {}),
+        ...(snapshot.premiumMinDiv !== undefined ? { premiumMinDiv: snapshot.premiumMinDiv } : {}),
         highMaxDiv: opts.highMaxDiv,
         ...(snapshot.lowMaxEx !== undefined ? { lowMaxEx: snapshot.lowMaxEx } : {}),
         minIlvl: opts.minIlvl,
+        tier: effectiveTier,
       },
     });
 
@@ -1010,6 +1434,16 @@ function printCalibrationConsoleSummary(
   console.log('');
   console.log(`=== Calibration terminée (${modeLabel}) ===`);
   console.log(`  Ligue        : ${report.league}`);
+  if (report.snapshotCount > 1) {
+    console.log(
+      `  Snapshots    : ${report.snapshotCount} fusionnés (${report.snapshotDates.join(', ')})`,
+    );
+  }
+  if (report.rawTotalItems > 0 && report.duplicatesRemoved > 0) {
+    console.log(
+      `  Doublons     : ${report.duplicatesRemoved}/${report.rawTotalItems} écartés (${report.duplicateRatePct.toFixed(1)}%)`,
+    );
+  }
   console.log(
     `  Échantillons : ${report.totalHighItems} high-tier / ${report.totalLowItems} low-tier (post-dédup) sur ${report.slots.length} slot(s)`,
   );

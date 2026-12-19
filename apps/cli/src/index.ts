@@ -13,6 +13,7 @@ import {
   rankItemMods,
   runSearchLadder,
   toBestCurrency,
+  type MetaCalibrationTier,
   type SerializedRateLimitState,
   type TradeClientOptions,
   type TradeLeague,
@@ -21,7 +22,12 @@ import {
 import { JsonFileCacheStorage, NodeHttpTransport } from '@poe2-pricecheck/core/node';
 
 import {
+  DEFAULT_HIGH_MAX_DIV,
+  DEFAULT_HIGH_MIN_DIV,
+  DEFAULT_MAX_AGE_DAYS,
   DEFAULT_META_SYNC_SLOTS,
+  DEFAULT_PREMIUM_MIN_DIV,
+  PREMIUM_HIGH_MIN_DIV,
   runMetaSync,
   type MetaSyncCliOptions,
 } from './meta-sync.js';
@@ -63,14 +69,20 @@ interface CliOptions {
   forceRefresh: boolean;
   slots?: string[];
   highMinDiv: number;
+  premiumMinDiv: number;
   highMaxDiv: number;
   lowMaxEx: number;
   minIlvl: number;
   sampleSize: number;
+  tier: MetaCalibrationTier;
+  explicitHighMin: boolean;
+  maxAgeDays: number;
   outPath: string;
   reportPath: string;
   fromSnapshot?: string;
+  fromSnapshots?: string[];
   mergeSnapshots?: string[];
+  mergeLatest?: number;
   overridesPath?: string;
   delayMs: number;
   fresh: boolean;
@@ -99,15 +111,21 @@ function parseArgs(argv: string[]): CliOptions {
     'OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)';
   let forceRefresh: boolean | undefined;
   let slots: string[] | undefined;
-  let highMinDiv = 3;
-  let highMaxDiv = 25;
+  let highMinDiv = DEFAULT_HIGH_MIN_DIV;
+  let premiumMinDiv = DEFAULT_PREMIUM_MIN_DIV;
+  let highMaxDiv = DEFAULT_HIGH_MAX_DIV;
+  let explicitHighMin = false;
+  let tier: MetaCalibrationTier = 'stratified';
+  let maxAgeDays = DEFAULT_MAX_AGE_DAYS;
   let lowMaxEx = 5;
   let minIlvl = 78;
   let sampleSize = 80;
   let outPath = 'meta-weights.json';
   let reportPath = 'meta-report.md';
   let fromSnapshot: string | undefined;
+  let fromSnapshots: string[] | undefined;
   let mergeSnapshots: string[] | undefined;
+  let mergeLatest: number | undefined;
   let overridesPath: string | undefined;
   let delayMs = 2500;
   let fresh = false;
@@ -153,10 +171,21 @@ function parseArgs(argv: string[]): CliOptions {
         throw new Error('Option --slots vide : spécifiez au moins une catégorie Trade2.');
       }
       slots = parsedSlots;
-    } else if (arg === '--high-min-div' && args[i + 1]) {
-      highMinDiv = parsePositiveNumber(args[++i]!, '--high-min-div');
-    } else if (arg === '--high-max-div' && args[i + 1]) {
-      highMaxDiv = parsePositiveNumber(args[++i]!, '--high-max-div');
+    } else if ((arg === '--high-min' || arg === '--high-min-div') && args[i + 1]) {
+      highMinDiv = parsePositiveNumber(args[++i]!, arg);
+      explicitHighMin = true;
+    } else if (arg === '--premium-min' && args[i + 1]) {
+      premiumMinDiv = parsePositiveNumber(args[++i]!, arg);
+    } else if ((arg === '--high-max' || arg === '--high-max-div') && args[i + 1]) {
+      highMaxDiv = parsePositiveNumber(args[++i]!, arg);
+    } else if (arg === '--tier' && args[i + 1]) {
+      const val = args[++i]!.toLowerCase();
+      if (val !== 'stratified' && val !== 'standard' && val !== 'premium') {
+        throw new Error(`Tier invalide "${val}". Valeurs acceptées: stratified | standard | premium.`);
+      }
+      tier = val;
+    } else if (arg === '--max-age-days' && args[i + 1]) {
+      maxAgeDays = parsePositiveNumber(args[++i]!, '--max-age-days', true);
     } else if (arg === '--low-max-ex' && args[i + 1]) {
       lowMaxEx = parsePositiveNumber(args[++i]!, '--low-max-ex');
     } else if (arg === '--min-ilvl' && args[i + 1]) {
@@ -169,6 +198,23 @@ function parseArgs(argv: string[]): CliOptions {
       reportPath = args[++i]!;
     } else if (arg === '--from-snapshot' && args[i + 1]) {
       fromSnapshot = args[++i]!;
+    } else if (arg === '--from-snapshots') {
+      const collected: string[] = [];
+      while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+        const token = args[++i]!;
+        for (const part of token.split(',')) {
+          const trimmed = part.trim();
+          if (trimmed.length > 0) {
+            collected.push(trimmed);
+          }
+        }
+      }
+      if (collected.length === 0) {
+        throw new Error('Option --from-snapshots vide : spécifiez au moins un fichier snapshot.');
+      }
+      fromSnapshots = [...(fromSnapshots ?? []), ...collected];
+    } else if (arg === '--merge-latest' && args[i + 1]) {
+      mergeLatest = Math.max(1, Math.floor(parsePositiveNumber(args[++i]!, '--merge-latest')));
     } else if (arg === '--merge-snapshots' && args[i + 1]) {
       const paths = args[++i]!
         .split(',')
@@ -193,6 +239,10 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
 
+  if (tier === 'premium' && !explicitHighMin) {
+    highMinDiv = PREMIUM_HIGH_MIN_DIV;
+  }
+
   const opts: CliOptions = {
     command,
     status,
@@ -201,10 +251,14 @@ function parseArgs(argv: string[]): CliOptions {
     userAgent,
     forceRefresh: forceRefresh ?? command === 'sync',
     highMinDiv,
+    premiumMinDiv,
     highMaxDiv,
     lowMaxEx,
     minIlvl,
     sampleSize,
+    tier,
+    explicitHighMin,
+    maxAgeDays,
     outPath,
     reportPath,
     delayMs,
@@ -216,7 +270,9 @@ function parseArgs(argv: string[]): CliOptions {
   if (file !== undefined) opts.file = file;
   if (slots !== undefined) opts.slots = slots;
   if (fromSnapshot !== undefined) opts.fromSnapshot = fromSnapshot;
+  if (fromSnapshots !== undefined) opts.fromSnapshots = fromSnapshots;
   if (mergeSnapshots !== undefined) opts.mergeSnapshots = mergeSnapshots;
+  if (mergeLatest !== undefined) opts.mergeLatest = mergeLatest;
   if (overridesPath !== undefined) opts.overridesPath = overridesPath;
   return opts;
 }
@@ -653,11 +709,16 @@ Commandes:
   price [--file <chemin>] [--league <nom>] [--status securable|online|any] [--force-search]
       Exécute le flux complet (parse -> score -> search/fetch -> estimation) et affiche le résultat.
 
-  meta-sync [--league <nom>] [--slots <liste>] [--high-min-div <n>] [--high-max-div <n>] [--low-max-ex <n>]
-            [--min-ilvl <n>] [--sample-size <n>] [--min-slots <n>] [--ci] [--out <chemin>] [--report <chemin>]
-            [--from-snapshot <chemin>] [--merge-snapshots <a.json,b.json>] [--delay-ms <n>]
+  meta-sync [--league <nom>] [--slots <liste>] [--tier stratified|standard|premium]
+            [--high-min <n>] [--premium-min <n>] [--high-max <n>] [--low-max-ex <n>]
+            [--min-ilvl <n>] [--sample-size <n>] [--min-slots <n>] [--max-age-days <n>] [--ci]
+            [--out <chemin>] [--report <chemin>] [--from-snapshot <chemin>]
+            [--from-snapshots <a.json,b.json,...>] [--merge-latest <N>]
+            [--merge-snapshots <a.json,b.json>] [--delay-ms <n>]
             [--overrides <chemin>] [--fresh|--refresh]
       Calibre meta-weights.json et génère meta-report.md à partir du marché Trade2 (ou de snapshots hors ligne).
+      Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}.
+      Mode --tier stratified : moitié Classique (${DEFAULT_HIGH_MIN_DIV}–${DEFAULT_PREMIUM_MIN_DIV} div) + moitié Premium (${DEFAULT_PREMIUM_MIN_DIV}–${DEFAULT_HIGH_MAX_DIV} div) avec backfill automatique sur gear/bijoux/joyaux.
 `);
 }
 
@@ -679,10 +740,14 @@ async function main(): Promise<void> {
     const metaOpts: MetaSyncCliOptions = {
       slots: opts.slots ?? [...DEFAULT_META_SYNC_SLOTS],
       highMinDiv: opts.highMinDiv,
+      premiumMinDiv: Math.max(opts.highMinDiv, opts.premiumMinDiv),
       highMaxDiv: Math.max(opts.highMinDiv, opts.highMaxDiv),
       lowMaxEx: opts.lowMaxEx,
       minIlvl: opts.minIlvl,
       sampleSize: opts.sampleSize,
+      tier: opts.tier,
+      explicitHighMin: opts.explicitHighMin,
+      maxAgeDays: opts.maxAgeDays,
       outPath: opts.outPath,
       reportPath: opts.reportPath,
       delayMs: opts.delayMs,
@@ -694,7 +759,9 @@ async function main(): Promise<void> {
     };
     if (opts.league !== undefined) metaOpts.league = opts.league;
     if (opts.fromSnapshot !== undefined) metaOpts.fromSnapshot = opts.fromSnapshot;
+    if (opts.fromSnapshots !== undefined) metaOpts.fromSnapshots = opts.fromSnapshots;
     if (opts.mergeSnapshots !== undefined) metaOpts.mergeSnapshots = opts.mergeSnapshots;
+    if (opts.mergeLatest !== undefined) metaOpts.mergeLatest = opts.mergeLatest;
     if (opts.overridesPath !== undefined) metaOpts.overridesPath = opts.overridesPath;
     await runMetaSync(metaOpts, {
       loadRateLimitState,

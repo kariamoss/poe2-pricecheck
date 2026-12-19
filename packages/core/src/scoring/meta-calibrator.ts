@@ -17,30 +17,120 @@ import {
   type MetaWeights,
 } from './meta-weights-schema.js';
 
+export type MetaCalibrationTier = 'stratified' | 'standard' | 'premium';
+export type MetaSubTier = 'classic' | 'premium';
+
+export const DEFAULT_HIGH_MIN_DIV = 3;
+export const DEFAULT_PREMIUM_MIN_DIV = 10;
+export const DEFAULT_HIGH_MAX_DIV = 50;
+export const DEFAULT_MAX_SNAPSHOT_AGE_DAYS = 14;
+
+/** Slots with lower price ceilings that use a single High band (`highMin..highMax`) instead of stratified Classic/Premium sub-tiers. */
+export const NON_STRATIFIED_HIGH_SLOTS: ReadonlySet<string> = new Set([
+  'sanctum.relic',
+  'flask.charm',
+  'map.tablet',
+  'flask.life',
+  'flask.mana',
+  'map.waystone',
+]);
+
+export function isStratifiedEligibleSlot(slot: string): boolean {
+  return !NON_STRATIFIED_HIGH_SLOTS.has(slot);
+}
+
+export interface MetaTaggedListing extends TradeListing {
+  metaSubTier?: MetaSubTier;
+}
+
+export interface StratifiedSampleBreakdown {
+  classic: number;
+  premium: number;
+  backfilledFromClassic: number;
+  duplicatesRemoved: number;
+}
+
+export interface BuildStratifiedHighSampleInput {
+  slot: string;
+  sampleSize: number;
+  classicListings: readonly TradeListing[];
+  premiumListings: readonly TradeListing[];
+  /** Maximum listings kept per seller account across the combined High pool (default: 1; <= 0 disables cap) */
+  maxItemsPerSeller?: number;
+}
+
+export interface BuildStratifiedHighSampleResult {
+  items: MetaTaggedListing[];
+  breakdown: StratifiedSampleBreakdown;
+}
+
 export interface MetaSlotCollectionParams {
   sampleSize: number;
   highMinDiv: number;
+  premiumMinDiv?: number;
   highMaxDiv: number;
   minIlvl: number;
+  tier?: MetaCalibrationTier;
 }
 
 export interface MetaSlotSample {
   slot: string;
-  highTierItems: TradeListing[];
-  lowTierItems: TradeListing[];
+  highTierItems: MetaTaggedListing[];
+  lowTierItems: MetaTaggedListing[];
   highTotalHits?: number;
   lowTotalHits?: number;
+  highBreakdown?: StratifiedSampleBreakdown;
   collectedAt?: string;
   completed?: boolean;
   collectionParams?: MetaSlotCollectionParams;
+}
+
+export interface MetaSnapshotSlotMergeStats {
+  highRaw: number;
+  lowRaw: number;
+  highDuplicatesRemoved: number;
+  lowDuplicatesRemoved: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
+}
+
+export interface MetaSnapshotMergeInfo {
+  snapshotCount: number;
+  snapshotDates: string[];
+  rawHighItems: number;
+  rawLowItems: number;
+  duplicatesRemoved: number;
+  duplicateRatePct: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
+  skippedOldCount?: number;
+  perSlot?: Record<string, MetaSnapshotSlotMergeStats>;
+}
+
+export interface MergeMetaSnapshotsOptions {
+  /** Maximum listings kept per seller account per `(slot, tier)` (default: 1; <= 0 disables cap) */
+  maxItemsPerSeller?: number;
+  /** Ignore snapshots older than this many days (default: 14; <= 0 disables age filter) */
+  maxAgeDays?: number;
+  /** Reference timestamp in ms for age checks (default: Date.now()) */
+  nowMs?: number;
+  /** Optional callback invoked when a snapshot is skipped (e.g. too old) */
+  onWarning?: (message: string) => void;
 }
 
 export interface MetaSyncSnapshot {
   version?: 1;
   league: string;
   collectedAt: string;
+  generatedAt?: string;
   highMinDiv?: number;
+  premiumMinDiv?: number;
+  highMaxDiv?: number;
   lowMaxEx?: number;
+  tier?: MetaCalibrationTier;
+  mergeInfo?: MetaSnapshotMergeInfo;
   slots: Record<string, MetaSlotSample>;
 }
 
@@ -122,6 +212,9 @@ export interface MetaSlotReport {
   lowRawSampleSize: number;
   highDuplicatesRemoved: number;
   lowDuplicatesRemoved: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
   minSupportUsed: number;
   highTotalHits?: number;
   lowTotalHits?: number;
@@ -171,6 +264,14 @@ export interface MetaCalibrationReport {
   epsilon: number;
   totalHighItems: number;
   totalLowItems: number;
+  snapshotCount: number;
+  snapshotDates: string[];
+  rawTotalItems: number;
+  duplicatesRemoved: number;
+  duplicateRatePct: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
   slots: MetaSlotReport[];
   waystoneSummary?: WaystoneCalibrationSummary;
 }
@@ -662,34 +763,115 @@ export function computeLaplaceLift(
   return { highRate, lowRate, lift };
 }
 
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeLeagueKey(league: string): string {
+  return league.trim().toLowerCase();
+}
+
+function getListingRawId(item: TradeListing): string | undefined {
+  const rec = item as unknown as Record<string, unknown>;
+  const candidates: unknown[] = [
+    item.id,
+    rec['listingId'],
+    rec['itemId'],
+    (item.item as unknown as Record<string, unknown> | undefined)?.['id'],
+    (item.itemDetails as unknown as Record<string, unknown> | undefined)?.['id'],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
+function normalizeModLineForFingerprint(line: string): string {
+  return line.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /**
- * Deduplicate listings by `listing.id` and cap items per `accountName` (`maxPerSeller`, default `1`)
- * so a single bulk dump-tab seller cannot skew affix distributions.
+ * Build a deterministic normalized fingerprint (`name + base + mods`) used as a
+ * deduplication fallback when a listing has no `listingId` / `itemId`.
  */
-export function deduplicateListingsBySeller(
-  items: readonly TradeListing[],
+export function buildListingFingerprint(item: TradeListing): string {
+  const name = (item.itemDetails?.name ?? item.item?.name ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const base = (
+    item.itemDetails?.baseType ??
+    item.item?.baseType ??
+    item.itemDetails?.typeLine ??
+    item.item?.typeLine ??
+    ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  const rawMods: string[] = [];
+  if (item.itemDetails) {
+    rawMods.push(
+      ...item.itemDetails.implicitMods,
+      ...item.itemDetails.enchantMods,
+      ...item.itemDetails.fracturedMods,
+      ...item.itemDetails.explicitMods,
+      ...item.itemDetails.desecratedMods,
+      ...item.itemDetails.craftedMods,
+      ...item.itemDetails.runeMods,
+    );
+  } else if (item.item) {
+    if (item.item.implicitMods) rawMods.push(...item.item.implicitMods);
+    if (item.item.explicitMods) rawMods.push(...item.item.explicitMods);
+  }
+
+  const mods = rawMods
+    .map(normalizeModLineForFingerprint)
+    .filter((m) => m.length > 0)
+    .sort();
+
+  return `fp:${name}::${base}::${mods.join('|')}`;
+}
+
+/**
+ * Deduplicate listings by `listingId` / `itemId` (falling back to a normalized
+ * `name + base + mods` fingerprint if no ID is present) and cap items per `accountName`
+ * (`maxPerSeller`, default `1`) so neither unsold relisted duplicates nor dump-tab sellers
+ * skew affix distributions.
+ */
+export function deduplicateListingsBySeller<T extends TradeListing = TradeListing>(
+  items: readonly T[],
   maxPerSeller = 1,
 ): {
-  items: TradeListing[];
+  items: T[];
   rawCount: number;
   duplicatesRemoved: number;
+  idDuplicatesRemoved: number;
+  sellerDuplicatesRemoved: number;
 } {
-  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
   const sellerCounts = new Map<string, number>();
-  const kept: TradeListing[] = [];
+  const kept: T[] = [];
+  let idDuplicatesRemoved = 0;
+  let sellerDuplicatesRemoved = 0;
 
   for (const item of items) {
-    if (item.id && seenIds.has(item.id)) {
+    const rawId = getListingRawId(item);
+    const dedupeKey = rawId !== undefined ? `id:${rawId}` : buildListingFingerprint(item);
+    if (seenKeys.has(dedupeKey)) {
+      idDuplicatesRemoved += 1;
       continue;
     }
-    if (item.id) {
-      seenIds.add(item.id);
-    }
+    seenKeys.add(dedupeKey);
 
     const sellerKey = item.accountName?.trim().toLowerCase() ?? '';
     if (maxPerSeller > 0 && sellerKey.length > 0 && sellerKey !== 'unknown') {
       const count = sellerCounts.get(sellerKey) ?? 0;
       if (count >= maxPerSeller) {
+        sellerDuplicatesRemoved += 1;
         continue;
       }
       sellerCounts.set(sellerKey, count + 1);
@@ -701,56 +883,213 @@ export function deduplicateListingsBySeller(
     items: kept,
     rawCount: items.length,
     duplicatesRemoved: Math.max(0, items.length - kept.length),
+    idDuplicatesRemoved,
+    sellerDuplicatesRemoved,
   };
 }
 
 /**
- * Merge multiple snapshots (e.g. collected across consecutive days), deduplicating
- * by `listing.id` and `accountName` (`maxPerSeller`, default `1`) per `(slot, tier)`
- * so 200+ unique items per slot can be calibrated completely offline.
+ * Combine disjoint Classic (`highMin..premiumMin`) and Premium (`premiumMin..highMax`)
+ * High-tier slices into a single deduplicated High sample of size `sampleSize`.
+ *
+ * - Premium items are prioritized first (target `ceil(sampleSize / 2)`).
+ * - Classic items target `floor(sampleSize / 2)` and automatically backfill any
+ *   shortfall from Premium so sparse or early-league slots retain a full High pool.
+ * - Both sub-tiers are strictly deduplicated against each other by `listingId`/`itemId`
+ *   (fallback normalized fingerprint) and capped at `maxItemsPerSeller` (default `1`).
+ */
+export function buildStratifiedHighSample(
+  input: BuildStratifiedHighSampleInput,
+): BuildStratifiedHighSampleResult {
+  const sampleSize = Math.max(0, Math.floor(input.sampleSize));
+  const maxPerSeller = input.maxItemsPerSeller ?? 1;
+  const premiumTarget = Math.ceil(sampleSize / 2);
+  const classicTarget = Math.floor(sampleSize / 2);
+
+  const seenKeys = new Set<string>();
+  const sellerCounts = new Map<string, number>();
+  let duplicatesRemoved = 0;
+
+  const selectedPremium: MetaTaggedListing[] = [];
+  for (const item of input.premiumListings) {
+    if (selectedPremium.length >= premiumTarget) {
+      break;
+    }
+    const rawId = getListingRawId(item);
+    const dedupeKey = rawId !== undefined ? `id:${rawId}` : buildListingFingerprint(item);
+    if (seenKeys.has(dedupeKey)) {
+      duplicatesRemoved += 1;
+      continue;
+    }
+    const sellerKey = item.accountName?.trim().toLowerCase() ?? '';
+    if (maxPerSeller > 0 && sellerKey.length > 0 && sellerKey !== 'unknown') {
+      const count = sellerCounts.get(sellerKey) ?? 0;
+      if (count >= maxPerSeller) {
+        duplicatesRemoved += 1;
+        continue;
+      }
+      sellerCounts.set(sellerKey, count + 1);
+    }
+    seenKeys.add(dedupeKey);
+    selectedPremium.push({ ...item, metaSubTier: 'premium' });
+  }
+
+  const shortfall = Math.max(0, premiumTarget - selectedPremium.length);
+  const effectiveClassicTarget = classicTarget + shortfall;
+
+  const selectedClassic: MetaTaggedListing[] = [];
+  for (const item of input.classicListings) {
+    if (selectedClassic.length >= effectiveClassicTarget) {
+      break;
+    }
+    const rawId = getListingRawId(item);
+    const dedupeKey = rawId !== undefined ? `id:${rawId}` : buildListingFingerprint(item);
+    if (seenKeys.has(dedupeKey)) {
+      duplicatesRemoved += 1;
+      continue;
+    }
+    const sellerKey = item.accountName?.trim().toLowerCase() ?? '';
+    if (maxPerSeller > 0 && sellerKey.length > 0 && sellerKey !== 'unknown') {
+      const count = sellerCounts.get(sellerKey) ?? 0;
+      if (count >= maxPerSeller) {
+        duplicatesRemoved += 1;
+        continue;
+      }
+      sellerCounts.set(sellerKey, count + 1);
+    }
+    seenKeys.add(dedupeKey);
+    selectedClassic.push({ ...item, metaSubTier: 'classic' });
+  }
+
+  const backfilledFromClassic = Math.max(0, selectedClassic.length - classicTarget);
+
+  return {
+    items: [...selectedPremium, ...selectedClassic],
+    breakdown: {
+      classic: selectedClassic.length,
+      premium: selectedPremium.length,
+      backfilledFromClassic,
+      duplicatesRemoved,
+    },
+  };
+}
+
+/**
+ * Merge multiple snapshots (e.g. collected across consecutive days), rejecting
+ * mismatched leagues, skipping snapshots older than `maxAgeDays` (default 14) with
+ * a warning, and strictly deduplicating by `listingId` / `itemId` (fallback on
+ * normalized `name + base + mods`) and `accountName` (`maxItemsPerSeller`, default `1`)
+ * per `(slot, tier)` on the global merged pool.
  */
 export function mergeMetaSnapshots(
   snapshots: readonly MetaSyncSnapshot[],
-  maxItemsPerSeller = 1,
+  optionsOrMaxPerSeller: number | MergeMetaSnapshotsOptions = 1,
 ): MetaSyncSnapshot {
   if (snapshots.length === 0) {
     throw new Error('Aucun snapshot fourni pour la fusion.');
   }
 
-  let league = snapshots[0]!.league;
-  let latestCollectedAt = snapshots[0]!.collectedAt;
-  let highMinDiv = snapshots[0]!.highMinDiv;
-  let lowMaxEx = snapshots[0]!.lowMaxEx;
+  const opts: MergeMetaSnapshotsOptions =
+    typeof optionsOrMaxPerSeller === 'number'
+      ? { maxItemsPerSeller: optionsOrMaxPerSeller }
+      : optionsOrMaxPerSeller;
+  const maxItemsPerSeller = opts.maxItemsPerSeller ?? 1;
+  const maxAgeDays = opts.maxAgeDays ?? DEFAULT_MAX_SNAPSHOT_AGE_DAYS;
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxAgeMs = maxAgeDays > 0 ? maxAgeDays * 86_400_000 : 0;
+
+  // 1. Validate league consistency strictly across all provided snapshots
+  let expectedLeague: string | undefined;
+  let expectedLeagueKey: string | undefined;
+  for (const snap of snapshots) {
+    if (!snap || !snap.slots || typeof snap.league !== 'string' || snap.league.trim().length === 0) {
+      throw new Error('Snapshot invalide fourni pour la fusion (champ league/slots manquant).');
+    }
+    const key = normalizeLeagueKey(snap.league);
+    if (expectedLeagueKey === undefined) {
+      expectedLeague = snap.league.trim();
+      expectedLeagueKey = key;
+    } else if (key !== expectedLeagueKey) {
+      throw new Error(
+        `Impossible de fusionner des snapshots de ligues différentes : "${expectedLeague}" vs "${snap.league.trim()}".`,
+      );
+    }
+  }
+
+  // 2. Filter out snapshots older than maxAgeDays (with warning callback)
+  const freshSnapshots: MetaSyncSnapshot[] = [];
+  let skippedOldCount = 0;
+  for (const snap of snapshots) {
+    if (maxAgeMs > 0 && snap.collectedAt) {
+      const parsedMs = Date.parse(snap.collectedAt);
+      if (Number.isFinite(parsedMs) && nowMs - parsedMs > maxAgeMs) {
+        const ageDays = Math.floor((nowMs - parsedMs) / 86_400_000);
+        skippedOldCount += 1;
+        opts.onWarning?.(
+          `Snapshot du ${snap.collectedAt} ignoré (${ageDays} jours > max ${maxAgeDays} jours).`,
+        );
+        continue;
+      }
+    }
+    freshSnapshots.push(snap);
+  }
+
+  if (freshSnapshots.length === 0) {
+    throw new Error(
+      `Aucun snapshot récent à fusionner (tous les ${snapshots.length} snapshot(s) dépassent ${maxAgeDays} jours).`,
+    );
+  }
+
+  const league = expectedLeague!;
+  let latestCollectedAt = freshSnapshots[0]!.collectedAt;
+  let highMinDiv: number | undefined;
+  let premiumMinDiv: number | undefined;
+  let highMaxDiv: number | undefined;
+  let lowMaxEx: number | undefined;
+  let tier: MetaCalibrationTier | undefined;
+  const snapshotDates: string[] = [];
 
   const slotAcc = new Map<
     string,
     {
-      highRaw: TradeListing[];
-      lowRaw: TradeListing[];
+      highRaw: MetaTaggedListing[];
+      lowRaw: MetaTaggedListing[];
       highTotalHits?: number;
       lowTotalHits?: number;
+      highBackfilledCount: number;
+      hasBreakdown: boolean;
       collectedAt?: string;
     }
   >();
 
-  for (const snap of snapshots) {
-    if (!snap || !snap.slots) continue;
-    if (snap.league) league = snap.league;
-    if (snap.collectedAt && snap.collectedAt > latestCollectedAt) {
-      latestCollectedAt = snap.collectedAt;
+  for (const snap of freshSnapshots) {
+    if (snap.collectedAt) {
+      snapshotDates.push(snap.collectedAt);
+      if (snap.collectedAt > latestCollectedAt) {
+        latestCollectedAt = snap.collectedAt;
+      }
     }
     if (highMinDiv === undefined && snap.highMinDiv !== undefined) {
       highMinDiv = snap.highMinDiv;
     }
+    if (premiumMinDiv === undefined && snap.premiumMinDiv !== undefined) {
+      premiumMinDiv = snap.premiumMinDiv;
+    }
+    if (highMaxDiv === undefined && snap.highMaxDiv !== undefined) {
+      highMaxDiv = snap.highMaxDiv;
+    }
     if (lowMaxEx === undefined && snap.lowMaxEx !== undefined) {
       lowMaxEx = snap.lowMaxEx;
+    }
+    if (tier === undefined && snap.tier !== undefined) {
+      tier = snap.tier;
     }
 
     for (const [slotKey, sample] of Object.entries(snap.slots)) {
       const slot = sample.slot || slotKey;
       let acc = slotAcc.get(slot);
       if (!acc) {
-        acc = { highRaw: [], lowRaw: [] };
+        acc = { highRaw: [], lowRaw: [], highBackfilledCount: 0, hasBreakdown: false };
         slotAcc.set(slot, acc);
       }
       if (Array.isArray(sample.highTierItems)) {
@@ -765,36 +1104,119 @@ export function mergeMetaSnapshots(
       if (sample.lowTotalHits !== undefined) {
         acc.lowTotalHits = Math.max(acc.lowTotalHits ?? 0, sample.lowTotalHits);
       }
+      if (sample.highBreakdown) {
+        acc.hasBreakdown = true;
+        acc.highBackfilledCount += sample.highBreakdown.backfilledFromClassic;
+      }
       if (sample.collectedAt && (!acc.collectedAt || sample.collectedAt > acc.collectedAt)) {
         acc.collectedAt = sample.collectedAt;
       }
     }
   }
 
+  snapshotDates.sort();
+
   const mergedSlots: Record<string, MetaSlotSample> = {};
+  const perSlotMergeStats: Record<string, MetaSnapshotSlotMergeStats> = {};
+  let rawHighItems = 0;
+  let rawLowItems = 0;
+  let totalDuplicatesRemoved = 0;
+  let totalHighClassic = 0;
+  let totalHighPremium = 0;
+  let totalHighBackfilled = 0;
+  let hasAnyStratified = false;
+
   for (const [slot, acc] of slotAcc.entries()) {
     const highDedup = deduplicateListingsBySeller(acc.highRaw, maxItemsPerSeller);
     const lowDedup = deduplicateListingsBySeller(acc.lowRaw, maxItemsPerSeller);
+    rawHighItems += highDedup.rawCount;
+    rawLowItems += lowDedup.rawCount;
+    totalDuplicatesRemoved += highDedup.duplicatesRemoved + lowDedup.duplicatesRemoved;
+
+    let slotClassic = 0;
+    let slotPremium = 0;
+    let hasTaggedItems = false;
+    for (const item of highDedup.items) {
+      if (item.metaSubTier === 'classic') {
+        slotClassic += 1;
+        hasTaggedItems = true;
+      } else if (item.metaSubTier === 'premium') {
+        slotPremium += 1;
+        hasTaggedItems = true;
+      }
+    }
+
+    const slotMergeStats: MetaSnapshotSlotMergeStats = {
+      highRaw: highDedup.rawCount,
+      lowRaw: lowDedup.rawCount,
+      highDuplicatesRemoved: highDedup.duplicatesRemoved,
+      lowDuplicatesRemoved: lowDedup.duplicatesRemoved,
+    };
     const sample: MetaSlotSample = {
       slot,
       highTierItems: highDedup.items,
       lowTierItems: lowDedup.items,
       completed: highDedup.items.length > 0 || lowDedup.items.length > 0,
     };
+
+    if (hasTaggedItems || acc.hasBreakdown) {
+      hasAnyStratified = true;
+      totalHighClassic += slotClassic;
+      totalHighPremium += slotPremium;
+      totalHighBackfilled += acc.highBackfilledCount;
+      slotMergeStats.highClassicCount = slotClassic;
+      slotMergeStats.highPremiumCount = slotPremium;
+      slotMergeStats.highBackfilledCount = acc.highBackfilledCount;
+      sample.highBreakdown = {
+        classic: slotClassic,
+        premium: slotPremium,
+        backfilledFromClassic: acc.highBackfilledCount,
+        duplicatesRemoved: highDedup.duplicatesRemoved,
+      };
+    }
+
+    perSlotMergeStats[slot] = slotMergeStats;
     if (acc.highTotalHits !== undefined) sample.highTotalHits = acc.highTotalHits;
     if (acc.lowTotalHits !== undefined) sample.lowTotalHits = acc.lowTotalHits;
     if (acc.collectedAt !== undefined) sample.collectedAt = acc.collectedAt;
     mergedSlots[slot] = sample;
   }
 
+  const rawTotalItems = rawHighItems + rawLowItems;
+  const duplicateRatePct =
+    rawTotalItems > 0 ? round2((totalDuplicatesRemoved / rawTotalItems) * 100) : 0;
+
+  const mergeInfo: MetaSnapshotMergeInfo = {
+    snapshotCount: freshSnapshots.length,
+    snapshotDates,
+    rawHighItems,
+    rawLowItems,
+    duplicatesRemoved: totalDuplicatesRemoved,
+    duplicateRatePct,
+    perSlot: perSlotMergeStats,
+  };
+  if (hasAnyStratified) {
+    mergeInfo.highClassicCount = totalHighClassic;
+    mergeInfo.highPremiumCount = totalHighPremium;
+    mergeInfo.highBackfilledCount = totalHighBackfilled;
+  }
+  if (skippedOldCount > 0) {
+    mergeInfo.skippedOldCount = skippedOldCount;
+  }
+
   const merged: MetaSyncSnapshot = {
     version: 1,
     league,
     collectedAt: latestCollectedAt,
+    generatedAt: latestCollectedAt,
+    mergeInfo,
     slots: mergedSlots,
   };
   if (highMinDiv !== undefined) merged.highMinDiv = highMinDiv;
+  if (premiumMinDiv !== undefined) merged.premiumMinDiv = premiumMinDiv;
+  if (highMaxDiv !== undefined) merged.highMaxDiv = highMaxDiv;
   if (lowMaxEx !== undefined) merged.lowMaxEx = lowMaxEx;
+  if (tier !== undefined) merged.tier = tier;
   return merged;
 }
 
@@ -1012,6 +1434,9 @@ export function calibrateMetaWeights(
       lowRawCount: number;
       highDuplicatesRemoved: number;
       lowDuplicatesRemoved: number;
+      highClassicCount?: number;
+      highPremiumCount?: number;
+      highBackfilledCount?: number;
       minSupportUsed: number;
       entries: Array<{
         obs: StatObservation;
@@ -1032,6 +1457,13 @@ export function calibrateMetaWeights(
 
   let totalHighItems = 0;
   let totalLowItems = 0;
+  let totalRawHighItems = 0;
+  let totalRawLowItems = 0;
+  let totalDuplicatesRemoved = 0;
+  let totalHighClassic = 0;
+  let totalHighPremium = 0;
+  let totalHighBackfilled = 0;
+  let hasAnyStratified = false;
   const slotCounts: Record<string, MetaSlotSampleCount> = {};
   let waystoneSummary: WaystoneCalibrationSummary | undefined;
 
@@ -1039,6 +1471,55 @@ export function calibrateMetaWeights(
     const slot = sample.slot || slotKey;
     const highDedup = deduplicateListingsBySeller(sample.highTierItems ?? [], maxItemsPerSeller);
     const lowDedup = deduplicateListingsBySeller(sample.lowTierItems ?? [], maxItemsPerSeller);
+    const mergeSlotStats = snapshot.mergeInfo?.perSlot?.[slot];
+    const effectiveHighRaw = mergeSlotStats
+      ? Math.max(mergeSlotStats.highRaw, highDedup.rawCount)
+      : highDedup.rawCount;
+    const effectiveLowRaw = mergeSlotStats
+      ? Math.max(mergeSlotStats.lowRaw, lowDedup.rawCount)
+      : lowDedup.rawCount;
+    const effectiveHighDups = Math.max(0, effectiveHighRaw - highDedup.items.length);
+    const effectiveLowDups = Math.max(0, effectiveLowRaw - lowDedup.items.length);
+
+    let slotClassic: number | undefined;
+    let slotPremium: number | undefined;
+    let slotBackfilled: number | undefined;
+    let taggedClassic = 0;
+    let taggedPremium = 0;
+    let hasTagged = false;
+    for (const item of highDedup.items) {
+      if (item.metaSubTier === 'classic') {
+        taggedClassic += 1;
+        hasTagged = true;
+      } else if (item.metaSubTier === 'premium') {
+        taggedPremium += 1;
+        hasTagged = true;
+      }
+    }
+    if (hasTagged) {
+      slotClassic = taggedClassic;
+      slotPremium = taggedPremium;
+      slotBackfilled =
+        mergeSlotStats?.highBackfilledCount ?? sample.highBreakdown?.backfilledFromClassic ?? 0;
+    } else if (sample.highBreakdown) {
+      slotClassic = sample.highBreakdown.classic;
+      slotPremium = sample.highBreakdown.premium;
+      slotBackfilled = sample.highBreakdown.backfilledFromClassic;
+    } else if (
+      mergeSlotStats?.highClassicCount !== undefined &&
+      mergeSlotStats.highPremiumCount !== undefined
+    ) {
+      slotClassic = mergeSlotStats.highClassicCount;
+      slotPremium = mergeSlotStats.highPremiumCount;
+      slotBackfilled = mergeSlotStats.highBackfilledCount ?? 0;
+    }
+    if (slotClassic !== undefined && slotPremium !== undefined) {
+      hasAnyStratified = true;
+      totalHighClassic += slotClassic;
+      totalHighPremium += slotPremium;
+      totalHighBackfilled += slotBackfilled ?? 0;
+    }
+
     const highItems = highDedup.items;
     const lowItems = lowDedup.items;
     const highN = highItems.length;
@@ -1046,6 +1527,9 @@ export function calibrateMetaWeights(
 
     totalHighItems += highN;
     totalLowItems += lowN;
+    totalRawHighItems += effectiveHighRaw;
+    totalRawLowItems += effectiveLowRaw;
+    totalDuplicatesRemoved += effectiveHighDups + effectiveLowDups;
 
     const countInfo: MetaSlotSampleCount = { high: highN, low: lowN };
     if (sample.highTotalHits !== undefined) {
@@ -1053,6 +1537,16 @@ export function calibrateMetaWeights(
     }
     if (sample.lowTotalHits !== undefined) {
       countInfo.lowTotalHits = sample.lowTotalHits;
+    }
+    if (effectiveHighRaw > 0 || effectiveLowRaw > 0) {
+      countInfo.highRaw = effectiveHighRaw;
+      countInfo.lowRaw = effectiveLowRaw;
+      countInfo.duplicatesRemoved = effectiveHighDups + effectiveLowDups;
+    }
+    if (slotClassic !== undefined && slotPremium !== undefined) {
+      countInfo.highClassicCount = slotClassic;
+      countInfo.highPremiumCount = slotPremium;
+      countInfo.highBackfilledCount = slotBackfilled ?? 0;
     }
     slotCounts[slot] = countInfo;
 
@@ -1087,10 +1581,13 @@ export function calibrateMetaWeights(
         sample,
         highEffectiveN: highN,
         lowEffectiveN: lowN,
-        highRawCount: highDedup.rawCount,
-        lowRawCount: lowDedup.rawCount,
-        highDuplicatesRemoved: highDedup.duplicatesRemoved,
-        lowDuplicatesRemoved: lowDedup.duplicatesRemoved,
+        highRawCount: effectiveHighRaw,
+        lowRawCount: effectiveLowRaw,
+        highDuplicatesRemoved: effectiveHighDups,
+        lowDuplicatesRemoved: effectiveLowDups,
+        ...(slotClassic !== undefined ? { highClassicCount: slotClassic } : {}),
+        ...(slotPremium !== undefined ? { highPremiumCount: slotPremium } : {}),
+        ...(slotBackfilled !== undefined ? { highBackfilledCount: slotBackfilled } : {}),
         minSupportUsed: slotMinSupport,
         entries: [],
         tagDeltas: [],
@@ -1334,10 +1831,13 @@ export function calibrateMetaWeights(
       sample,
       highEffectiveN: highN,
       lowEffectiveN: lowN,
-      highRawCount: highDedup.rawCount,
-      lowRawCount: lowDedup.rawCount,
-      highDuplicatesRemoved: highDedup.duplicatesRemoved,
-      lowDuplicatesRemoved: lowDedup.duplicatesRemoved,
+      highRawCount: effectiveHighRaw,
+      lowRawCount: effectiveLowRaw,
+      highDuplicatesRemoved: effectiveHighDups,
+      lowDuplicatesRemoved: effectiveLowDups,
+      ...(slotClassic !== undefined ? { highClassicCount: slotClassic } : {}),
+      ...(slotPremium !== undefined ? { highPremiumCount: slotPremium } : {}),
+      ...(slotBackfilled !== undefined ? { highBackfilledCount: slotBackfilled } : {}),
       minSupportUsed: slotMinSupport,
       entries: eligibleEntries,
       tagDeltas,
@@ -1452,6 +1952,11 @@ export function calibrateMetaWeights(
       lowRawSampleSize: data.lowRawCount,
       highDuplicatesRemoved: data.highDuplicatesRemoved,
       lowDuplicatesRemoved: data.lowDuplicatesRemoved,
+      ...(data.highClassicCount !== undefined ? { highClassicCount: data.highClassicCount } : {}),
+      ...(data.highPremiumCount !== undefined ? { highPremiumCount: data.highPremiumCount } : {}),
+      ...(data.highBackfilledCount !== undefined
+        ? { highBackfilledCount: data.highBackfilledCount }
+        : {}),
       minSupportUsed: data.minSupportUsed,
       statsAnalyzed: liftEntries.length,
       topRising,
@@ -1469,12 +1974,35 @@ export function calibrateMetaWeights(
     slotReports.push(slotReport);
   }
 
+  const snapshotCount = snapshot.mergeInfo?.snapshotCount ?? 1;
+  const snapshotDates =
+    snapshot.mergeInfo?.snapshotDates && snapshot.mergeInfo.snapshotDates.length > 0
+      ? [...snapshot.mergeInfo.snapshotDates]
+      : snapshot.collectedAt
+        ? [snapshot.collectedAt]
+        : [];
+  const rawTotalItems = totalRawHighItems + totalRawLowItems;
+  const duplicateRatePct =
+    rawTotalItems > 0 ? round2((totalDuplicatesRemoved / rawTotalItems) * 100) : 0;
+
   const sampleSummary: MetaSampleSummary = {
     totalHighItems,
     totalLowItems,
     slotsAnalyzed:
       slotReports.filter((s) => s.highSampleSize > 0 && s.lowSampleSize > 0).length +
       (waystoneSummary ? 1 : 0),
+    snapshotCount,
+    snapshotDates,
+    rawTotalItems,
+    duplicatesRemoved: totalDuplicatesRemoved,
+    duplicateRatePct,
+    ...(hasAnyStratified
+      ? {
+          highClassicCount: totalHighClassic,
+          highPremiumCount: totalHighPremium,
+          highBackfilledCount: totalHighBackfilled,
+        }
+      : {}),
     slotCounts,
   };
 
@@ -1522,6 +2050,18 @@ export function calibrateMetaWeights(
     epsilon,
     totalHighItems,
     totalLowItems,
+    snapshotCount,
+    snapshotDates,
+    rawTotalItems,
+    duplicatesRemoved: totalDuplicatesRemoved,
+    duplicateRatePct,
+    ...(hasAnyStratified
+      ? {
+          highClassicCount: totalHighClassic,
+          highPremiumCount: totalHighPremium,
+          highBackfilledCount: totalHighBackfilled,
+        }
+      : {}),
     slots: slotReports,
   };
   if (waystoneSummary) {

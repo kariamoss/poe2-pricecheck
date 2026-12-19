@@ -1,8 +1,9 @@
-name: Meta-Sync (Weekly)
+name: Meta-Sync (Bi-weekly)
 
 on:
   schedule:
     - cron: '0 4 * * 1'
+    - cron: '0 4 * * 4'
   workflow_dispatch:
     inputs:
       league:
@@ -10,25 +11,45 @@ on:
         required: false
         type: string
         default: ''
+      tier:
+        description: 'Mode de stratification High (stratified | standard | premium)'
+        required: false
+        type: choice
+        options:
+          - stratified
+          - standard
+          - premium
+        default: 'stratified'
+      high_max:
+        description: 'Plafond High en divines (défaut 50)'
+        required: false
+        type: string
+        default: '50'
+      merge_latest:
+        description: 'Nombre de snapshots récents à fusionner (défaut 2)'
+        required: false
+        type: string
+        default: '2'
       sample_size:
         description: "Taille d'échantillon par tranche (défaut 80, max 100)"
         required: false
         type: string
         default: '80'
       slots:
-        description: 'Liste de slots séparés par des virgules (vide = tous les 19 slots)'
+        description: 'Liste de slots séparés par des virgules (vide = tous les slots par défaut)'
         required: false
         type: string
         default: ''
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   meta-sync:
     name: Calibrate & publish meta-weights
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -43,20 +64,45 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run meta-sync (--ci)
+      - name: Restore previous meta-sync snapshot
+        if: inputs.slots == '' && (inputs.merge_latest == '' || inputs.merge_latest != '1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .cache/prev
+          RUN_ID=$(gh run list --workflow="meta-sync.yml" --status=success --limit 5 --json databaseId --jq '.[0].databaseId // empty' || true)
+          if [ -n "$RUN_ID" ]; then
+            echo "Restauration de l'artefact meta-sync-snapshot depuis le run ${RUN_ID}..."
+            gh run download "$RUN_ID" -n meta-sync-snapshot -D .cache/prev || echo "Aucun artefact meta-sync-snapshot disponible sur le run ${RUN_ID}, poursuite sans fusion."
+          else
+            echo "Aucun run précédent réussi trouvé, collecte simple."
+          fi
+
+      - name: Run stratified meta-sync & rolling merge (--ci)
         id: sync
         env:
           POE_SESSID: ${{ secrets.POE_SESSID }}
           INPUT_LEAGUE: ${{ inputs.league }}
+          INPUT_TIER: ${{ inputs.tier }}
+          INPUT_HIGH_MAX: ${{ inputs.high_max }}
+          INPUT_MERGE_LATEST: ${{ inputs.merge_latest }}
           INPUT_SAMPLE_SIZE: ${{ inputs.sample_size }}
           INPUT_SLOTS: ${{ inputs.slots }}
         run: |
+          set -euo pipefail
+          TIER="${INPUT_TIER:-stratified}"
+          HIGH_MAX="${INPUT_HIGH_MAX:-50}"
+          MERGE_LATEST="${INPUT_MERGE_LATEST:-2}"
           SAMPLE_SIZE="${INPUT_SAMPLE_SIZE:-80}"
           MIN_SLOTS=15
+          MERGED=false
+
           ARGS=(
             "meta-sync"
             "--ci"
             "--fresh"
+            "--tier" "$TIER"
+            "--high-max" "$HIGH_MAX"
             "--sample-size" "$SAMPLE_SIZE"
             "--out" "meta-weights.json"
             "--report" "meta-report.md"
@@ -76,14 +122,63 @@ jobs:
 
           ARGS+=("--min-slots" "$MIN_SLOTS")
           echo "min_slots=${MIN_SLOTS}" >> "$GITHUB_OUTPUT"
+          echo "tier=${TIER}" >> "$GITHUB_OUTPUT"
 
+          # 1. Collecte fraîche stratifiée du jour
           npx tsx --conditions=development apps/cli/src/index.ts "${ARGS[@]}"
+
+          # 2. Isole uniquement le snapshot frais horodaté du jour pour l'artefact du run suivant
+          rm -rf /tmp/fresh-snapshot
+          mkdir -p /tmp/fresh-snapshot
+          FRESH_FILES=$(find .cache -maxdepth 1 -type f -name 'meta-sync-snapshot-*-????-??-??-????.json' ! -name '*-merged.json')
+          if [ -n "$FRESH_FILES" ]; then
+            for f in $FRESH_FILES; do
+              cp "$f" /tmp/fresh-snapshot/
+            done
+          fi
+
+          # 3. Fusion glissante hors ligne avec le snapshot précédent (si >= 2 snapshots disponibles)
+          if [ -d .cache/prev ]; then
+            find .cache/prev -maxdepth 2 -type f -name 'meta-sync-snapshot-*.json' ! -name '*-merged.json' -exec cp -n {} .cache/ \; || true
+          fi
+
+          SNAP_COUNT=$(find .cache -maxdepth 1 -type f -name 'meta-sync-snapshot-*-????-??-??-????.json' ! -name '*-merged.json' | wc -l)
+          if [ -z "$INPUT_SLOTS" ] && [ "$MERGE_LATEST" -gt 1 ] && [ "$SNAP_COUNT" -ge 2 ]; then
+            echo "Fusion glissante hors ligne (${SNAP_COUNT} snapshots horodatés disponibles, --merge-latest ${MERGE_LATEST})..."
+            MERGE_ARGS=(
+              "meta-sync"
+              "--ci"
+              "--merge-latest" "$MERGE_LATEST"
+              "--out" "meta-weights.json"
+              "--report" "meta-report.md"
+              "--min-slots" "$MIN_SLOTS"
+            )
+            if [ -n "$INPUT_LEAGUE" ]; then
+              MERGE_ARGS+=("--league" "$INPUT_LEAGUE")
+            fi
+            npx tsx --conditions=development apps/cli/src/index.ts "${MERGE_ARGS[@]}"
+            USED_COUNT=$(node -p "JSON.parse(require('fs').readFileSync('meta-weights.json','utf8')).sampleSummary?.snapshotCount ?? 1")
+            if [ "$USED_COUNT" -ge 2 ]; then
+              MERGED=true
+            fi
+          fi
+
+          echo "merged=${MERGED}" >> "$GITHUB_OUTPUT"
 
       - name: Validate generated meta-weights.json
         if: success()
         run: npm run meta:validate -- --min-slots "${{ steps.sync.outputs.min_slots }}"
 
-      - name: Upload meta-report & snapshot artifacts
+      - name: Upload fresh snapshot artifact for next rolling merge
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-sync-snapshot
+          retention-days: 14
+          if-no-files-found: ignore
+          path: /tmp/fresh-snapshot/meta-sync-snapshot-*.json
+
+      - name: Upload meta-report & artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -93,10 +188,13 @@ jobs:
           path: |
             meta-report.md
             meta-weights.json
-            .cache/meta-sync-snapshot-*.json
+            /tmp/fresh-snapshot/meta-sync-snapshot-*.json
 
       - name: Publish meta-weights.json & meta-report.md to meta-data branch
         if: success()
+        env:
+          SYNC_TIER: ${{ steps.sync.outputs.tier }}
+          SYNC_MERGED: ${{ steps.sync.outputs.merged }}
         run: |
           mkdir -p /tmp/meta-out
           cp meta-weights.json /tmp/meta-out/meta-weights.json
@@ -125,6 +223,11 @@ jobs:
           if git diff --cached --quiet; then
             echo "Aucune modification détectée sur meta-weights.json / meta-report.md."
           else
-            git commit -m "chore(meta): sync ${LEAGUE_NAME} [skip ci]"
+            if [ "$SYNC_MERGED" = "true" ]; then
+              COMMIT_TAG="${SYNC_TIER}+merged"
+            else
+              COMMIT_TAG="${SYNC_TIER}"
+            fi
+            git commit -m "chore(meta): sync ${LEAGUE_NAME} (${COMMIT_TAG}) [skip ci]"
             git push origin meta-data
           fi

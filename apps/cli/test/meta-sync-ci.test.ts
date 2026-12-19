@@ -8,7 +8,14 @@ import {
   type TradeStatCategory,
 } from '@poe2-pricecheck/core';
 import { describe, expect, it } from 'vitest';
-import { calibrateAndWriteOutputs, isHttp403Error } from '../src/meta-sync.js';
+import {
+  calibrateAndWriteOutputs,
+  discoverLatestSnapshots,
+  formatSnapshotTimestamp,
+  isHttp403Error,
+  renderMetaCalibrationMarkdown,
+  resolveSlotHighRange,
+} from '../src/meta-sync.js';
 
 const MINIMAL_STATS: TradeStatCategory[] = [
   {
@@ -106,6 +113,175 @@ describe('meta-sync CI safeguards', () => {
       expect(writtenJson.version).toBe(1);
       const writtenReport = await readFile(reportPath, 'utf8');
       expect(writtenReport).toContain('Conquerors of Wraeclast');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves stratified, standard, and premium tier ranges and formats timestamped filenames', () => {
+    expect(formatSnapshotTimestamp(new Date('2026-12-19T08:05:30.000Z'))).toBe('2026-12-19-0805');
+
+    // Stratified mode splits main slots into 3–10 Classic + 10–50 Premium and keeps single band on low-ceiling slots
+    expect(
+      resolveSlotHighRange('weapon.bow', {
+        highMinDiv: 3,
+        premiumMinDiv: 10,
+        highMaxDiv: 50,
+        tier: 'stratified',
+      }),
+    ).toEqual({
+      highMinDiv: 3,
+      premiumMinDiv: 10,
+      highMaxDiv: 50,
+      stratified: true,
+    });
+    expect(
+      resolveSlotHighRange('map.waystone', {
+        highMinDiv: 3,
+        premiumMinDiv: 10,
+        highMaxDiv: 50,
+        tier: 'stratified',
+      }),
+    ).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(
+      resolveSlotHighRange('sanctum.relic', {
+        highMinDiv: 3,
+        premiumMinDiv: 10,
+        highMaxDiv: 50,
+        tier: 'stratified',
+      }),
+    ).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+
+    // Standard mode keeps caller range everywhere
+    expect(resolveSlotHighRange('weapon.bow', { highMinDiv: 3, highMaxDiv: 50, tier: 'standard' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('flask.life', { highMinDiv: 3, highMaxDiv: 50, tier: 'standard' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+
+    // Premium mode uses 10–50 div on main gear and 3–50 div on low-ceiling slots
+    expect(resolveSlotHighRange('weapon.bow', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 10,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('sanctum.relic', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('flask.charm', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('map.tablet', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('flask.life', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+    expect(resolveSlotHighRange('flask.mana', { highMinDiv: 10, highMaxDiv: 50, tier: 'premium' })).toEqual({
+      highMinDiv: 3,
+      highMaxDiv: 50,
+      stratified: false,
+    });
+  });
+
+  it('discovers latest snapshots of the same league, skips old/merged/duplicate copies, and renders merge metadata in markdown', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'poe2-meta-latest-'));
+    try {
+      const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+      const writeSnap = async (name: string, league: string, collectedAt: string) => {
+        const snap: MetaSyncSnapshot = { version: 1, league, collectedAt, slots: {} };
+        await writeFile(join(dir, name), JSON.stringify(snap), 'utf8');
+      };
+
+      await writeSnap('meta-sync-snapshot-conquerors-of-wraeclast-2026-12-19-1000.json', 'Conquerors of Wraeclast', '2026-12-19T10:00:00.000Z');
+      // Copy "latest" with identical collectedAt must not be counted twice
+      await writeSnap('meta-sync-snapshot-conquerors-of-wraeclast.json', 'Conquerors of Wraeclast', '2026-12-19T10:00:00.000Z');
+      await writeSnap('meta-sync-snapshot-conquerors-of-wraeclast-2026-12-16-1000.json', 'Conquerors of Wraeclast', '2026-12-16T10:00:00.000Z');
+      // Too old (20 days)
+      await writeSnap('meta-sync-snapshot-conquerors-of-wraeclast-2026-11-30-1000.json', 'Conquerors of Wraeclast', '2026-11-30T10:00:00.000Z');
+      // Different league
+      await writeSnap('meta-sync-snapshot-standard-2026-12-19-1100.json', 'Standard', '2026-12-19T11:00:00.000Z');
+      // Previous merged artifact must be ignored
+      await writeSnap('meta-sync-snapshot-conquerors-of-wraeclast-merged.json', 'Conquerors of Wraeclast', '2026-12-19T12:00:00.000Z');
+
+      const warnings: string[] = [];
+      const found = await discoverLatestSnapshots(dir, 3, {
+        league: 'Conquerors of Wraeclast',
+        maxAgeDays: 14,
+        nowMs,
+        onWarning: (msg) => warnings.push(msg),
+      });
+
+      expect(found.league).toBe('Conquerors of Wraeclast');
+      expect(found.snapshots).toHaveLength(2);
+      expect(found.snapshots.map((s) => s.collectedAt)).toEqual([
+        '2026-12-19T10:00:00.000Z',
+        '2026-12-16T10:00:00.000Z',
+      ]);
+      expect(warnings.some((w) => w.includes('2026-11-30'))).toBe(true);
+
+      const md = renderMetaCalibrationMarkdown(
+        {
+          league: 'Conquerors of Wraeclast',
+          generatedAt: '2026-12-19T10:00:00.000Z',
+          alpha: 0.4,
+          minSupport: 13,
+          epsilon: 0.05,
+          totalHighItems: 160,
+          totalLowItems: 160,
+          snapshotCount: 2,
+          snapshotDates: ['2026-12-16T10:00:00.000Z', '2026-12-19T10:00:00.000Z'],
+          rawTotalItems: 340,
+          duplicatesRemoved: 20,
+          duplicateRatePct: 5.88,
+          slots: [
+            {
+              slot: 'weapon.bow',
+              highSampleSize: 160,
+              lowSampleSize: 160,
+              highRawSampleSize: 170,
+              lowRawSampleSize: 170,
+              highDuplicatesRemoved: 10,
+              lowDuplicatesRemoved: 10,
+              minSupportUsed: 13,
+              statsAnalyzed: 8,
+              topRising: [],
+              topFalling: [],
+              tagDeltas: [],
+            },
+          ],
+        },
+        { highMinDiv: 10, highMaxDiv: 50, lowMaxEx: 5, tier: 'premium' },
+      );
+
+      expect(md).toContain('Snapshots fusionnés** : 2');
+      expect(md).toContain('2026-12-16T10:00:00.000Z');
+      expect(md).toContain('2026-12-19T10:00:00.000Z');
+      expect(md).toContain('20 / 340 items bruts (5.9%)');
+      expect(md).toContain('10–50 div');
+      expect(md).toContain('premium');
+      expect(md).toContain('160H / 160L');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

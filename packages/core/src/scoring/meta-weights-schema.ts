@@ -7,12 +7,26 @@ export interface MetaSlotSampleCount {
   low: number;
   highTotalHits?: number;
   lowTotalHits?: number;
+  highRaw?: number;
+  lowRaw?: number;
+  duplicatesRemoved?: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
 }
 
 export interface MetaSampleSummary {
   totalHighItems: number;
   totalLowItems: number;
   slotsAnalyzed: number;
+  snapshotCount?: number;
+  snapshotDates?: string[];
+  rawTotalItems?: number;
+  duplicatesRemoved?: number;
+  duplicateRatePct?: number;
+  highClassicCount?: number;
+  highPremiumCount?: number;
+  highBackfilledCount?: number;
   slotCounts?: Record<string, MetaSlotSampleCount>;
 }
 
@@ -96,6 +110,87 @@ function validateSampleSummary(
     slotsAnalyzed: Math.floor(slotsAnalyzed),
   };
 
+  if (raw['snapshotCount'] !== undefined) {
+    if (
+      typeof raw['snapshotCount'] !== 'number' ||
+      !Number.isFinite(raw['snapshotCount']) ||
+      raw['snapshotCount'] < 0
+    ) {
+      return { ok: false, error: 'Champ "sampleSummary.snapshotCount" invalide (>= 0 attendu).' };
+    }
+    summary.snapshotCount = Math.floor(raw['snapshotCount']);
+  }
+
+  if (raw['snapshotDates'] !== undefined) {
+    if (!Array.isArray(raw['snapshotDates'])) {
+      return { ok: false, error: 'Champ "sampleSummary.snapshotDates" invalide (tableau attendu).' };
+    }
+    const cleanDates: string[] = [];
+    for (const d of raw['snapshotDates']) {
+      if (typeof d !== 'string' || d.trim().length === 0 || Number.isNaN(Date.parse(d))) {
+        return {
+          ok: false,
+          error: 'Champ "sampleSummary.snapshotDates" invalide (dates ISO attendues).',
+        };
+      }
+      cleanDates.push(d.trim());
+    }
+    summary.snapshotDates = cleanDates;
+  }
+
+  if (raw['rawTotalItems'] !== undefined) {
+    if (
+      typeof raw['rawTotalItems'] !== 'number' ||
+      !Number.isFinite(raw['rawTotalItems']) ||
+      raw['rawTotalItems'] < 0
+    ) {
+      return { ok: false, error: 'Champ "sampleSummary.rawTotalItems" invalide (>= 0 attendu).' };
+    }
+    summary.rawTotalItems = Math.floor(raw['rawTotalItems']);
+  }
+
+  if (raw['duplicatesRemoved'] !== undefined) {
+    if (
+      typeof raw['duplicatesRemoved'] !== 'number' ||
+      !Number.isFinite(raw['duplicatesRemoved']) ||
+      raw['duplicatesRemoved'] < 0
+    ) {
+      return {
+        ok: false,
+        error: 'Champ "sampleSummary.duplicatesRemoved" invalide (>= 0 attendu).',
+      };
+    }
+    summary.duplicatesRemoved = Math.floor(raw['duplicatesRemoved']);
+  }
+
+  if (raw['duplicateRatePct'] !== undefined) {
+    if (
+      typeof raw['duplicateRatePct'] !== 'number' ||
+      !Number.isFinite(raw['duplicateRatePct']) ||
+      raw['duplicateRatePct'] < 0 ||
+      raw['duplicateRatePct'] > 100
+    ) {
+      return {
+        ok: false,
+        error: 'Champ "sampleSummary.duplicateRatePct" invalide (0..100 attendu).',
+      };
+    }
+    summary.duplicateRatePct = roundWeight(raw['duplicateRatePct']);
+  }
+
+  for (const field of ['highClassicCount', 'highPremiumCount', 'highBackfilledCount'] as const) {
+    const val = raw[field];
+    if (val !== undefined) {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+        return {
+          ok: false,
+          error: `Champ "sampleSummary.${field}" invalide (>= 0 attendu).`,
+        };
+      }
+      summary[field] = Math.floor(val);
+    }
+  }
+
   if (raw['slotCounts'] !== undefined) {
     if (!isPlainObject(raw['slotCounts'])) {
       return { ok: false, error: 'Champ "sampleSummary.slotCounts" invalide (objet attendu).' };
@@ -149,6 +244,57 @@ function validateSampleSummary(
           };
         }
         itemCount.lowTotalHits = Math.floor(countObj['lowTotalHits']);
+      }
+      if (countObj['highRaw'] !== undefined) {
+        if (
+          typeof countObj['highRaw'] !== 'number' ||
+          !Number.isFinite(countObj['highRaw']) ||
+          countObj['highRaw'] < 0
+        ) {
+          return {
+            ok: false,
+            error: `highRaw invalide dans "sampleSummary.slotCounts.${slot}".`,
+          };
+        }
+        itemCount.highRaw = Math.floor(countObj['highRaw']);
+      }
+      if (countObj['lowRaw'] !== undefined) {
+        if (
+          typeof countObj['lowRaw'] !== 'number' ||
+          !Number.isFinite(countObj['lowRaw']) ||
+          countObj['lowRaw'] < 0
+        ) {
+          return {
+            ok: false,
+            error: `lowRaw invalide dans "sampleSummary.slotCounts.${slot}".`,
+          };
+        }
+        itemCount.lowRaw = Math.floor(countObj['lowRaw']);
+      }
+      if (countObj['duplicatesRemoved'] !== undefined) {
+        if (
+          typeof countObj['duplicatesRemoved'] !== 'number' ||
+          !Number.isFinite(countObj['duplicatesRemoved']) ||
+          countObj['duplicatesRemoved'] < 0
+        ) {
+          return {
+            ok: false,
+            error: `duplicatesRemoved invalide dans "sampleSummary.slotCounts.${slot}".`,
+          };
+        }
+        itemCount.duplicatesRemoved = Math.floor(countObj['duplicatesRemoved']);
+      }
+      for (const field of ['highClassicCount', 'highPremiumCount', 'highBackfilledCount'] as const) {
+        const val = countObj[field];
+        if (val !== undefined) {
+          if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+            return {
+              ok: false,
+              error: `${field} invalide dans "sampleSummary.slotCounts.${slot}".`,
+            };
+          }
+          itemCount[field] = Math.floor(val);
+        }
       }
       cleanCounts[slot] = itemCount;
     }
