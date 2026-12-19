@@ -192,7 +192,7 @@ export function App() {
   const [focusPoeSessId, setFocusPoeSessId] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.4.0');
+  const [appVersion, setAppVersion] = useState('1.4.1');
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
@@ -255,7 +255,7 @@ export function App() {
   settingsRef.current = settings;
   const initialOnboardingCheckedRef = useRef(false);
   const bootCoordinatorRef = useRef(new DeferredBootCoordinator());
-  const appVersionRef = useRef('1.4.0');
+  const appVersionRef = useRef('1.4.1');
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);

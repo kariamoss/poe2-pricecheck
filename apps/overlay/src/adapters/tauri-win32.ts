@@ -141,7 +141,7 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.4.0';
+    return '1.4.1';
   }
 }
 
