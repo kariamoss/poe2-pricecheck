@@ -41,12 +41,24 @@ export interface RateLimitGuardOptions {
   maxWaitMs?: number;
   /** Safety margin added to any wait duration to avoid edge bans (default: 500 ms). */
   safetyMarginMs?: number;
+  /** Optional custom anti-ban headroom resolver per tier (default: 1 when maxHits >= 3, else 0). */
+  headroomResolver?: (maxHits: number, periodSeconds: number) => number;
   /** Optional hook invoked right before sleeping for a rate-limit window. */
   onWait?: (info: RateLimitWaitInfo) => void;
   /** Clock provider (defaults to Date.now). */
   now?: () => number;
   /** Sleep provider (defaults to global setTimeout). */
   sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Conservative anti-neighbor headroom for shared CI runners (e.g. GitHub Actions Azure IPs):
+ * reserves 4 hits on large windows (`maxHits >= 20`) and 2 hits on smaller windows (`maxHits >= 3`).
+ */
+export function resolveCiRateLimitHeadroom(maxHits: number): number {
+  if (maxHits >= 20) return 4;
+  if (maxHits >= 3) return 2;
+  return 0;
 }
 
 export interface WrapTransportOptions {
@@ -242,6 +254,7 @@ export class RateLimitGuard {
   private readonly policies = new Map<string, PolicyBucketState>();
   private readonly maxWaitMs: number;
   private readonly safetyMarginMs: number;
+  private readonly headroomResolver: ((maxHits: number, periodSeconds: number) => number) | undefined;
   private readonly onWait: ((info: RateLimitWaitInfo) => void) | undefined;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -249,6 +262,7 @@ export class RateLimitGuard {
   constructor(options: RateLimitGuardOptions = {}) {
     this.maxWaitMs = options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
     this.safetyMarginMs = options.safetyMarginMs ?? DEFAULT_SAFETY_MARGIN_MS;
+    this.headroomResolver = options.headroomResolver;
     this.onWait = options.onWait;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
@@ -680,9 +694,15 @@ export class RateLimitGuard {
           continue;
         }
 
-        // Anti-ban headroom = 1 for any tier with maxHits >= 3 so we stop/wait BEFORE
-        // sending the exact request that could trip a 600s server restriction.
-        const effectiveMaxHits = tier.maxHits >= 3 ? tier.maxHits - 1 : tier.maxHits;
+        // Anti-ban headroom (default 1 when maxHits >= 3, or custom CI resolver) so we
+        // stop/wait BEFORE sending the request that could trip a 600s server restriction.
+        const rawHeadroom = this.headroomResolver
+          ? this.headroomResolver(tier.maxHits, tier.periodSeconds)
+          : tier.maxHits >= 3
+            ? 1
+            : 0;
+        const headroom = Math.max(0, Math.min(tier.maxHits - 1, Math.floor(rawHeadroom)));
+        const effectiveMaxHits = tier.maxHits - headroom;
         if (tier.hitTimestamps.length >= effectiveMaxHits) {
           const oldestBlockingIndex = tier.hitTimestamps.length - effectiveMaxHits;
           const oldestBlockingHit = tier.hitTimestamps[oldestBlockingIndex];

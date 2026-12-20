@@ -22,9 +22,11 @@ import {
 import { JsonFileCacheStorage, NodeHttpTransport } from '@poe2-pricecheck/core/node';
 
 import {
+  DEFAULT_CI_DELAY_MS,
   DEFAULT_CI_MAX_WAIT_SEC,
   DEFAULT_HIGH_MAX_DIV,
   DEFAULT_HIGH_MIN_DIV,
+  DEFAULT_LOCAL_DELAY_MS,
   DEFAULT_LOCAL_MAX_WAIT_SEC,
   DEFAULT_MAX_AGE_DAYS,
   DEFAULT_META_SYNC_SLOTS,
@@ -86,7 +88,7 @@ interface CliOptions {
   mergeSnapshots?: string[];
   mergeLatest?: number;
   overridesPath?: string;
-  delayMs: number;
+  delayMs?: number;
   maxWaitSec?: number;
   fresh: boolean;
   minSlots: number;
@@ -130,7 +132,7 @@ function parseArgs(argv: string[]): CliOptions {
   let mergeSnapshots: string[] | undefined;
   let mergeLatest: number | undefined;
   let overridesPath: string | undefined;
-  let delayMs = 2500;
+  let delayMs: number | undefined;
   let maxWaitSec: number | undefined;
   let fresh = false;
   let minSlots = 15;
@@ -267,11 +269,11 @@ function parseArgs(argv: string[]): CliOptions {
     maxAgeDays,
     outPath,
     reportPath,
-    delayMs,
     fresh,
     minSlots,
     ci,
   };
+  if (delayMs !== undefined) opts.delayMs = delayMs;
   if (league !== undefined) opts.league = league;
   if (file !== undefined) opts.file = file;
   if (slots !== undefined) opts.slots = slots;
@@ -724,7 +726,7 @@ Commandes:
             [--merge-snapshots <a.json,b.json>] [--delay-ms <n>] [--max-wait-sec <n>]
             [--overrides <chemin>] [--fresh|--refresh]
       Calibre meta-weights.json et génère meta-report.md à partir du marché Trade2 (ou de snapshots hors ligne).
-      Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}, --max-wait-sec ${DEFAULT_LOCAL_MAX_WAIT_SEC} (${DEFAULT_CI_MAX_WAIT_SEC} en --ci).
+      Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}, --delay-ms ${DEFAULT_LOCAL_DELAY_MS} (${DEFAULT_CI_DELAY_MS} en --ci), --max-wait-sec ${DEFAULT_LOCAL_MAX_WAIT_SEC} (${DEFAULT_CI_MAX_WAIT_SEC} en --ci).
       Mode --tier stratified : moitié Classique (${DEFAULT_HIGH_MIN_DIV}–${DEFAULT_PREMIUM_MIN_DIV} div) + moitié Premium (${DEFAULT_PREMIUM_MIN_DIV}–${DEFAULT_HIGH_MAX_DIV} div) avec backfill automatique sur gear/bijoux/joyaux.
 `);
 }
@@ -757,13 +759,13 @@ async function main(): Promise<void> {
       maxAgeDays: opts.maxAgeDays,
       outPath: opts.outPath,
       reportPath: opts.reportPath,
-      delayMs: opts.delayMs,
       fresh: opts.fresh || opts.forceRefresh,
       minSlots: opts.minSlots,
       ci: opts.ci,
       cacheDir: opts.cacheDir,
       userAgent: opts.userAgent,
     };
+    if (opts.delayMs !== undefined) metaOpts.delayMs = opts.delayMs;
     if (opts.league !== undefined) metaOpts.league = opts.league;
     if (opts.fromSnapshot !== undefined) metaOpts.fromSnapshot = opts.fromSnapshot;
     if (opts.fromSnapshots !== undefined) metaOpts.fromSnapshots = opts.fromSnapshots;

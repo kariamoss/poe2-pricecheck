@@ -684,3 +684,16 @@ npm run dev:overlay
   - Suppression de `POE_SESSID` dans l'environnement du job (plus de rotation de session navigateur ni d'expiration manuelle en CI).
   - `timeout-minutes` relevé de `60` à `75` et passage explicite de `--max-wait-sec 330`.
 - **Tests & vérifications** : ajouts dans `apps/cli/test/meta-sync-ci.test.ts` (`6` tests) et `packages/core/test/rate-limiter.test.ts` (`12` tests) ; validation structurelle YAML + `bash -n` OK ; `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `197/197` (`27/27` fichiers) OK.
+
+---
+
+### Durcissement anti-429 & diagnostic en-têtes sur runners CI partagés (`packages/core/`, `apps/cli/`, `.github/workflows/`) (Terminée)
+- **Diagnostic HTTP 429 & résumé quota `fetch`** (`packages/core/src/trade/trade-client.ts`, `packages/core/src/index.ts`, `apps/cli/src/meta-sync.ts`) :
+  - Ajout de `formatRateLimitDiagnosticHeaders(headers)` (allowlist stricte : `Retry-After`, `X-Rate-Limit-Policy`, `X-Rate-Limit-Rules`, `X-Rate-Limit-Ip`, `X-Rate-Limit-Ip-State`, `X-Rate-Limit-Account-State`, `server`, `cf-ray` — aucun cookie ni `authorization` exposé), intégré aux erreurs `HTTP 429` de `TradeClient.search` et `TradeClient.fetchBatch`.
+  - En mode `--ci`, `formatFetchQuotaSummary(rateLimiter)` affiche l'état courant du quota `fetch` (ex. `Quota fetch : 16/50 (300s) · 16/1000 (21600s)`) en fin de chaque slot et avant toute pause `> 15s`.
+- **Marge anti-voisin (`headroom`) & plafond de retries 429** (`packages/core/src/net/rate-limiter.ts`, `apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`) :
+  - `RateLimitGuardOptions.headroomResolver` + `resolveCiRateLimitHeadroom(maxHits)` : en mode `--ci`, réserve `4` requêtes sur les fenêtres `maxHits >= 20` et `2` sur `maxHits >= 3` (clampé à `maxHits - 1` pour ne jamais bloquer), tout en conservant `headroom = 1` par défaut en usage overlay/local.
+  - En mode `--ci` : `--delay-ms` par défaut porté de `2500` à `3500 ms` (`resolveMetaSyncDelayMs`), `--max-wait-sec` par défaut porté de `330` à `630s` (`resolveMetaSyncMaxWaitSec`, encaisse une pénalité GGG de `600s`), retry interne `TradeClient` désactivé (`max429RetryWaitMs: 0`) pour un comptage exact, et plafond global `max 2` retries sur HTTP 429 par run (`consumeHttp429RetryBudget`).
+- **Workflow GitHub Actions** (`.github/workflows/meta-sync.yml`) :
+  - `timeout-minutes` porté à `90`, `--max-wait-sec 630`, et ajout de `.cache/meta-sync-snapshot-*.json` dans l'artefact `meta-sync-artifacts` (`if: always()`) pour inspecter/reprendre tout run interrompu.
+- **Tests & vérifications** : `packages/core/test/rate-limiter.test.ts` (`14` tests : headroom adaptatif CI, en-têtes 429 sans fuite de cookie) et `apps/cli/test/meta-sync-ci.test.ts` (`6` tests : `630s`/`3500ms`/`2` retries, quota `fetch`) ; validation structurelle YAML + `bash -n` OK ; `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `199/199` (`27/27` fichiers) OK.

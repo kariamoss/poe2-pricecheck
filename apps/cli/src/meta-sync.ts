@@ -22,6 +22,7 @@ import {
   deduplicateListingsBySeller,
   isStratifiedEligibleSlot,
   mergeMetaSnapshots,
+  resolveCiRateLimitHeadroom,
   validateMetaOverridesFile,
   validateMetaWeights,
   type MetaCalibrationReport,
@@ -83,18 +84,70 @@ const ENDGAME_NON_RARE_SLOTS = new Set([
 ]);
 const ILVL_EXEMPT_SLOTS = NON_STRATIFIED_HIGH_SLOTS;
 
+export const DEFAULT_LOCAL_DELAY_MS = 2500;
+export const DEFAULT_CI_DELAY_MS = 3500;
 export const DEFAULT_LOCAL_MAX_WAIT_SEC = 90;
-export const DEFAULT_CI_MAX_WAIT_SEC = 330;
+export const DEFAULT_CI_MAX_WAIT_SEC = 630;
+export const DEFAULT_CI_MAX_429_RETRIES = 2;
+export const DEFAULT_LOCAL_MAX_429_RETRIES = 1;
 export const RATE_LIMIT_LOG_THRESHOLD_MS = 15_000;
 const MIN_HITS_FOR_1DAY_INDEXED = 40;
 const MIN_HITS_FOR_HIGH_DIV_FLOOR = 15;
 export const DEFAULT_MIN_SLOTS = 15;
+
+export function resolveMetaSyncDelayMs(opts: { ci?: boolean; delayMs?: number }): number {
+  if (opts.delayMs !== undefined && Number.isFinite(opts.delayMs) && opts.delayMs >= 0) {
+    return opts.delayMs;
+  }
+  return opts.ci ? DEFAULT_CI_DELAY_MS : DEFAULT_LOCAL_DELAY_MS;
+}
 
 export function resolveMetaSyncMaxWaitSec(opts: { ci?: boolean; maxWaitSec?: number }): number {
   if (opts.maxWaitSec !== undefined && Number.isFinite(opts.maxWaitSec) && opts.maxWaitSec > 0) {
     return opts.maxWaitSec;
   }
   return opts.ci ? DEFAULT_CI_MAX_WAIT_SEC : DEFAULT_LOCAL_MAX_WAIT_SEC;
+}
+
+export function resolveMetaSyncMax429Retries(opts: { ci?: boolean }): number {
+  return opts.ci ? DEFAULT_CI_MAX_429_RETRIES : DEFAULT_LOCAL_MAX_429_RETRIES;
+}
+
+export interface Http429RetryBudget {
+  used: number;
+  max: number;
+}
+
+export function consumeHttp429RetryBudget(budget: Http429RetryBudget): {
+  allowed: boolean;
+  attempt: number;
+  max: number;
+} {
+  if (budget.used >= budget.max) {
+    return { allowed: false, attempt: budget.used, max: budget.max };
+  }
+  budget.used += 1;
+  return { allowed: true, attempt: budget.used, max: budget.max };
+}
+
+export function formatFetchQuotaSummary(
+  rateLimiter: RateLimitGuard,
+  policy = DEFAULT_TRADE_FETCH_POLICY,
+): string {
+  const { tiers } = rateLimiter.getAggregateStatus([policy]);
+  if (tiers.length === 0) {
+    return 'Quota fetch : (en attente)';
+  }
+  const uniqueRules = new Set(tiers.map((t) => t.rule));
+  const includeRule = uniqueRules.size > 1;
+  const parts = tiers
+    .slice()
+    .sort((a, b) => a.rule.localeCompare(b.rule) || a.periodSeconds - b.periodSeconds)
+    .map((t) => {
+      const prefix = includeRule ? `${t.rule} ` : '';
+      return `${prefix}${t.hits}/${t.maxHits} (${t.periodSeconds}s)`;
+    });
+  return `Quota fetch : ${parts.join(' · ')}`;
 }
 
 export function formatRateLimitWaitLog(policy: string, waitMs: number): string {
@@ -140,7 +193,7 @@ export interface MetaSyncCliOptions {
   mergeSnapshots?: string[];
   mergeLatest?: number;
   overridesPath?: string;
-  delayMs: number;
+  delayMs?: number;
   maxWaitSec?: number;
   fresh: boolean;
   minSlots?: number;
@@ -708,6 +761,7 @@ async function waitPolitelyForRateLimit(
   rateLimiter: RateLimitGuard,
   policy: string,
   maxWaitMs: number,
+  isCi: boolean,
   isInterrupted: () => boolean,
 ): Promise<void> {
   const status = rateLimiter.getAggregateStatus([policy]);
@@ -717,6 +771,9 @@ async function waitPolitelyForRateLimit(
   }
   if (waitMs > maxWaitMs) {
     throw new RateLimitExceededError(policy, waitMs);
+  }
+  if (isCi && waitMs > RATE_LIMIT_LOG_THRESHOLD_MS) {
+    console.log(`  ${formatFetchQuotaSummary(rateLimiter)}`);
   }
   if (waitMs > 1000) {
     console.log(formatRateLimitWaitLog(policy, waitMs));
@@ -734,6 +791,8 @@ async function runWithBatchRateLimit<T>(
   policy: string,
   delayBeforeMs: number,
   maxWaitMs: number,
+  isCi: boolean,
+  http429Budget: Http429RetryBudget,
   isInterrupted: () => boolean,
   onAfterAttempt: () => void,
   fn: () => Promise<T>,
@@ -745,7 +804,7 @@ async function runWithBatchRateLimit<T>(
     throw new Error('Collecte interrompue par SIGINT.');
   }
 
-  await waitPolitelyForRateLimit(rateLimiter, policy, maxWaitMs, isInterrupted);
+  await waitPolitelyForRateLimit(rateLimiter, policy, maxWaitMs, isCi, isInterrupted);
   if (isInterrupted()) {
     throw new Error('Collecte interrompue par SIGINT.');
   }
@@ -757,8 +816,29 @@ async function runWithBatchRateLimit<T>(
   } catch (err) {
     onAfterAttempt();
     const retryWaitMs = getRateLimitAbortWaitMs(err, rateLimiter);
+    const isHttp429 = err instanceof TradeClientError && err.status === 429;
+    if (isHttp429) {
+      console.warn(`  Diagnostic HTTP 429 : ${err.message}`);
+      console.warn(`  ${formatFetchQuotaSummary(rateLimiter)}`);
+    }
     if (retryWaitMs !== null && retryWaitMs <= maxWaitMs && !isInterrupted()) {
-      console.log(formatRateLimitWaitLog(policy, retryWaitMs));
+      if (isHttp429) {
+        const slot = consumeHttp429RetryBudget(http429Budget);
+        if (!slot.allowed) {
+          console.error(
+            `  Budget de retries HTTP 429 épuisé (${slot.attempt}/${slot.max}) — arrêt propre pour préserver l'IP.`,
+          );
+          throw err;
+        }
+        console.warn(
+          `  Retry HTTP 429 (${slot.attempt}/${slot.max}) : attente ${Math.ceil(retryWaitMs / 1000)}s avant reprise...`,
+        );
+      } else {
+        if (isCi && retryWaitMs > RATE_LIMIT_LOG_THRESHOLD_MS) {
+          console.log(`  ${formatFetchQuotaSummary(rateLimiter)}`);
+        }
+        console.log(formatRateLimitWaitLog(policy, retryWaitMs));
+      }
       let remaining = retryWaitMs + 500;
       while (remaining > 0 && !isInterrupted()) {
         const chunk = Math.min(2000, remaining);
@@ -772,6 +852,9 @@ async function runWithBatchRateLimit<T>(
           return retryResult;
         } catch (retryErr) {
           onAfterAttempt();
+          if (retryErr instanceof TradeClientError && retryErr.status === 429) {
+            console.warn(`  Diagnostic HTTP 429 (après retry) : ${retryErr.message}`);
+          }
           throw retryErr;
         }
       }
@@ -790,7 +873,10 @@ async function fetchSampleSliceWithFallbacks(
   slotHighMaxDiv: number,
   fetchLimit: number,
   allowLowDivFallback: boolean,
+  delayMs: number,
   maxWaitMs: number,
+  isCi: boolean,
+  http429Budget: Http429RetryBudget,
   opts: MetaSyncCliOptions,
   divineInExalted: number,
   hasPriorRequest: { value: boolean },
@@ -813,8 +899,10 @@ async function fetchSampleSliceWithFallbacks(
   let searchRes: TradeSearchResponse = await runWithBatchRateLimit(
     rateLimiter,
     DEFAULT_TRADE_SEARCH_POLICY,
-    hasPriorRequest.value ? opts.delayMs : 0,
+    hasPriorRequest.value ? delayMs : 0,
     maxWaitMs,
+    isCi,
+    http429Budget,
     isInterrupted,
     onAuthChecked,
     () => tradeClient.search(league, buildFor('1day', slotHighMinDiv)),
@@ -826,8 +914,10 @@ async function fetchSampleSliceWithFallbacks(
     searchRes = await runWithBatchRateLimit(
       rateLimiter,
       DEFAULT_TRADE_SEARCH_POLICY,
-      opts.delayMs,
+      delayMs,
       maxWaitMs,
+      isCi,
+      http429Budget,
       isInterrupted,
       onAuthChecked,
       () => tradeClient.search(league, buildFor('3days', slotHighMinDiv)),
@@ -850,8 +940,10 @@ async function fetchSampleSliceWithFallbacks(
     searchRes = await runWithBatchRateLimit(
       rateLimiter,
       DEFAULT_TRADE_SEARCH_POLICY,
-      opts.delayMs,
+      delayMs,
       maxWaitMs,
+      isCi,
+      http429Budget,
       isInterrupted,
       onAuthChecked,
       () => tradeClient.search(league, buildFor('3days', 1)),
@@ -871,8 +963,10 @@ async function fetchSampleSliceWithFallbacks(
     const batch = await runWithBatchRateLimit(
       rateLimiter,
       DEFAULT_TRADE_FETCH_POLICY,
-      opts.delayMs,
+      delayMs,
       maxWaitMs,
+      isCi,
+      http429Budget,
       isInterrupted,
       onAuthChecked,
       () => tradeClient.fetchBatch(searchRes.queryId, batchIds, 'securable'),
@@ -1123,14 +1217,23 @@ export async function runMetaSync(
   }
 
   // Mode collecte live résiliente & reprenable
+  const delayMs = resolveMetaSyncDelayMs(opts);
   const maxWaitSec = resolveMetaSyncMaxWaitSec(opts);
   const maxWaitMs = maxWaitSec * 1000;
+  const http429Budget: Http429RetryBudget = {
+    used: 0,
+    max: resolveMetaSyncMax429Retries(opts),
+  };
   const transport = new NodeHttpTransport({ userAgent: opts.userAgent });
   const cache = new JsonFileCacheStorage(opts.cacheDir);
   const rateLimiter = new RateLimitGuard({
     maxWaitMs,
+    ...(isCi ? { headroomResolver: resolveCiRateLimitHeadroom } : {}),
     onWait: ({ policy, waitMs }) => {
       if (waitMs > RATE_LIMIT_LOG_THRESHOLD_MS) {
+        if (isCi) {
+          console.log(`  ${formatFetchQuotaSummary(rateLimiter)}`);
+        }
         console.log(formatRateLimitWaitLog(policy, waitMs));
       }
     },
@@ -1226,7 +1329,8 @@ export async function runMetaSync(
       transport,
       rateLimiter,
       searchCacheTtlMs: 0,
-      max429RetryWaitMs: maxWaitMs,
+      // Disable hidden internal retries so HTTP 429 diagnostics and the global retry budget stay exact
+      max429RetryWaitMs: 0,
     };
     if (hasSessionCookie && sessionCookie) {
       clientOpts.sessionCookie = sessionCookie;
@@ -1260,7 +1364,7 @@ export async function runMetaSync(
       `  Slots cibles  : ${opts.slots.length} | Sample: ${opts.sampleSize}/tranche | iLvl >= ${opts.minIlvl} | High ${opts.highMinDiv}–${opts.highMaxDiv} div${tierLabel} | Low 1–${opts.lowMaxEx} ex | 1 div = ${rates.divineInExalted.toFixed(1)} ex`,
     );
     console.log(
-      `  Délai requêtes: ${opts.delayMs} ms | Budget attente max: ${maxWaitSec}s | Snapshot : ${snapshotPath}`,
+      `  Délai requêtes: ${delayMs} ms | Budget attente max: ${maxWaitSec}s | Max retries 429: ${http429Budget.max} | Headroom: ${isCi ? 'CI (4 sur >=20, 2 sur >=3)' : 'standard (1)'} | Snapshot : ${snapshotPath}`,
     );
 
     const hasPriorRequest = { value: false };
@@ -1343,7 +1447,10 @@ export async function runMetaSync(
               slotRange.highMaxDiv,
               premiumTarget,
               false,
+              delayMs,
               maxWaitMs,
+              isCi,
+              http429Budget,
               opts,
               rates.divineInExalted,
               hasPriorRequest,
@@ -1371,7 +1478,10 @@ export async function runMetaSync(
                 slotRange.premiumMinDiv,
                 classicFetchLimit,
                 true,
+                delayMs,
                 maxWaitMs,
+                isCi,
+                http429Budget,
                 opts,
                 rates.divineInExalted,
                 hasPriorRequest,
@@ -1403,7 +1513,10 @@ export async function runMetaSync(
               slotRange.highMaxDiv,
               opts.sampleSize,
               true,
+              delayMs,
               maxWaitMs,
+              isCi,
+              http429Budget,
               opts,
               rates.divineInExalted,
               hasPriorRequest,
@@ -1429,7 +1542,10 @@ export async function runMetaSync(
             slotRange.highMaxDiv,
             opts.sampleSize,
             true,
+            delayMs,
             maxWaitMs,
+            isCi,
+            http429Budget,
             opts,
             rates.divineInExalted,
             hasPriorRequest,
@@ -1454,6 +1570,9 @@ export async function runMetaSync(
         console.log(
           `  [${idx + 1}/${opts.slots.length}] ${slot} — OK (${slotSample.highTierItems.length}H${stratInfo} [${slotSample.highTotalHits ?? '?'} hits], ${slotSample.lowTierItems.length}L [${slotSample.lowTotalHits ?? '?'} hits], High ${slotRange.highMinDiv}–${slotRange.highMaxDiv} div)`,
         );
+        if (isCi) {
+          console.log(`    ${formatFetchQuotaSummary(rateLimiter)}`);
+        }
       } catch (err) {
         await persistSnapshot();
         const abortWaitMs = getRateLimitAbortWaitMs(err, rateLimiter);

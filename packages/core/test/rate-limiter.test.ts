@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   RateLimitExceededError,
   RateLimitGuard,
+  TradeClient,
+  formatRateLimitDiagnosticHeaders,
   parseRateLimitTriplets,
   parseRetryAfterMs,
+  resolveCiRateLimitHeadroom,
   type HttpTransport,
 } from '@poe2-pricecheck/core';
 
@@ -390,5 +393,112 @@ describe('RateLimitGuard', () => {
     expect(waitEvents[0]!.rule).toBe('Ip');
     expect(waitEvents[0]!.waitMs).toBeGreaterThanOrEqual(144_000);
     expect(clock.sleptMs).toHaveLength(1);
+  });
+
+  it('applies adaptive CI headroom (4 on maxHits >= 20, 2 on smaller tiers >= 3) without deadlocking', async () => {
+    expect(resolveCiRateLimitHeadroom(50)).toBe(4);
+    expect(resolveCiRateLimitHeadroom(20)).toBe(4);
+    expect(resolveCiRateLimitHeadroom(10)).toBe(2);
+    expect(resolveCiRateLimitHeadroom(3)).toBe(2);
+    expect(resolveCiRateLimitHeadroom(1)).toBe(0);
+
+    const clock = createFakeClock(7_000_000);
+    const guard = new RateLimitGuard({
+      maxWaitMs: 5_000,
+      headroomResolver: resolveCiRateLimitHeadroom,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+
+    // 46 hits on 50:300:600 saturates CI effectiveMaxHits (50 - 4 = 46)
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-fetch-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '50:300:600',
+          'x-rate-limit-ip-state': '46:300:0',
+        },
+      },
+      'trade-fetch-request-limit',
+    );
+    await expect(guard.acquire('trade-fetch-request-limit')).rejects.toMatchObject({
+      status: 428,
+      policy: 'trade-fetch-request-limit',
+    });
+
+    // 8 hits on 10:60:600 saturates CI effectiveMaxHits (10 - 2 = 8)
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '10:60:600',
+          'x-rate-limit-ip-state': '8:60:0',
+        },
+      },
+      'trade-search-request-limit',
+    );
+    await expect(guard.acquire('trade-search-request-limit')).rejects.toMatchObject({
+      status: 428,
+      policy: 'trade-search-request-limit',
+    });
+  });
+
+  it('includes allowlisted rate-limit/proxy headers in HTTP 429 errors without exposing cookies', async () => {
+    const formatted = formatRateLimitDiagnosticHeaders({
+      'Retry-After': '600',
+      'X-Rate-Limit-Policy': 'trade-fetch-request-limit',
+      'X-Rate-Limit-Rules': 'Ip',
+      'X-Rate-Limit-Ip': '50:300:600,1000:21600:10800',
+      'X-Rate-Limit-Ip-State': '50:300:600,52:21600:0',
+      'X-Rate-Limit-Account-State': '1:60:0',
+      server: 'cloudflare',
+      'cf-ray': 'abc123-AMS',
+      cookie: 'POESESSID=super-secret-value',
+      authorization: 'Bearer secret-token',
+    });
+
+    expect(formatted).toContain('Retry-After=600');
+    expect(formatted).toContain('X-Rate-Limit-Policy=trade-fetch-request-limit');
+    expect(formatted).toContain('X-Rate-Limit-Rules=Ip');
+    expect(formatted).toContain('X-Rate-Limit-Ip=50:300:600,1000:21600:10800');
+    expect(formatted).toContain('X-Rate-Limit-Ip-State=50:300:600,52:21600:0');
+    expect(formatted).toContain('X-Rate-Limit-Account-State=1:60:0');
+    expect(formatted).toContain('server=cloudflare');
+    expect(formatted).toContain('cf-ray=abc123-AMS');
+    expect(formatted).not.toContain('super-secret-value');
+    expect(formatted).not.toContain('secret-token');
+    expect(formatted.toLowerCase()).not.toContain('cookie');
+
+    const clock = createFakeClock(9_000_000);
+    const guard = new RateLimitGuard({ maxWaitMs: 0, now: clock.now, sleep: clock.sleep });
+    const client = new TradeClient({
+      rateLimiter: guard,
+      max429RetryWaitMs: 0,
+      transport: {
+        async request() {
+          return {
+            status: 429,
+            body: JSON.stringify({ error: { code: 3, message: 'Rate limit exceeded' } }),
+            headers: {
+              'retry-after': '600',
+              'x-rate-limit-policy': 'trade-fetch-request-limit',
+              'x-rate-limit-rules': 'Ip',
+              'x-rate-limit-ip': '50:300:600',
+              'x-rate-limit-ip-state': '50:300:600',
+              server: 'cloudflare',
+              'cf-ray': 'xyz789-CDG',
+            },
+          };
+        },
+      },
+    });
+
+    await expect(client.fetchBatch('q1', ['id1'], 'securable')).rejects.toThrow(
+      /Retry-After=600.*X-Rate-Limit-Ip-State=50:300:600.*cf-ray=xyz789-CDG/,
+    );
   });
 });

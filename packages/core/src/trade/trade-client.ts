@@ -160,6 +160,35 @@ export interface TradeClientOptions {
   now?: () => number;
 }
 
+const RATE_LIMIT_DIAGNOSTIC_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ['retry-after', 'Retry-After'],
+  ['x-rate-limit-policy', 'X-Rate-Limit-Policy'],
+  ['x-rate-limit-rules', 'X-Rate-Limit-Rules'],
+  ['x-rate-limit-ip', 'X-Rate-Limit-Ip'],
+  ['x-rate-limit-ip-state', 'X-Rate-Limit-Ip-State'],
+  ['x-rate-limit-account-state', 'X-Rate-Limit-Account-State'],
+  ['server', 'server'],
+  ['cf-ray', 'cf-ray'],
+];
+
+/**
+ * Format an allowlisted subset of HTTP rate-limit/proxy headers for diagnostics.
+ * Never exposes sensitive headers such as `cookie` or `authorization`.
+ */
+export function formatRateLimitDiagnosticHeaders(
+  headers: Record<string, string>,
+): string {
+  const normalized = normalizeHeaders(headers);
+  const parts: string[] = [];
+  for (const [lowerKey, label] of RATE_LIMIT_DIAGNOSTIC_HEADERS) {
+    const val = normalized[lowerKey]?.trim();
+    if (val) {
+      parts.push(`${label}=${val}`);
+    }
+  }
+  return parts.join(', ');
+}
+
 export class TradeClientError extends Error {
   readonly status: number | undefined;
   readonly endpoint: 'search' | 'fetch';
@@ -972,12 +1001,18 @@ export class TradeClient {
     return headers;
   }
 
-  private format429Message(url: string, policy: string, apiMsg: string): string {
+  private format429Message(
+    url: string,
+    policy: string,
+    apiMsg: string,
+    headers: Record<string, string>,
+  ): string {
     const waitMs = this.rateLimiter.getRequiredWaitMs(policy);
-    if (waitMs > 0) {
-      return `HTTP 429 from ${url}${apiMsg} — retry after ${(waitMs / 1000).toFixed(1)}s (${Math.ceil(waitMs)}ms)`;
-    }
-    return `HTTP 429 from ${url}${apiMsg}`;
+    const diag = formatRateLimitDiagnosticHeaders(headers);
+    const waitPart =
+      waitMs > 0 ? ` — retry after ${(waitMs / 1000).toFixed(1)}s (${Math.ceil(waitMs)}ms)` : '';
+    const diagPart = diag ? ` [${diag}]` : '';
+    return `HTTP 429 from ${url}${apiMsg}${waitPart}${diagPart}`;
   }
 
   async search(
@@ -1014,7 +1049,7 @@ export class TradeClient {
       if (response.status === 429) {
         throw new TradeClientError(
           'search',
-          this.format429Message(url, this.lastObservedSearchPolicy, ''),
+          this.format429Message(url, this.lastObservedSearchPolicy, '', headers),
           429,
         );
       }
@@ -1032,7 +1067,7 @@ export class TradeClient {
       if (response.status === 429) {
         throw new TradeClientError(
           'search',
-          this.format429Message(url, this.lastObservedSearchPolicy, apiMsg),
+          this.format429Message(url, this.lastObservedSearchPolicy, apiMsg, headers),
           429,
         );
       }
@@ -1107,7 +1142,7 @@ export class TradeClient {
       if (response.status === 429) {
         throw new TradeClientError(
           'fetch',
-          this.format429Message(url, this.lastObservedFetchPolicy, ''),
+          this.format429Message(url, this.lastObservedFetchPolicy, '', headers),
           429,
         );
       }
@@ -1125,7 +1160,7 @@ export class TradeClient {
       if (response.status === 429) {
         throw new TradeClientError(
           'fetch',
-          this.format429Message(url, this.lastObservedFetchPolicy, apiMsg),
+          this.format429Message(url, this.lastObservedFetchPolicy, apiMsg, headers),
           429,
         );
       }

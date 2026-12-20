@@ -49,7 +49,7 @@ jobs:
   meta-sync:
     name: Calibrate & publish meta-weights
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -103,7 +103,7 @@ jobs:
             "--tier" "$TIER"
             "--high-max" "$HIGH_MAX"
             "--sample-size" "$SAMPLE_SIZE"
-            "--max-wait-sec" "330"
+            "--max-wait-sec" "630"
             "--out" "meta-weights.json"
             "--report" "meta-report.md"
           )
@@ -188,6 +188,7 @@ jobs:
           path: |
             meta-report.md
             meta-weights.json
+            .cache/meta-sync-snapshot-*.json
             /tmp/fresh-snapshot/meta-sync-snapshot-*.json
 
       - name: Publish meta-weights.json & meta-report.md to meta-data branch

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  RateLimitGuard,
   TradeClientError,
   TradeDataError,
   type MetaSyncSnapshot,
@@ -10,13 +11,17 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   calibrateAndWriteOutputs,
+  consumeHttp429RetryBudget,
   discoverLatestSnapshots,
+  formatFetchQuotaSummary,
   formatRateLimitWaitLog,
   formatSnapshotTimestamp,
   formatStartupAuthBanner,
   formatVerifiedAuthStatusLog,
   isHttp403Error,
   renderMetaCalibrationMarkdown,
+  resolveMetaSyncDelayMs,
+  resolveMetaSyncMax429Retries,
   resolveMetaSyncMaxWaitSec,
   resolveSlotHighRange,
 } from '../src/meta-sync.js';
@@ -291,12 +296,40 @@ describe('meta-sync CI safeguards', () => {
     }
   });
 
-  it('uses 330s wait budget in --ci mode, 90s locally, supports --max-wait-sec override, and formats honest auth/wait logs', () => {
+  it('uses 630s wait budget, 3500ms delay, and max 2 retries in --ci mode, with overrides and quota summary', () => {
     expect(resolveMetaSyncMaxWaitSec({})).toBe(90);
     expect(resolveMetaSyncMaxWaitSec({ ci: false })).toBe(90);
-    expect(resolveMetaSyncMaxWaitSec({ ci: true })).toBe(330);
+    expect(resolveMetaSyncMaxWaitSec({ ci: true })).toBe(630);
     expect(resolveMetaSyncMaxWaitSec({ ci: true, maxWaitSec: 240 })).toBe(240);
     expect(resolveMetaSyncMaxWaitSec({ ci: false, maxWaitSec: 180 })).toBe(180);
+
+    expect(resolveMetaSyncDelayMs({})).toBe(2500);
+    expect(resolveMetaSyncDelayMs({ ci: false })).toBe(2500);
+    expect(resolveMetaSyncDelayMs({ ci: true })).toBe(3500);
+    expect(resolveMetaSyncDelayMs({ ci: true, delayMs: 4200 })).toBe(4200);
+
+    expect(resolveMetaSyncMax429Retries({ ci: true })).toBe(2);
+    expect(resolveMetaSyncMax429Retries({ ci: false })).toBe(1);
+
+    const budget = { used: 0, max: resolveMetaSyncMax429Retries({ ci: true }) };
+    expect(consumeHttp429RetryBudget(budget)).toEqual({ allowed: true, attempt: 1, max: 2 });
+    expect(consumeHttp429RetryBudget(budget)).toEqual({ allowed: true, attempt: 2, max: 2 });
+    expect(consumeHttp429RetryBudget(budget)).toEqual({ allowed: false, attempt: 2, max: 2 });
+
+    const guard = new RateLimitGuard({ now: () => 1_000_000 });
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-fetch-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '50:300:600,1000:21600:10800',
+          'x-rate-limit-ip-state': '16:300:0,16:21600:0',
+        },
+      },
+      'trade-fetch-request-limit',
+    );
+    expect(formatFetchQuotaSummary(guard)).toBe('Quota fetch : 16/50 (300s) · 16/1000 (21600s)');
 
     expect(formatRateLimitWaitLog('trade-fetch-request-limit', 144_000)).toBe(
       'Pause rate-limit GGG (trade-fetch-request-limit) : attente 144s avant reprise...',
