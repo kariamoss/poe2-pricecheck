@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_GUEST_FETCH_CAP,
+  DEFAULT_GUEST_FETCH_PERIOD_SEC,
   RateLimitExceededError,
   RateLimitGuard,
   TradeClient,
@@ -500,5 +502,75 @@ describe('RateLimitGuard', () => {
     await expect(client.fetchBatch('q1', ['id1'], 'securable')).rejects.toThrow(
       /Retry-After=600.*X-Rate-Limit-Ip-State=50:300:600.*cf-ray=xyz789-CDG/,
     );
+  });
+
+  it('enforces synthetic 22/305s guest cap on trade-fetch-request-limit without long waits before the 23rd hit', async () => {
+    const clock = createFakeClock(10_000_000);
+    const guard = new RateLimitGuard({
+      maxWaitMs: 630_000,
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+
+    guard.setSyntheticCap('trade-fetch-request-limit', {
+      maxHits: DEFAULT_GUEST_FETCH_CAP,
+      periodSeconds: DEFAULT_GUEST_FETCH_PERIOD_SEC,
+      rule: 'guest-cf-cap',
+    });
+
+    // First 22 fetches pass immediately with zero wait
+    for (let i = 0; i < 22; i++) {
+      await guard.acquire('trade-fetch-request-limit');
+      clock.advance(1000);
+    }
+    expect(clock.sleptMs).toEqual([]);
+
+    // 23rd fetch waits for the remaining ~283s of the 305s window instead of triggering Cloudflare 429
+    await guard.acquire('trade-fetch-request-limit');
+    expect(clock.sleptMs).toHaveLength(1);
+    expect(clock.sleptMs[0]).toBeGreaterThanOrEqual(283_000);
+    expect(clock.sleptMs[0]).toBeLessThanOrEqual(285_000);
+  });
+
+  it('seeds synthetic 22/305s cap from prior server hits when activated dynamically after an expired POESESSID', async () => {
+    const clock = createFakeClock(20_000_000);
+    const guard = new RateLimitGuard({
+      maxWaitMs: 630_000,
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+
+    // Simulate 18 fetches already sent in the current window before auth was detected expired
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-fetch-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '50:300:600',
+          'x-rate-limit-ip-state': '18:300:0',
+        },
+      },
+      'trade-fetch-request-limit',
+    );
+
+    guard.setSyntheticCap('trade-fetch-request-limit', {
+      maxHits: 22,
+      periodSeconds: 305,
+      rule: 'guest-cf-cap',
+    });
+
+    // Only 4 more fetches pass immediately (18 + 4 = 22)
+    for (let i = 0; i < 4; i++) {
+      await guard.acquire('trade-fetch-request-limit');
+    }
+    expect(clock.sleptMs).toEqual([]);
+
+    // The 5th post-switch fetch (23rd overall) sleeps for the rest of the 305s window
+    await guard.acquire('trade-fetch-request-limit');
+    expect(clock.sleptMs).toHaveLength(1);
+    expect(clock.sleptMs[0]).toBeGreaterThanOrEqual(300_000);
   });
 });

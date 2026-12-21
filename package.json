@@ -17,7 +17,12 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "cli": "tsx --conditions=development apps/cli/src/index.ts",
-    "meta:validate": "tsx --conditions=development scripts/validate-meta-weights.ts"
+    "meta:validate": "tsx --conditions=development scripts/validate-meta-weights.ts",
+    "meta:publish": "tsx --conditions=development scripts/meta-publish-local.ts --force",
+    "meta:publish:auto": "tsx --conditions=development scripts/meta-publish-local.ts",
+    "meta:schedule:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/install-meta-sync-task.ps1",
+    "meta:schedule:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/uninstall-meta-sync-task.ps1",
+    "meta:schedule:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/status-meta-sync-task.ps1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

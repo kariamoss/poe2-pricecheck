@@ -90,6 +90,7 @@ interface CliOptions {
   overridesPath?: string;
   delayMs?: number;
   maxWaitSec?: number;
+  guestFetchCap?: number;
   fresh: boolean;
   minSlots: number;
   ci: boolean;
@@ -134,6 +135,7 @@ function parseArgs(argv: string[]): CliOptions {
   let overridesPath: string | undefined;
   let delayMs: number | undefined;
   let maxWaitSec: number | undefined;
+  let guestFetchCap: number | undefined;
   let fresh = false;
   let minSlots = 15;
   let ci = false;
@@ -236,6 +238,8 @@ function parseArgs(argv: string[]): CliOptions {
       delayMs = parsePositiveNumber(args[++i]!, '--delay-ms', true);
     } else if (arg === '--max-wait-sec' && args[i + 1]) {
       maxWaitSec = parsePositiveNumber(args[++i]!, '--max-wait-sec');
+    } else if (arg === '--guest-fetch-cap' && args[i + 1]) {
+      guestFetchCap = Math.max(1, Math.floor(parsePositiveNumber(args[++i]!, '--guest-fetch-cap')));
     } else if (arg === '--min-slots' && args[i + 1]) {
       minSlots = Math.max(1, Math.floor(parsePositiveNumber(args[++i]!, '--min-slots')));
     } else if (arg === '--ci') {
@@ -283,6 +287,7 @@ function parseArgs(argv: string[]): CliOptions {
   if (mergeLatest !== undefined) opts.mergeLatest = mergeLatest;
   if (overridesPath !== undefined) opts.overridesPath = overridesPath;
   if (maxWaitSec !== undefined) opts.maxWaitSec = maxWaitSec;
+  if (guestFetchCap !== undefined) opts.guestFetchCap = guestFetchCap;
   return opts;
 }
 
@@ -724,7 +729,7 @@ Commandes:
             [--out <chemin>] [--report <chemin>] [--from-snapshot <chemin>]
             [--from-snapshots <a.json,b.json,...>] [--merge-latest <N>]
             [--merge-snapshots <a.json,b.json>] [--delay-ms <n>] [--max-wait-sec <n>]
-            [--overrides <chemin>] [--fresh|--refresh]
+            [--guest-fetch-cap <n>] [--overrides <chemin>] [--fresh|--refresh]
       Calibre meta-weights.json et génère meta-report.md à partir du marché Trade2 (ou de snapshots hors ligne).
       Défauts : --tier stratified, --high-min ${DEFAULT_HIGH_MIN_DIV}, --premium-min ${DEFAULT_PREMIUM_MIN_DIV}, --high-max ${DEFAULT_HIGH_MAX_DIV}, --max-age-days ${DEFAULT_MAX_AGE_DAYS}, --delay-ms ${DEFAULT_LOCAL_DELAY_MS} (${DEFAULT_CI_DELAY_MS} en --ci), --max-wait-sec ${DEFAULT_LOCAL_MAX_WAIT_SEC} (${DEFAULT_CI_MAX_WAIT_SEC} en --ci).
       Mode --tier stratified : moitié Classique (${DEFAULT_HIGH_MIN_DIV}–${DEFAULT_PREMIUM_MIN_DIV} div) + moitié Premium (${DEFAULT_PREMIUM_MIN_DIV}–${DEFAULT_HIGH_MAX_DIV} div) avec backfill automatique sur gear/bijoux/joyaux.
@@ -773,6 +778,7 @@ async function main(): Promise<void> {
     if (opts.mergeLatest !== undefined) metaOpts.mergeLatest = opts.mergeLatest;
     if (opts.overridesPath !== undefined) metaOpts.overridesPath = opts.overridesPath;
     if (opts.maxWaitSec !== undefined) metaOpts.maxWaitSec = opts.maxWaitSec;
+    if (opts.guestFetchCap !== undefined) metaOpts.guestFetchCap = opts.guestFetchCap;
     await runMetaSync(metaOpts, {
       loadRateLimitState,
       saveRateLimitState,

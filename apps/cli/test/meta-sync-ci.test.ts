@@ -13,13 +13,16 @@ import {
   calibrateAndWriteOutputs,
   consumeHttp429RetryBudget,
   discoverLatestSnapshots,
+  formatFetchProfileLog,
   formatFetchQuotaSummary,
   formatRateLimitWaitLog,
   formatSnapshotTimestamp,
   formatStartupAuthBanner,
   formatVerifiedAuthStatusLog,
+  isCloudflareHidden429Error,
   isHttp403Error,
   renderMetaCalibrationMarkdown,
+  resolveGuestFetchCap,
   resolveMetaSyncDelayMs,
   resolveMetaSyncMax429Retries,
   resolveMetaSyncMaxWaitSec,
@@ -345,5 +348,28 @@ describe('meta-sync CI safeguards', () => {
     );
     expect(formatVerifiedAuthStatusLog('none')).toBeUndefined();
     expect(formatVerifiedAuthStatusLog('configured')).toBeUndefined();
+
+    expect(resolveGuestFetchCap({})).toBe(22);
+    expect(resolveGuestFetchCap({ guestFetchCap: 18 })).toBe(18);
+    expect(formatFetchProfileLog('guest', 22, 305, 'aucun POESESSID fourni')).toBe(
+      'Profil fetch : invité anti-Cloudflare (plafond local 22/305s) — aucun POESESSID fourni',
+    );
+    expect(formatFetchProfileLog('account')).toBe(
+      'Profil fetch : Account vérifié (plafond GGG 50/300s)',
+    );
+    expect(
+      isCloudflareHidden429Error(
+        new TradeClientError('fetch', 'HTTP 429 [Retry-After=600, server=cloudflare, cf-ray=abc]', 429),
+      ),
+    ).toBe(true);
+    expect(
+      isCloudflareHidden429Error(
+        new TradeClientError(
+          'fetch',
+          'HTTP 429 [Retry-After=600, X-Rate-Limit-Ip=50:300:600, server=cloudflare]',
+          429,
+        ),
+      ),
+    ).toBe(false);
   });
 });

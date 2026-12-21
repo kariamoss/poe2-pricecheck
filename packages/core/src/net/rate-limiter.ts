@@ -36,6 +36,23 @@ export interface RateLimitWaitInfo {
   rule?: string;
 }
 
+export const DEFAULT_GUEST_FETCH_CAP = 22;
+export const DEFAULT_GUEST_FETCH_PERIOD_SEC = 305;
+
+export interface SyntheticRateLimitCap {
+  maxHits: number;
+  periodSeconds: number;
+  /** Optional rule label shown in diagnostics/logs (default: 'guest-cf-cap'). */
+  rule?: string;
+}
+
+interface SyntheticCapState {
+  maxHits: number;
+  periodSeconds: number;
+  rule: string;
+  hitTimestamps: number[];
+}
+
 export interface RateLimitGuardOptions {
   /** Maximum base wait time before tripping the circuit breaker (default: 5000 ms). */
   maxWaitMs?: number;
@@ -252,6 +269,7 @@ export function detectRateLimitAuthSignal(
  */
 export class RateLimitGuard {
   private readonly policies = new Map<string, PolicyBucketState>();
+  private readonly syntheticCaps = new Map<string, SyntheticCapState>();
   private readonly maxWaitMs: number;
   private readonly safetyMarginMs: number;
   private readonly headroomResolver: ((maxHits: number, periodSeconds: number) => number) | undefined;
@@ -266,6 +284,61 @@ export class RateLimitGuard {
     this.onWait = options.onWait;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  /**
+   * Install or clear a client-side synthetic sliding-window cap on `policy`
+   * (e.g. `22/305s` on `trade-fetch-request-limit` to stay below Cloudflare's hidden guest WAF limit).
+   * When activated mid-run, seeds recent timestamps from observed server buckets so
+   * already-consumed requests in the current window are respected.
+   */
+  setSyntheticCap(policy: string, cap: SyntheticRateLimitCap | null): void {
+    if (!cap) {
+      this.syntheticCaps.delete(policy);
+      return;
+    }
+    const maxHits = Math.max(1, Math.floor(cap.maxHits));
+    const periodSeconds = Math.max(1, cap.periodSeconds);
+    const rule = cap.rule?.trim() || 'guest-cf-cap';
+    const now = this.now();
+    const cutoff = now - periodSeconds * 1000;
+
+    let seedTimestamps: number[] = [];
+    const existingSyn = this.syntheticCaps.get(policy);
+    if (existingSyn) {
+      seedTimestamps = existingSyn.hitTimestamps.filter((ts) => ts > cutoff);
+    } else {
+      const state = this.policies.get(policy);
+      if (state) {
+        for (const tiers of state.rules.values()) {
+          for (const tier of tiers) {
+            const recent = tier.hitTimestamps.filter((ts) => ts > cutoff);
+            if (recent.length > seedTimestamps.length) {
+              seedTimestamps = recent.slice();
+            }
+          }
+        }
+      }
+    }
+
+    this.syntheticCaps.set(policy, {
+      maxHits,
+      periodSeconds,
+      rule,
+      hitTimestamps: seedTimestamps.sort((a, b) => a - b),
+    });
+  }
+
+  getSyntheticCap(policy: string): SyntheticRateLimitCap | undefined {
+    const syn = this.syntheticCaps.get(policy);
+    if (!syn) {
+      return undefined;
+    }
+    return {
+      maxHits: syn.maxHits,
+      periodSeconds: syn.periodSeconds,
+      rule: syn.rule,
+    };
   }
 
   /**
@@ -444,11 +517,11 @@ export class RateLimitGuard {
    */
   getRequiredWaitMs(policy: string): number {
     const state = this.policies.get(policy);
-    if (!state) {
+    if (!state && !this.syntheticCaps.has(policy)) {
       return 0;
     }
     const now = this.now();
-    return this.computeRequiredWait(state, now).requiredBaseWaitMs;
+    return this.computeRequiredWait(policy, state, now).requiredBaseWaitMs;
   }
 
   /**
@@ -463,7 +536,7 @@ export class RateLimitGuard {
     const targetNames =
       policies && policies.length > 0
         ? Array.from(new Set(policies))
-        : Array.from(this.policies.keys());
+        : Array.from(new Set([...this.policies.keys(), ...this.syntheticCaps.keys()]));
 
     let maxUtilization = 0;
     let cooldownMs = 0;
@@ -476,8 +549,9 @@ export class RateLimitGuard {
         maxUtilization = util;
       }
       const state = this.policies.get(name);
+      const syn = this.syntheticCaps.get(name);
       if (state) {
-        const wait = this.computeRequiredWait(state, now).requiredBaseWaitMs;
+        const wait = this.computeRequiredWait(name, state, now).requiredBaseWaitMs;
         if (wait > cooldownMs) {
           cooldownMs = wait;
         }
@@ -502,6 +576,29 @@ export class RateLimitGuard {
             });
           }
         }
+      }
+      if (syn) {
+        if (!state) {
+          const wait = this.computeRequiredWait(name, undefined, now).requiredBaseWaitMs;
+          if (wait > cooldownMs) {
+            cooldownMs = wait;
+          }
+        }
+        this.pruneSyntheticHits(syn, now);
+        const synUtil = Math.min(1, syn.hitTimestamps.length / syn.maxHits);
+        if (synUtil > maxUtilization) {
+          maxUtilization = synUtil;
+        }
+        tiers.push({
+          policy: name,
+          rule: syn.rule,
+          hits: syn.hitTimestamps.length,
+          maxHits: syn.maxHits,
+          periodSeconds: syn.periodSeconds,
+          restrictedSeconds: 0,
+          utilization: synUtil,
+          restrictedRemainingMs: 0,
+        });
       }
     }
 
@@ -662,56 +759,82 @@ export class RateLimitGuard {
     };
   }
 
+  private pruneSyntheticHits(syn: SyntheticCapState, now: number): void {
+    const cutoff = now - syn.periodSeconds * 1000;
+    while (syn.hitTimestamps.length > 0 && (syn.hitTimestamps[0] ?? 0) <= cutoff) {
+      syn.hitTimestamps.shift();
+    }
+  }
+
   private computeRequiredWait(
-    state: PolicyBucketState,
+    policy: string,
+    state: PolicyBucketState | undefined,
     now: number,
   ): { requiredBaseWaitMs: number; blockingRule: string | undefined } {
     let requiredBaseWaitMs = 0;
     let blockingRule: string | undefined;
 
-    if (state.retryAfterUntilMs > now) {
-      requiredBaseWaitMs = state.retryAfterUntilMs - now;
-    }
+    if (state) {
+      if (state.retryAfterUntilMs > now) {
+        requiredBaseWaitMs = state.retryAfterUntilMs - now;
+      }
 
-    for (const tiers of state.rules.values()) {
-      for (const tier of tiers) {
-        this.pruneExpiredHits(tier, now);
+      for (const tiers of state.rules.values()) {
+        for (const tier of tiers) {
+          this.pruneExpiredHits(tier, now);
 
-        if (tier.restrictedUntilMs > now) {
-          const restrictionWait = tier.restrictedUntilMs - now;
-          if (restrictionWait > requiredBaseWaitMs) {
-            requiredBaseWaitMs = restrictionWait;
-            blockingRule = tier.rule;
-          }
-        }
-
-        if (tier.maxHits <= 0) {
-          const periodWait = tier.periodSeconds * 1000;
-          if (periodWait > requiredBaseWaitMs) {
-            requiredBaseWaitMs = periodWait;
-            blockingRule = tier.rule;
-          }
-          continue;
-        }
-
-        // Anti-ban headroom (default 1 when maxHits >= 3, or custom CI resolver) so we
-        // stop/wait BEFORE sending the request that could trip a 600s server restriction.
-        const rawHeadroom = this.headroomResolver
-          ? this.headroomResolver(tier.maxHits, tier.periodSeconds)
-          : tier.maxHits >= 3
-            ? 1
-            : 0;
-        const headroom = Math.max(0, Math.min(tier.maxHits - 1, Math.floor(rawHeadroom)));
-        const effectiveMaxHits = tier.maxHits - headroom;
-        if (tier.hitTimestamps.length >= effectiveMaxHits) {
-          const oldestBlockingIndex = tier.hitTimestamps.length - effectiveMaxHits;
-          const oldestBlockingHit = tier.hitTimestamps[oldestBlockingIndex];
-          if (oldestBlockingHit !== undefined) {
-            const windowWait = oldestBlockingHit + tier.periodSeconds * 1000 - now;
-            if (windowWait > requiredBaseWaitMs) {
-              requiredBaseWaitMs = windowWait;
+          if (tier.restrictedUntilMs > now) {
+            const restrictionWait = tier.restrictedUntilMs - now;
+            if (restrictionWait > requiredBaseWaitMs) {
+              requiredBaseWaitMs = restrictionWait;
               blockingRule = tier.rule;
             }
+          }
+
+          if (tier.maxHits <= 0) {
+            const periodWait = tier.periodSeconds * 1000;
+            if (periodWait > requiredBaseWaitMs) {
+              requiredBaseWaitMs = periodWait;
+              blockingRule = tier.rule;
+            }
+            continue;
+          }
+
+          // Anti-ban headroom (default 1 when maxHits >= 3, or custom CI resolver) so we
+          // stop/wait BEFORE sending the request that could trip a 600s server restriction.
+          const rawHeadroom = this.headroomResolver
+            ? this.headroomResolver(tier.maxHits, tier.periodSeconds)
+            : tier.maxHits >= 3
+              ? 1
+              : 0;
+          const headroom = Math.max(0, Math.min(tier.maxHits - 1, Math.floor(rawHeadroom)));
+          const effectiveMaxHits = tier.maxHits - headroom;
+          if (tier.hitTimestamps.length >= effectiveMaxHits) {
+            const oldestBlockingIndex = tier.hitTimestamps.length - effectiveMaxHits;
+            const oldestBlockingHit = tier.hitTimestamps[oldestBlockingIndex];
+            if (oldestBlockingHit !== undefined) {
+              const windowWait = oldestBlockingHit + tier.periodSeconds * 1000 - now;
+              if (windowWait > requiredBaseWaitMs) {
+                requiredBaseWaitMs = windowWait;
+                blockingRule = tier.rule;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const syn = this.syntheticCaps.get(policy);
+    if (syn) {
+      this.pruneSyntheticHits(syn, now);
+      if (syn.hitTimestamps.length >= syn.maxHits) {
+        const oldestBlockingIndex = syn.hitTimestamps.length - syn.maxHits;
+        const oldestBlockingHit = syn.hitTimestamps[oldestBlockingIndex];
+        if (oldestBlockingHit !== undefined) {
+          const synWait = oldestBlockingHit + syn.periodSeconds * 1000 - now;
+          if (synWait > requiredBaseWaitMs) {
+            requiredBaseWaitMs = synWait;
+            blockingRule = syn.rule;
           }
         }
       }
@@ -728,7 +851,7 @@ export class RateLimitGuard {
     while (true) {
       throwIfAborted(signal);
       const now = this.now();
-      const { requiredBaseWaitMs, blockingRule } = this.computeRequiredWait(state, now);
+      const { requiredBaseWaitMs, blockingRule } = this.computeRequiredWait(policy, state, now);
 
       if (requiredBaseWaitMs <= 0) {
         // Reserve one slot in every tracked tier of this policy
@@ -736,6 +859,10 @@ export class RateLimitGuard {
           for (const tier of tiers) {
             tier.hitTimestamps.push(now);
           }
+        }
+        const syn = this.syntheticCaps.get(policy);
+        if (syn) {
+          syn.hitTimestamps.push(now);
         }
         return;
       }

@@ -2,6 +2,8 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
   CurrencyRatesLoader,
+  DEFAULT_GUEST_FETCH_CAP,
+  DEFAULT_GUEST_FETCH_PERIOD_SEC,
   DEFAULT_HIGH_MAX_DIV,
   DEFAULT_HIGH_MIN_DIV,
   DEFAULT_MAX_SNAPSHOT_AGE_DAYS,
@@ -174,6 +176,34 @@ export function formatVerifiedAuthStatusLog(authStatus: TradeAuthStatus): string
   return undefined;
 }
 
+export function formatFetchProfileLog(
+  mode: 'guest' | 'account',
+  cap = DEFAULT_GUEST_FETCH_CAP,
+  periodSec = DEFAULT_GUEST_FETCH_PERIOD_SEC,
+  reason?: string,
+): string {
+  if (mode === 'account') {
+    return 'Profil fetch : Account vérifié (plafond GGG 50/300s)';
+  }
+  const suffix = reason ? ` — ${reason}` : '';
+  return `Profil fetch : invité anti-Cloudflare (plafond local ${cap}/${periodSec}s)${suffix}`;
+}
+
+export function isCloudflareHidden429Error(err: unknown): boolean {
+  if (!(err instanceof TradeClientError) || err.status !== 429) {
+    return false;
+  }
+  const msg = err.message.toLowerCase();
+  return msg.includes('server=cloudflare') && !msg.includes('x-rate-limit-ip=');
+}
+
+export function resolveGuestFetchCap(opts: { guestFetchCap?: number }): number {
+  if (opts.guestFetchCap !== undefined && Number.isFinite(opts.guestFetchCap) && opts.guestFetchCap >= 1) {
+    return Math.floor(opts.guestFetchCap);
+  }
+  return DEFAULT_GUEST_FETCH_CAP;
+}
+
 export interface MetaSyncCliOptions {
   league?: string;
   slots: string[];
@@ -195,6 +225,7 @@ export interface MetaSyncCliOptions {
   overridesPath?: string;
   delayMs?: number;
   maxWaitSec?: number;
+  guestFetchCap?: number;
   fresh: boolean;
   minSlots?: number;
   ci?: boolean;
@@ -794,7 +825,7 @@ async function runWithBatchRateLimit<T>(
   isCi: boolean,
   http429Budget: Http429RetryBudget,
   isInterrupted: () => boolean,
-  onAfterAttempt: () => void,
+  onAfterAttempt: (err?: unknown) => void,
   fn: () => Promise<T>,
 ): Promise<T> {
   if (delayBeforeMs > 0) {
@@ -814,7 +845,7 @@ async function runWithBatchRateLimit<T>(
     onAfterAttempt();
     return result;
   } catch (err) {
-    onAfterAttempt();
+    onAfterAttempt(err);
     const retryWaitMs = getRateLimitAbortWaitMs(err, rateLimiter);
     const isHttp429 = err instanceof TradeClientError && err.status === 429;
     if (isHttp429) {
@@ -851,7 +882,7 @@ async function runWithBatchRateLimit<T>(
           onAfterAttempt();
           return retryResult;
         } catch (retryErr) {
-          onAfterAttempt();
+          onAfterAttempt(retryErr);
           if (retryErr instanceof TradeClientError && retryErr.status === 429) {
             console.warn(`  Diagnostic HTTP 429 (après retry) : ${retryErr.message}`);
           }
@@ -881,7 +912,7 @@ async function fetchSampleSliceWithFallbacks(
   divineInExalted: number,
   hasPriorRequest: { value: boolean },
   isInterrupted: () => boolean,
-  onAuthChecked: () => void,
+  onAuthChecked: (err?: unknown) => void,
 ): Promise<{ totalHits: number; listings: TradeListing[] }> {
   const buildFor = (indexed: TradeIndexedOption, minDiv: number): TradeSearchPayload =>
     buildMetaSamplePayload(
@@ -1323,6 +1354,22 @@ export async function runMetaSync(
       await writeTextEnsureDir(latestSnapshotPath, serialized);
     };
 
+    const guestFetchCap = resolveGuestFetchCap(opts);
+    let guestFetchCapActive = false;
+    let accountProfileLogged = false;
+    const activateGuestFetchCap = (reason: string): void => {
+      if (guestFetchCapActive) {
+        return;
+      }
+      rateLimiter.setSyntheticCap(DEFAULT_TRADE_FETCH_POLICY, {
+        maxHits: guestFetchCap,
+        periodSeconds: DEFAULT_GUEST_FETCH_PERIOD_SEC,
+        rule: 'guest-cf-cap',
+      });
+      guestFetchCapActive = true;
+      console.log(formatFetchProfileLog('guest', guestFetchCap, DEFAULT_GUEST_FETCH_PERIOD_SEC, reason));
+    };
+
     const sessionCookie = process.env['POE_SESSID'];
     const hasSessionCookie = Boolean(sessionCookie && sessionCookie.trim().length > 0);
     const clientOpts: TradeClientOptions = {
@@ -1337,17 +1384,26 @@ export async function runMetaSync(
     }
     const tradeClient = new TradeClient(clientOpts);
     let authStatusLogged = false;
-    const logVerifiedAuthOnce = (): void => {
+    const logVerifiedAuthOnce = (err?: unknown): void => {
+      if (isCloudflareHidden429Error(err) && !guestFetchCapActive) {
+        activateGuestFetchCap('HTTP 429 Cloudflare sans X-Rate-Limit-Ip');
+      }
       if (authStatusLogged) {
         return;
       }
-      const statusMsg = formatVerifiedAuthStatusLog(tradeClient.getAuthStatus());
+      const authStatus = tradeClient.getAuthStatus();
+      const statusMsg = formatVerifiedAuthStatusLog(authStatus);
       if (statusMsg) {
         authStatusLogged = true;
-        if (tradeClient.getAuthStatus() === 'expired') {
+        if (authStatus === 'expired') {
           console.warn(statusMsg);
+          activateGuestFetchCap('POESESSID expiré ou ignoré');
         } else {
           console.log(statusMsg);
+          if (!accountProfileLogged && !guestFetchCapActive) {
+            accountProfileLogged = true;
+            console.log(formatFetchProfileLog('account'));
+          }
         }
       }
     };
@@ -1360,6 +1416,9 @@ export async function runMetaSync(
           : '';
     console.log(`=== Meta-Sync PoE2 (${activeLeague}) ===`);
     console.log(`  Auth          : ${formatStartupAuthBanner(hasSessionCookie)}`);
+    if (!hasSessionCookie) {
+      activateGuestFetchCap('aucun POESESSID fourni');
+    }
     console.log(
       `  Slots cibles  : ${opts.slots.length} | Sample: ${opts.sampleSize}/tranche | iLvl >= ${opts.minIlvl} | High ${opts.highMinDiv}–${opts.highMaxDiv} div${tierLabel} | Low 1–${opts.lowMaxEx} ex | 1 div = ${rates.divineInExalted.toFixed(1)} ex`,
     );

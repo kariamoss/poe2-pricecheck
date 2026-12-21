@@ -1,9 +1,8 @@
-name: Meta-Sync (Bi-weekly)
+name: Meta-Sync (Manual fallback)
 
+# La cadence bi-hebdomadaire tourne désormais en local sur Windows (IP résidentielle)
+# via `npm run meta:schedule:install` afin d'éviter les HTTP 429 des runners Azure partagés.
 on:
-  schedule:
-    - cron: '0 4 * * 1'
-    - cron: '0 4 * * 4'
   workflow_dispatch:
     inputs:
       league:
