@@ -2,6 +2,31 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.6.0
+
+### Nouveautés
+- **Fiche dédiée pour les devises, fragments, omens et essences** : comparaison rapide des taux réels contre Exalted, Chaos et Divine, estimation des frais en or avant échange, indicateur de liquidité, tendance 7 jours face à la Divine et alerte lorsqu'il vaut mieux accumuler avant de vendre.
+- **Compagnon Currency Exchange (`Alt + C`)** accessible directement en jeu, avec trois onglets clairs :
+  - **Échanges** : compare l'échange direct et les trajets en deux étapes via Exalted, Chaos ou Divine, avec les montants entiers prêts à saisir et le coût total en or.
+  - **Marché** : classe les valeurs refuges liquides par tranche de budget (`< 1 div`, `1–15 div`, `15+ div`) ainsi que celles en perte de valeur à convertir.
+  - **Achat / Vente** : met en avant les paires les plus liquides présentant un écart exploitable sur la dernière heure, avec repère visuel lorsqu'un ordre extrême gonfle la fourchette.
+- **Lecture des offres live (`Alt + E` sur *Market Ratio*)** : capture les offres *AVAILABLE* et *COMPETING* affichées chez Alva ou Ange et ouvre le panneau latéral **OFFRES LIVE** à droite de la fenêtre d'échange, sans masquer les cases ni les taux.
+  - Affiche l'écart réel actuel, le risque de dérapage selon la quantité voulue, les murs de liquidité notables et trois propositions d'ordres entiers prêtes à saisir (**Instantané**, **Devancer la file**, **Rapide**), avec raccourci **Comparer dans Échanges**.
+  - Mémorisation temporaire des derniers écarts observés pour les rappeler dans les onglets **Échanges** et **Achat / Vente**.
+- **Recherche rapide de devises** directement depuis une fiche ou en cas de capture impossible.
+
+### Améliorations
+- Meilleure gestion des délais d'attente Trade2 et synchronisation locale automatique des données de la méta.
+- Interface Currency Exchange et Offres live entièrement en français clair, sans jargon boursier, avec reconnaissance des devises même lorsque le curseur survole une icône, un nom sur plusieurs lignes ou un badge de tier (*II*, *III*).
+- Détection fiable des paires dans les deux sens (`1 : N` et `N : 1`) et affichage honnête des petits échanges (évite les arrondis trompeurs comme `1 : 1`).
+- En-tête dédié **CURRENCY EXCHANGE** / **OFFRES LIVE** plus lisible, sans répétition de l'onglet actif ni affichage résiduel du dernier objet consulté.
+
+### Corrections
+- Les paliers regroupant le reste des offres en bout de liste (`<` ou `>`) ne sont plus pris à tort pour des murs de liquidité ni inclus dans le stock exécutable.
+- Les valeurs de lecture aberrantes sont automatiquement écartées pour éviter les faux écarts ou taux incohérents dans les échanges et les observations mémorisées.
+- L'ordre **Devancer la file** propose toujours un taux strictement devant la première offre concurrente (jamais à égalité derrière la file) et n'apparaît plus en doublon avec **Rapide**.
+- Les captures répétées avec `Alt + E` masquent proprement la fenêtre précédente afin de ne jamais recouvrir les offres lues.
+
 ## v1.5.0
 
 ### Améliorations
