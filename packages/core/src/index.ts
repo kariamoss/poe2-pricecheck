@@ -11,6 +11,8 @@ export {
 } from './net/http-transport.js';
 
 export {
+  DEFAULT_GUEST_FETCH_CAP,
+  DEFAULT_GUEST_FETCH_PERIOD_SEC,
   RateLimitExceededError,
   RateLimitGuard,
   detectRateLimitAuthSignal,
@@ -27,6 +29,7 @@ export {
   type SerializedPolicyState,
   type SerializedRateLimitState,
   type SerializedRuleTierBucket,
+  type SyntheticRateLimitCap,
   type WrapTransportOptions,
 } from './net/rate-limiter.js';
 
@@ -69,7 +72,9 @@ export {
   createCurrencyConverter,
   normalizeCurrencyId,
   parsePoeNinjaAllCurrencyRates,
+  parsePoeNinjaCoreRates,
   parsePoeNinjaCurrencyOverview,
+  parsePoeNinjaExchangeCatalog,
   parsePoeNinjaSparklines,
   toBestCurrency,
   type BestCurrencyOptions,
@@ -82,7 +87,9 @@ export {
   type CurrencyRatesMap,
   type CurrencyRatesSnapshot,
   type CurrencySparkline,
+  type ExchangeCatalogEntry,
   type LoadRatesOptions,
+  type PoeNinjaExchangeCategory,
 } from './data/currency-rates.js';
 
 export {
@@ -356,3 +363,102 @@ export {
   type PriceEstimationMeta,
   type PriceKeyDriver,
 } from './pricing/price-estimator.js';
+
+export {
+  CurrencyExchangeClient,
+  DEFAULT_CURRENCY_EXCHANGE_BASE_URL,
+  DEFAULT_CURRENCY_EXCHANGE_TTL_MS,
+  EXCHANGE_PIVOT_CURRENCIES,
+  buildCatalogIconSegmentMap,
+  buildExchangePairKey,
+  buildStaticMetadataPathMap,
+  getExchangePairStats,
+  inferExchangeCategoryFromItem,
+  matchParsedItemToExchange,
+  normalizeExchangeItemId,
+  parseGggExchangeDigest,
+  resolveCanonicalExchangeId,
+  type CurrencyExchangeClientOptions,
+  type CurrencyExchangeSnapshot,
+  type ExchangePairStats,
+  type LoadExchangeOptions,
+  type MatchedExchangeItem,
+} from './pricing/currency-exchange-client.js';
+
+export {
+  collectExchangeCandidates,
+  levenshteinDistance,
+  matchCurrencyFromOcrLines,
+  matchCurrencyFromOcrText,
+  normalizeCurrencyMatchText,
+  searchExchangeCatalog,
+  type CurrencyOcrMatchResult,
+  type CurrencySearchEntry,
+  type CursorOcrPayload,
+  type ExchangeCandidateItem,
+  type OcrLineRect,
+} from './pricing/currency-ocr-matcher.js';
+
+export {
+  resolveCurrencyPrior,
+  type CurrencyPriorLookupInput,
+  type CurrencyStorePrior,
+  type CurrencyStoreProfile,
+} from './pricing/currency-priors.js';
+
+export {
+  DEFAULT_GOLD_FEE_CONFIG,
+  analyzeCurrencyItem,
+  computeCurrencyYield,
+  computeDelta7dVsDivine,
+  formatExchangeRatio,
+  type AnalyzeCurrencyOptions,
+  type CurrencyAdvice,
+  type CurrencyPairComparison,
+  type CurrencyReserveVerdict,
+  type CurrencyUnitValues,
+  type CurrencyYieldResult,
+  type ExchangeExecutionMode,
+  type ExchangeLiquidityLevel,
+  type ExchangeSpreadAdvice,
+  type GoldFeeConfig,
+  type RelativeSparklineAnalysis,
+  type ReserveVerdictStage,
+} from './pricing/currency-advisor.js';
+
+export {
+  computeCleanExchangeOrder,
+  findBestExchangeRoutes,
+  rankSpreadOpportunities,
+  rankStoreOfValue,
+  type CleanExchangeOrderResult,
+  type CleanExchangeOrderSide,
+  type ExchangeBudgetFilter,
+  type ExchangeRoute,
+  type ExchangeRouteStep,
+  type RouteHop,
+  type SpreadOpportunityEntry,
+  type StoreOfValueRankEntry,
+} from './pricing/currency-router.js';
+
+export {
+  analyzeLiveOrderbook,
+  buildOrderbookStrategies,
+  detectOrderbookWalls,
+  formatOrderbookRatioPair,
+  isLiveOrderbookSpreadPlausible,
+  parseExchangeOrderbookFromOcr,
+  parseOrderbookRatio,
+  parseOrderbookStock,
+  simulateInstantFill,
+  type AnalyzeLiveOrderbookOptions,
+  type InstantFillSimulation,
+  type LiveOrderbookAnalysis,
+  type OrderbookCatalogInput,
+  type OrderbookEntry,
+  type OrderbookStrategy,
+  type OrderbookStrategyKind,
+  type OrderbookWall,
+  type ParsedExchangeOrderbook,
+  type ParsedOrderbookCurrency,
+} from './pricing/orderbook-ocr.js';

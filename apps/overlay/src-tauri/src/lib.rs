@@ -76,6 +76,10 @@ pub struct ItemCapturedEvent {
     pub source: String,
     pub capture: win32::CaptureItemResult,
     pub elevation: win32::ElevationStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_capture: Option<well_of_souls::CursorOcrPayload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +245,8 @@ fn trigger_tray_clipboard_test(app: &AppHandle) {
             source: "tray".to_string(),
             capture,
             elevation,
+            ocr_text: None,
+            ocr_capture: None,
         },
     );
 }
@@ -409,6 +415,7 @@ fn apply_lifecycle_tick(
     status_item: &MenuItem<tauri::Wry>,
     tray: &tauri::tray::TrayIcon<tauri::Wry>,
     alt_e_shortcut: Shortcut,
+    alt_c_shortcut: Shortcut,
     detected_running: bool,
 ) {
     let state = app.state::<OverlayState>();
@@ -431,14 +438,26 @@ fn apply_lifecycle_tick(
     };
 
     if actions.register_hotkey {
+        let mut any_ok = false;
         match app.global_shortcut().register(alt_e_shortcut) {
             Ok(()) => {
-                if let Ok(mut machine) = state.lifecycle_machine.lock() {
-                    machine.set_hotkey_registered(true);
-                }
+                any_ok = true;
             }
             Err(err) => {
                 eprintln!("Warning: unable to register Alt+E global shortcut: {err}");
+            }
+        }
+        match app.global_shortcut().register(alt_c_shortcut) {
+            Ok(()) => {
+                any_ok = true;
+            }
+            Err(err) => {
+                eprintln!("Warning: unable to register Alt+C global shortcut: {err}");
+            }
+        }
+        if any_ok {
+            if let Ok(mut machine) = state.lifecycle_machine.lock() {
+                machine.set_hotkey_registered(true);
             }
         }
     }
@@ -446,6 +465,9 @@ fn apply_lifecycle_tick(
     if actions.unregister_hotkey {
         if let Err(err) = app.global_shortcut().unregister(alt_e_shortcut) {
             eprintln!("Warning: unable to unregister Alt+E global shortcut: {err}");
+        }
+        if let Err(err) = app.global_shortcut().unregister(alt_c_shortcut) {
+            eprintln!("Warning: unable to unregister Alt+C global shortcut: {err}");
         }
         if let Ok(mut machine) = state.lifecycle_machine.lock() {
             machine.set_hotkey_registered(false);
@@ -793,6 +815,46 @@ fn apply_well_overlay_position(
 #[tauri::command]
 fn position_overlay_for_well(app: AppHandle, well_panel_rect: win32::WindowRect) {
     apply_well_overlay_position(&app, well_panel_rect, None);
+}
+
+#[tauri::command]
+fn position_overlay_for_orderbook(
+    app: AppHandle,
+    cursor_x: i32,
+    cursor_y: i32,
+    avoid_left_x: Option<i32>,
+    avoid_right_x: Option<i32>,
+) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (overlay_w, overlay_h) = match window.outer_size() {
+        Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
+        _ => (
+            (DEFAULT_OVERLAY_WIDTH as f64 * scale).round() as i32,
+            (DEFAULT_OVERLAY_HEIGHT as f64 * scale).round() as i32,
+        ),
+    };
+    let preferred_hwnd = app
+        .state::<OverlayState>()
+        .last_poe_hwnd
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    let game_rect = win32::find_poe2_window_info(preferred_hwnd).map(|i| i.game_rect);
+    let monitor_rect = win32::get_monitor_work_area(cursor_x, cursor_y);
+    let (x, y) = win32::compute_orderbook_overlay_position(
+        cursor_x,
+        cursor_y,
+        avoid_left_x,
+        avoid_right_x,
+        overlay_w,
+        overlay_h,
+        game_rect,
+        monitor_rect,
+    );
+    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
 }
 
 #[tauri::command]
@@ -1201,6 +1263,7 @@ pub fn run() {
     let http_state = http::HttpClientState::new().expect("failed to initialize HTTP client");
 
     let alt_e_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyE);
+    let alt_c_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyC);
 
     tauri::Builder::default()
         .manage(http_state)
@@ -1209,7 +1272,38 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
-                    if shortcut != &alt_e_shortcut || event.state() != ShortcutState::Pressed {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+
+                    // Alt+C: instant Currency Exchange Companion (no Ctrl+C, no OCR)
+                    if shortcut == &alt_c_shortcut {
+                        let app_handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let (cursor_x, cursor_y) = win32::get_cursor_pos();
+                            let preferred_hwnd = app_handle
+                                .state::<OverlayState>()
+                                .last_poe_hwnd
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g);
+                            let poe_info = win32::find_poe2_window_info(preferred_hwnd);
+                            let state_ref = app_handle.state::<OverlayState>();
+                            state_ref.is_onboarding.store(false, Ordering::SeqCst);
+                            state_ref.is_manual_open.store(true, Ordering::SeqCst);
+                            show_overlay_near(
+                                &app_handle,
+                                cursor_x,
+                                cursor_y,
+                                poe_info.as_ref().map(|i| i.game_rect),
+                                poe_info.as_ref().map(|i| i.hwnd),
+                            );
+                            let _ = app_handle.emit("open-currency-exchange", ());
+                        });
+                        return;
+                    }
+
+                    if shortcut != &alt_e_shortcut {
                         return;
                     }
 
@@ -1232,9 +1326,25 @@ pub fn run() {
                             .and_then(|g| *g);
 
                         let overlay_win = app_handle.get_webview_window("main");
-                        let overlay_is_active = overlay_win.as_ref().is_some_and(|w| {
-                            w.is_visible().unwrap_or(false) || w.is_focused().unwrap_or(false)
-                        });
+                        let overlay_hwnd_raw = {
+                            #[cfg(windows)]
+                            {
+                                overlay_win
+                                    .as_ref()
+                                    .and_then(|w| w.hwnd().ok())
+                                    .map(|h| h.0 as isize)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                None
+                            }
+                        };
+                        let overlay_is_active = overlay_hwnd_raw
+                            .map(win32::is_window_visible_raw)
+                            .unwrap_or(false)
+                            || overlay_win.as_ref().is_some_and(|w| {
+                                w.is_visible().unwrap_or(false) || w.is_focused().unwrap_or(false)
+                            });
 
                         let (cursor_x, cursor_y) = win32::get_cursor_pos();
                         let fg = win32::get_foreground_poe_info();
@@ -1265,6 +1375,9 @@ pub fn run() {
                                         .suppress_next_focus_refocus
                                         .store(true, Ordering::SeqCst);
                                     hide_inspector_window_internal(&app_clone);
+                                    if let Some(hwnd) = overlay_hwnd_raw {
+                                        win32::hide_window_raw(hwnd);
+                                    }
                                     if let Some(w) = app_clone.get_webview_window("main") {
                                         let _ = w.hide();
                                     }
@@ -1328,6 +1441,30 @@ pub fn run() {
                                 *guard = None;
                             }
 
+                            // Pre-capture a wide GDI bitmap around the cursor BEFORE releasing Alt
+                            // or sending Ctrl+C, because PoE2 hides the `AVAILABLE TRADES / COMPETING TRADES`
+                            // tooltip as soon as Alt is released. Dropped immediately (< 5ms) if Ctrl+C succeeds.
+                            let pre_ocr_capture: Option<(
+                                win32::WindowRect,
+                                i32,
+                                i32,
+                                well_of_souls::CapturedBitmap,
+                            )> = poe_info.as_ref().and_then(|info| {
+                                let (pre_cx, pre_cy) = win32::get_cursor_pos();
+                                let crop = well_of_souls::compute_orderbook_ocr_crop(
+                                    info.game_rect,
+                                    pre_cx,
+                                    pre_cy,
+                                )?;
+                                match well_of_souls::capture_screen_rect_bgra(crop) {
+                                    Ok(bmp) => Some((crop, pre_cx, pre_cy, bmp)),
+                                    Err(err) => {
+                                        eprintln!("[CurrencyOCR] pre-capture failed: {err}");
+                                        None
+                                    }
+                                }
+                            });
+
                             let capture = win32::capture_item_text();
                             let elevation = win32::check_elevation_mismatch();
 
@@ -1335,7 +1472,11 @@ pub fn run() {
                             // so if "WELL OF SOULS" is detected, the overlay opens directly at
                             // wellPanelRect.right + 14px without ever overlapping the Well panel.
                             let mut detected_well_rect: Option<win32::WindowRect> = None;
+                            let mut fallback_ocr_text: Option<String> = None;
+                            let mut fallback_ocr_capture: Option<well_of_souls::CursorOcrPayload> = None;
                             if capture.ok {
+                                // Normal item/stash capture succeeded: free the GDI bitmap without running WinRT OCR.
+                                drop(pre_ocr_capture);
                                 if let Some(game_rect) = capture.game_rect {
                                     if well_of_souls::should_pre_capture_well(
                                         game_rect,
@@ -1438,6 +1579,68 @@ pub fn run() {
                                         }
                                     }
                                 }
+                            } else {
+                                // Currency Exchange OCR fallback when Ctrl+C returns nothing.
+                                // Reuses the wide GDI bitmap captured BEFORE Alt was released so the
+                                // `AVAILABLE TRADES / COMPETING TRADES` tooltip is preserved intact.
+                                let ocr_source = pre_ocr_capture.or_else(|| {
+                                    let game_rect = capture.game_rect?;
+                                    if overlay_is_active {
+                                        std::thread::sleep(std::time::Duration::from_millis(55));
+                                        win32::flush_dwm_twice();
+                                    }
+                                    let crop = well_of_souls::compute_orderbook_ocr_crop(
+                                        game_rect,
+                                        capture.cursor_x,
+                                        capture.cursor_y,
+                                    )?;
+                                    let bmp = well_of_souls::capture_screen_rect_bgra(crop).ok()?;
+                                    Some((crop, capture.cursor_x, capture.cursor_y, bmp))
+                                });
+
+                                if let Some((crop, ocr_cx, ocr_cy, bmp)) = ocr_source {
+                                    let (win_w, win_h) = capture
+                                        .game_rect
+                                        .map(|r| (r.width(), r.height()))
+                                        .unwrap_or((bmp.width, bmp.height));
+                                    if let Ok((rect_lines, debug_note)) =
+                                        well_of_souls::ocr_orderbook_two_pass(&bmp, win_w, win_h)
+                                    {
+                                        let joined = rect_lines
+                                            .iter()
+                                            .map(|l| l.text.trim())
+                                            .filter(|t| !t.is_empty())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        if !joined.is_empty() {
+                                            let cursor_rel_x = (ocr_cx - crop.left) as f64;
+                                            let cursor_rel_y = (ocr_cy - crop.top) as f64;
+                                            eprintln!(
+                                                "[CurrencyOCR] fallback segments={} cursorRel=({:.0},{:.0}) crop=({},{},{},{}) note={}",
+                                                rect_lines.len(),
+                                                cursor_rel_x,
+                                                cursor_rel_y,
+                                                crop.left,
+                                                crop.top,
+                                                crop.right,
+                                                crop.bottom,
+                                                debug_note.as_deref().unwrap_or("ok")
+                                            );
+                                            fallback_ocr_text = Some(joined.clone());
+                                            fallback_ocr_capture = Some(well_of_souls::CursorOcrPayload {
+                                                cursor_rel_x,
+                                                cursor_rel_y,
+                                                capture_width: crop.width() as f64,
+                                                capture_height: crop.height() as f64,
+                                                capture_origin_x: crop.left as f64,
+                                                capture_origin_y: crop.top as f64,
+                                                lines: rect_lines,
+                                                raw_text: joined,
+                                                debug_note,
+                                            });
+                                        }
+                                    }
+                                }
                             }
 
                             let state_ref = app_handle.state::<OverlayState>();
@@ -1467,6 +1670,8 @@ pub fn run() {
                                     source: "hotkey".to_string(),
                                     capture,
                                     elevation,
+                                    ocr_text: fallback_ocr_text,
+                                    ocr_capture: fallback_ocr_capture,
                                 },
                             );
                         }
@@ -1504,6 +1709,7 @@ pub fn run() {
             scan_well_of_souls,
             scan_ritual_tribute,
             position_overlay_for_well,
+            position_overlay_for_orderbook,
             clear_well_anchor,
         ])
         .on_window_event(|window, event| {
@@ -1754,12 +1960,13 @@ pub fn run() {
                 });
             }
 
-            // Apply initial standby/active state (registers Alt+E only if PoE2 is running)
+            // Apply initial standby/active state (registers Alt+E & Alt+C only if PoE2 is running)
             apply_lifecycle_tick(
                 app.handle(),
                 &status_item,
                 &tray,
                 alt_e_shortcut,
+                alt_c_shortcut,
                 initial_poe2_running,
             );
 
@@ -1780,6 +1987,7 @@ pub fn run() {
                             &status_for_main,
                             &tray_for_main,
                             alt_e_shortcut,
+                            alt_c_shortcut,
                             detected_running,
                         );
                     })

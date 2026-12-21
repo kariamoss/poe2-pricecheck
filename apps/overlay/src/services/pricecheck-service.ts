@@ -1,4 +1,5 @@
 import {
+  CurrencyExchangeClient,
   CurrencyRatesLoader,
   RateLimitExceededError,
   RateLimitGuard,
@@ -6,6 +7,7 @@ import {
   TradeClient,
   TradeClientError,
   TradeDataLoader,
+  analyzeCurrencyItem,
   buildRecombinatorTradeQueryOptions,
   buildTradeQuery,
   buildWellSimulatedOverrides,
@@ -16,8 +18,14 @@ import {
   evaluateWellOfSoulsOptions,
   extractRecombinatorModPools,
   isAbortError,
+  isLiveOrderbookSpreadPlausible,
+  matchCurrencyFromOcrLines,
+  matchCurrencyFromOcrText,
+  matchParsedItemToExchange,
+  parseExchangeOrderbookFromOcr,
   parsePoE2Item,
   rankItemMods,
+  resolveCanonicalExchangeId,
   runSearchLadder,
   sanitizePoeSessId,
   suggestRecombinatorCombos,
@@ -26,11 +34,15 @@ import {
   validateMetaWeights,
   type AppliedFilterSummary,
   type BuildTradeQueryOptions,
+  type CurrencyAdvice,
+  type CurrencyExchangeSnapshot,
   type CurrencyRatesSnapshot,
+  type CursorOcrPayload,
   type DirectCurrencyEstimate,
   type FilterOverride,
   type ItemRankingResult,
   type MetaWeights,
+  type ParsedExchangeOrderbook,
   type ParsedItem,
   type PriceEstimate,
   type RecombinatorComboEvaluation,
@@ -207,6 +219,7 @@ export interface PricecheckOutcome {
   staticData: TradeDataBundle['static'];
   estimate?: PriceEstimate;
   directEstimate?: DirectCurrencyEstimate;
+  currencyAdvice?: CurrencyAdvice;
   searchError?: SearchErrorInfo;
   elapsedMs: number;
   searchParams: {
@@ -294,16 +307,32 @@ function lookupProvisionalUniqueEstimate(
   return undefined;
 }
 
+export interface ObservedLiveSpread {
+  wantId: string;
+  haveId: string;
+  spreadPct: number;
+  bestAskRaw: string;
+  bestBidRaw?: string;
+  bestAskHavePerWant: number;
+  bestBidHavePerWant?: number;
+  observedAt: number;
+}
+
+const LIVE_SPREAD_TTL_MS = 3 * 60 * 1000;
+
 export class OverlayPricecheckService {
   private readonly transport = new TauriHttpTransport();
   private readonly cache = new TauriCacheStorage();
   private readonly rateLimiter = new RateLimitGuard();
   private readonly tradeLoader: TradeDataLoader;
+  private readonly exchangeClient: CurrencyExchangeClient;
   private tradeClient: TradeClient;
 
   private tradeData: TradeDataBundle | null = null;
   private statMatcher: StatMatcher | null = null;
   private rates: CurrencyRatesSnapshot | null = null;
+  private exchangeSnapshot: CurrencyExchangeSnapshot | null = null;
+  private liveSpreads = new Map<string, ObservedLiveSpread>();
   private activeLeague = 'Standard';
   private settings: UserSettings = { ...DEFAULT_USER_SETTINGS };
   private settingsLoaded = false;
@@ -312,12 +341,18 @@ export class OverlayPricecheckService {
   private remoteMetaWeights: MetaWeights | null = null;
   private remoteMetaLoaded = false;
   private metaWeightsListeners = new Set<(weights: MetaWeights) => void>();
+  private exchangeSnapshotListeners = new Set<(snap: CurrencyExchangeSnapshot | null) => void>();
 
   constructor() {
     this.tradeLoader = new TradeDataLoader({
       transport: this.transport,
       cache: this.cache,
       rateLimiter: this.rateLimiter,
+    });
+    this.exchangeClient = new CurrencyExchangeClient({
+      transport: this.transport,
+      cache: this.cache,
+      onDiagnostic: (msg) => console.warn(msg),
     });
     this.tradeClient = this.createTradeClient(undefined);
   }
@@ -360,6 +395,22 @@ export class OverlayPricecheckService {
   private notifyMetaWeightsChanged(): void {
     const active = this.getActiveMetaWeights();
     for (const listener of this.metaWeightsListeners) {
+      listener(active);
+    }
+  }
+
+  subscribeExchangeSnapshotChange(
+    listener: (snap: CurrencyExchangeSnapshot | null) => void,
+  ): () => void {
+    this.exchangeSnapshotListeners.add(listener);
+    return () => {
+      this.exchangeSnapshotListeners.delete(listener);
+    };
+  }
+
+  private notifyExchangeSnapshotChanged(): void {
+    const active = this.getActiveExchangeSnapshot();
+    for (const listener of this.exchangeSnapshotListeners) {
       listener(active);
     }
   }
@@ -553,7 +604,7 @@ export class OverlayPricecheckService {
     if (
       !forceRefresh &&
       rates.source === 'cache' &&
-      (Object.keys(rates.ratesInExalted).length <= 3 || !rates.sparklines)
+      (Object.keys(rates.ratesInExalted).length <= 3 || !rates.sparklines || !rates.exchangeCatalog)
     ) {
       rates = await ratesLoader.loadRates(league, {
         forceRefresh: true,
@@ -562,6 +613,29 @@ export class OverlayPricecheckService {
     }
 
     return rates;
+  }
+
+  private refreshExchangeSnapshotInBackground(
+    league: string,
+    staticData: TradeDataBundle['static'],
+    forceRefresh: boolean,
+  ): void {
+    const exchangeCatalog = this.rates?.exchangeCatalog;
+    void this.exchangeClient
+      .loadSnapshot(league, {
+        forceRefresh,
+        staticData,
+        ...(exchangeCatalog ? { exchangeCatalog } : {}),
+      })
+      .then((snap) => {
+        if (this.activeLeague === league) {
+          this.exchangeSnapshot = snap;
+          this.notifyExchangeSnapshotChanged();
+        }
+      })
+      .catch(() => {
+        // Graceful fallback to poe.ninja alone
+      });
   }
 
   async loadSettingsOnly(): Promise<UserSettings> {
@@ -577,6 +651,7 @@ export class OverlayPricecheckService {
     await this.loadRemoteMetaWeightsCacheAndMaybeSync(false);
     const rates = await this.loadRatesForLeague(this.activeLeague, this.tradeData, false);
     this.rates = rates;
+    this.refreshExchangeSnapshotInBackground(this.activeLeague, this.tradeData.static, false);
 
     const statsCount = this.tradeData.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
     return {
@@ -611,6 +686,7 @@ export class OverlayPricecheckService {
         this.statMatcher = new StatMatcher(bundle.stats);
         this.activeLeague = activeLeague;
         this.rates = rates;
+        this.refreshExchangeSnapshotInBackground(activeLeague, bundle.static, forceRefresh);
 
         const statsCount = bundle.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
         return {
@@ -668,6 +744,7 @@ export class OverlayPricecheckService {
         const rates = await this.loadRatesForLeague(targetLeague, this.tradeData, false);
         this.activeLeague = targetLeague;
         this.rates = rates;
+        this.refreshExchangeSnapshotInBackground(targetLeague, this.tradeData.static, false);
       }
 
       const statsCount = this.tradeData.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
@@ -730,6 +807,226 @@ export class OverlayPricecheckService {
       ...(options?.bypassTtl !== undefined ? { bypassTtl: options.bypassTtl } : {}),
       ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     });
+  }
+
+  getActiveRates(): CurrencyRatesSnapshot | null {
+    return this.rates;
+  }
+
+  getActiveExchangeSnapshot(): CurrencyExchangeSnapshot | null {
+    if (this.exchangeSnapshot && this.exchangeSnapshot.league === this.activeLeague) {
+      return this.exchangeSnapshot;
+    }
+    return this.exchangeClient.getCachedSnapshot(this.activeLeague) ?? null;
+  }
+
+  getActiveStaticData(): TradeDataBundle['static'] | null {
+    return this.tradeData?.static ?? null;
+  }
+
+  async lookupCurrencyById(
+    nameOrId: string,
+    stackSize = 1,
+    categoryHint?: string,
+  ): Promise<PricecheckOutcome | null> {
+    if (!this.tradeData || !this.rates) {
+      await this.initialize(false);
+    }
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      return null;
+    }
+
+    const entry =
+      rates.exchangeCatalog?.[nameOrId.trim().toLowerCase()] ??
+      Object.values(rates.exchangeCatalog ?? {}).find(
+        (e) =>
+          e.id.toLowerCase() === nameOrId.trim().toLowerCase() ||
+          e.name.toLowerCase() === nameOrId.trim().toLowerCase(),
+      );
+    const displayName = entry?.name ?? nameOrId.trim();
+    const isGem = (entry?.category ?? categoryHint) === 'UncutGems' || /uncut/i.test(displayName);
+    const itemClass = isGem
+      ? 'Skill Gems'
+      : (entry?.category ?? categoryHint) === 'Ritual'
+        ? 'Omen'
+        : 'Stackable Currency';
+    const syntheticRaw = `Item Class: ${itemClass}
+Rarity: Currency
+${displayName}
+--------
+Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
+
+    const item = parsePoE2Item(syntheticRaw, this.statMatcher ?? new StatMatcher([]));
+    const ranking = this.rerankItem(item);
+    const activeExchangeSnap =
+      this.exchangeSnapshot && this.exchangeSnapshot.league === this.activeLeague
+        ? this.exchangeSnapshot
+        : this.exchangeClient.getCachedSnapshot(this.activeLeague);
+    const currencyAdvice = analyzeCurrencyItem(item, rates, {
+      ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
+      staticData: tradeData.static,
+      stackSizeOverride: Math.max(1, Math.round(stackSize)),
+    });
+    if (!currencyAdvice) {
+      return null;
+    }
+    const directEstimate = estimateDirectCurrencyPrice(item, rates, tradeData.static);
+    return {
+      item,
+      ranking,
+      ladder: {
+        mode: 'direct-currency',
+        status: this.settings.defaultStatus,
+        listings: [],
+        totalHits: 0,
+        ladderStep: 1,
+        appliedFilters: [],
+      },
+      league: this.activeLeague,
+      rates,
+      staticData: tradeData.static,
+      directEstimate,
+      currencyAdvice,
+      elapsedMs: 1,
+      searchParams: {
+        status: this.settings.defaultStatus,
+        priceOption: this.settings.defaultPriceOption,
+        indexed: this.settings.defaultIndexed,
+        fuzzyPct: this.settings.defaultFuzzyPct,
+        forceSearch: false,
+      },
+      rateLimit: this.getRateLimitSnapshot(),
+    };
+  }
+
+  private buildLiveSpreadKey(idA: string, idB: string): string {
+    const a = resolveCanonicalExchangeId(idA);
+    const b = resolveCanonicalExchangeId(idB);
+    return a <= b ? `${a}|${b}` : `${b}|${a}`;
+  }
+
+  private resolveReferenceHavePerWant(wantId: string, haveId: string): number | undefined {
+    const rates = this.rates;
+    if (!rates) return undefined;
+    const wKey = resolveCanonicalExchangeId(wantId);
+    const hKey = resolveCanonicalExchangeId(haveId);
+    const lookup = (k: string, raw: string): number | undefined => {
+      if (k === 'exalted') return 1;
+      if (k === 'chaos') return rates.chaosInExalted > 0 ? rates.chaosInExalted : undefined;
+      if (k === 'divine') return rates.divineInExalted > 0 ? rates.divineInExalted : undefined;
+      return rates.exchangeCatalog?.[k]?.valueInExalted ?? rates.ratesInExalted[k] ?? rates.ratesInExalted[raw];
+    };
+    const wEx = lookup(wKey, wantId);
+    const hEx = lookup(hKey, haveId);
+    if (wEx && hEx && wEx > 0 && hEx > 0) {
+      return wEx / hEx;
+    }
+    return undefined;
+  }
+
+  recordLiveSpread(orderbook: ParsedExchangeOrderbook, spreadPct: number | null): void {
+    const wantId = orderbook.wantCurrency?.id;
+    const haveId = orderbook.haveCurrency?.id;
+    const bestAsk = orderbook.available[0];
+    if (!wantId || !haveId || !bestAsk || spreadPct === null || !Number.isFinite(spreadPct)) {
+      return;
+    }
+    const bestBid = orderbook.competing[0];
+    const refRate = this.resolveReferenceHavePerWant(wantId, haveId);
+    if (
+      !isLiveOrderbookSpreadPlausible(
+        bestAsk.havePerWant,
+        bestBid?.havePerWant,
+        refRate,
+      )
+    ) {
+      return;
+    }
+    const entry: ObservedLiveSpread = {
+      wantId: resolveCanonicalExchangeId(wantId),
+      haveId: resolveCanonicalExchangeId(haveId),
+      spreadPct,
+      bestAskRaw: bestAsk.rawRatio,
+      bestAskHavePerWant: bestAsk.havePerWant,
+      observedAt: Date.now(),
+    };
+    if (bestBid) {
+      entry.bestBidRaw = bestBid.rawRatio;
+      entry.bestBidHavePerWant = bestBid.havePerWant;
+    }
+    this.liveSpreads.set(this.buildLiveSpreadKey(wantId, haveId), entry);
+  }
+
+  getLiveSpreadForPair(idA: string, idB: string, nowMs = Date.now()): ObservedLiveSpread | null {
+    const key = this.buildLiveSpreadKey(idA, idB);
+    const entry = this.liveSpreads.get(key);
+    if (!entry) return null;
+    if (nowMs - entry.observedAt > LIVE_SPREAD_TTL_MS) {
+      this.liveSpreads.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  getFreshLiveSpreads(nowMs = Date.now()): ObservedLiveSpread[] {
+    const out: ObservedLiveSpread[] = [];
+    for (const [key, entry] of this.liveSpreads.entries()) {
+      if (nowMs - entry.observedAt > LIVE_SPREAD_TTL_MS) {
+        this.liveSpreads.delete(key);
+      } else {
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
+  async parseOrderbookFromOcr(
+    ocrCapture?: CursorOcrPayload,
+  ): Promise<ParsedExchangeOrderbook | null> {
+    if (!ocrCapture || ocrCapture.lines.length === 0) {
+      return null;
+    }
+    if (!this.tradeData || !this.rates) {
+      await this.initialize(false);
+    }
+    const parsed = parseExchangeOrderbookFromOcr(
+      ocrCapture,
+      this.rates ?? undefined,
+      this.tradeData?.static,
+    );
+    if (!parsed || (parsed.available.length === 0 && parsed.competing.length === 0)) {
+      return null;
+    }
+    return parsed;
+  }
+
+  async lookupCurrencyFromOcr(
+    ocrText: string,
+    ocrCapture?: CursorOcrPayload,
+  ): Promise<PricecheckOutcome | null> {
+    if (!ocrText.trim() && !(ocrCapture && ocrCapture.lines.length > 0)) {
+      return null;
+    }
+    if (!this.tradeData || !this.rates) {
+      await this.initialize(false);
+    }
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      return null;
+    }
+    const match =
+      ocrCapture && ocrCapture.lines.length > 0
+        ? matchCurrencyFromOcrLines(ocrCapture, rates, tradeData.static)
+        : matchCurrencyFromOcrText(ocrText, rates, tradeData.static);
+    if (!match || match.confidence < 0.82) {
+      console.debug('[CurrencyOCR] No confident match:', { ocrText, ocrCapture, match });
+      return null;
+    }
+    console.debug('[CurrencyOCR] Matched:', match);
+    return this.lookupCurrencyById(match.name, 1, match.category);
   }
 
   rerankItem(item: ParsedItem): ItemRankingResult {
@@ -1111,11 +1408,32 @@ export class OverlayPricecheckService {
     });
     const provisionalEstimate = lookupProvisionalUniqueEstimate(item, rates);
 
+    // Short-circuit any Exchange-listed item (currencies, omens, fragments, catalysts, essences,
+    // soul cores, runes, uncut/lineage gems, abyss, etc.) unless user forced Trade2 search.
+    const exchangeMatch = !forceSearch
+      ? matchParsedItemToExchange(item, rates, tradeData.static)
+      : null;
+    const isDirectExchange =
+      !forceSearch &&
+      (planned.mode === 'direct-currency' ||
+        (exchangeMatch !== null &&
+          (item.rarity === 'Currency' ||
+            item.category.startsWith('currency') ||
+            item.category === 'map.fragment' ||
+            item.category === 'map.bosskey' ||
+            item.category === 'map.breachstone' ||
+            (item.category.startsWith('gem.') &&
+              (/uncut/i.test(item.typeLine) || /lineage/i.test(item.itemClass))))));
+
+    const effectiveMode: 'direct-currency' | 'trade-search' = isDirectExchange
+      ? 'direct-currency'
+      : planned.mode;
+
     // Step 1 (< 15 ms): notify UI immediately before any network round-trip
     callbacks?.onParsed?.({
       item,
       ranking,
-      mode: planned.mode,
+      mode: effectiveMode,
       plannedFilters: planned.appliedFilters,
       searchParams,
       league: this.activeLeague,
@@ -1123,6 +1441,38 @@ export class OverlayPricecheckService {
       staticData: tradeData.static,
       ...(provisionalEstimate !== undefined ? { provisionalEstimate } : {}),
     });
+
+    if (effectiveMode === 'direct-currency') {
+      const activeExchangeSnap =
+        this.exchangeSnapshot && this.exchangeSnapshot.league === this.activeLeague
+          ? this.exchangeSnapshot
+          : this.exchangeClient.getCachedSnapshot(this.activeLeague);
+      const currencyAdvice = analyzeCurrencyItem(item, rates, {
+        ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
+        staticData: tradeData.static,
+      });
+      const directEstimate = estimateDirectCurrencyPrice(item, rates, tradeData.static);
+      return {
+        item,
+        ranking,
+        ladder: {
+          mode: 'direct-currency',
+          status,
+          listings: [],
+          totalHits: 0,
+          ladderStep: 1,
+          appliedFilters: planned.appliedFilters,
+        },
+        league: this.activeLeague,
+        rates,
+        staticData: tradeData.static,
+        directEstimate,
+        ...(currencyAdvice ? { currencyAdvice } : {}),
+        elapsedMs: Math.round(performance.now() - startedAt),
+        searchParams,
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    }
 
     try {
       let ladder: SearchLadderResult;
@@ -1175,6 +1525,17 @@ export class OverlayPricecheckService {
           rates,
           tradeData.static,
         );
+        const activeExchangeSnap =
+          this.exchangeSnapshot && this.exchangeSnapshot.league === this.activeLeague
+            ? this.exchangeSnapshot
+            : this.exchangeClient.getCachedSnapshot(this.activeLeague);
+        const currencyAdvice = analyzeCurrencyItem(item, rates, {
+          ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
+          staticData: tradeData.static,
+        });
+        if (currencyAdvice) {
+          baseOutcome.currencyAdvice = currencyAdvice;
+        }
         return baseOutcome;
       }
 

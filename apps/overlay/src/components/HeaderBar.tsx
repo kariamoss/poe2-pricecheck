@@ -1,5 +1,6 @@
 import type { AffixBalanceSummary, ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
 import {
+  BalanceIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -14,6 +15,11 @@ interface HeaderBarProps {
   showDetailedAffixBar?: boolean | undefined;
   isPinned: boolean;
   settingsOpen: boolean;
+  exchangeOpen?: boolean;
+  exchangeTabLabel?: string | undefined;
+  exchangeBackLabel?: string | undefined;
+  orderbookOpen?: boolean;
+  orderbookSubtitle?: string | undefined;
   recombinatorOpen: boolean;
   recombinatorTarget?: { displayName: string; partnerCount: number } | null | undefined;
   historyCount: number;
@@ -22,6 +28,8 @@ interface HeaderBarProps {
   nextItemName?: string | undefined;
   onHistoryPrev: () => void;
   onHistoryNext: () => void;
+  onToggleExchange?: () => void;
+  onBackFromExchange?: () => void;
   onToggleRecombinator: () => void;
   onTogglePin: () => void;
   onToggleSettings: () => void;
@@ -82,6 +90,11 @@ export function HeaderBar({
   showDetailedAffixBar,
   isPinned,
   settingsOpen,
+  exchangeOpen = false,
+  exchangeTabLabel,
+  exchangeBackLabel,
+  orderbookOpen = false,
+  orderbookSubtitle,
   recombinatorOpen,
   recombinatorTarget,
   historyCount,
@@ -90,17 +103,26 @@ export function HeaderBar({
   nextItemName,
   onHistoryPrev,
   onHistoryNext,
+  onToggleExchange,
+  onBackFromExchange,
   onToggleRecombinator,
   onTogglePin,
   onToggleSettings,
   onClose,
 }: HeaderBarProps) {
-  const primaryTitle = item ? item.name || item.typeLine : 'PoE2 Pricecheck';
-  const showBaseInSubtitle = Boolean(item?.name && item.typeLine);
-  const raritySlug = item ? item.rarity.toLowerCase() : 'normal';
+  const isExchangeMode = exchangeOpen || orderbookOpen;
+  const primaryTitle = orderbookOpen
+    ? 'OFFRES LIVE'
+    : exchangeOpen
+      ? 'CURRENCY EXCHANGE'
+      : item
+        ? item.name || item.typeLine
+        : 'PoE2 Pricecheck';
+  const showBaseInSubtitle = !isExchangeMode && Boolean(item?.name && item.typeLine);
+  const raritySlug = isExchangeMode ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
 
   const subtitleParts: string[] = [];
-  if (item) {
+  if (!isExchangeMode && item) {
     if (showBaseInSubtitle) {
       subtitleParts.push(item.typeLine);
     }
@@ -111,8 +133,8 @@ export function HeaderBar({
     }
   }
 
-  const badges = item ? getActiveStateBadges(item) : [];
-  const showAffixPill = Boolean(affixBalance && !showDetailedAffixBar);
+  const badges = !isExchangeMode && item ? getActiveStateBadges(item) : [];
+  const showAffixPill = !isExchangeMode && Boolean(affixBalance && !showDetailedAffixBar);
   const affixPillTooltip = affixBalance
     ? `Préfixes ${affixBalance.prefixes.totalScore.toFixed(1)} (${affixBalance.prefixes.used}/${affixBalance.prefixes.max}) · Suffixes ${affixBalance.suffixes.totalScore.toFixed(1)} (${affixBalance.suffixes.used}/${affixBalance.suffixes.max}) — ${affixBalance.craftNote}`
     : undefined;
@@ -125,41 +147,77 @@ export function HeaderBar({
       <div className="header-identity" data-tauri-drag-region>
         <div className="header-title-row" data-tauri-drag-region>
           <h1
-            className={`item-title ${item ? rarityClassName(item.rarity) : 'rarity-normal'}`}
-            title={item?.name ? `${item.name} — ${item.typeLine}` : primaryTitle}
+            className={`item-title ${
+              isExchangeMode ? 'rarity-currency' : item ? rarityClassName(item.rarity) : 'rarity-normal'
+            }`}
+            title={
+              orderbookOpen
+                ? 'Offres live PoE2 (Alt + E)'
+                : exchangeOpen
+                  ? 'Compagnon Currency Exchange PoE2'
+                  : item?.name
+                    ? `${item.name} — ${item.typeLine}`
+                    : primaryTitle
+            }
             data-tauri-drag-region
           >
             {primaryTitle}
           </h1>
         </div>
-        {(subtitleParts.length > 0 || badges.length > 0 || showAffixPill) && (
+        {orderbookOpen ? (
           <div className="header-sub-row" data-tauri-drag-region>
-            {subtitleParts.length > 0 && (
-              <span className="item-subtitle-text" data-tauri-drag-region>
-                {subtitleParts.join(' · ')}
-              </span>
-            )}
-            {showAffixPill && affixBalance && (
-              <span
-                className={`affix-balance-pill mono ${
-                  affixBalance.dominant !== 'balanced' ? 'affix-balance-pill-dom' : ''
-                }`}
-                title={affixPillTooltip}
-              >
-                {affixBalance.prefixes.used}P/{affixBalance.suffixes.used}S
-              </span>
-            )}
-            {badges.map((b) => (
-              <span key={b.key} className={`state-badge state-${b.tone}`}>
-                {b.label}
-              </span>
-            ))}
+            <span className="item-subtitle-text" data-tauri-drag-region>
+              {orderbookSubtitle ?? 'Currency Exchange'}
+            </span>
           </div>
+        ) : exchangeOpen ? (
+          <div className="header-sub-row" data-tauri-drag-region>
+            {exchangeBackLabel && onBackFromExchange ? (
+              <button
+                type="button"
+                className="header-back-btn"
+                onClick={onBackFromExchange}
+                title={`Retourner à ${exchangeBackLabel}`}
+              >
+                <ChevronLeftIcon size={11} />
+                <span>Retour à {exchangeBackLabel}</span>
+              </button>
+            ) : (
+              <span className="item-subtitle-text" data-tauri-drag-region>
+                {exchangeTabLabel ?? 'Compagnon Alva / Ange · Alt+C'}
+              </span>
+            )}
+          </div>
+        ) : (
+          (subtitleParts.length > 0 || badges.length > 0 || showAffixPill) && (
+            <div className="header-sub-row" data-tauri-drag-region>
+              {subtitleParts.length > 0 && (
+                <span className="item-subtitle-text" data-tauri-drag-region>
+                  {subtitleParts.join(' · ')}
+                </span>
+              )}
+              {showAffixPill && affixBalance && (
+                <span
+                  className={`affix-balance-pill mono ${
+                    affixBalance.dominant !== 'balanced' ? 'affix-balance-pill-dom' : ''
+                  }`}
+                  title={affixPillTooltip}
+                >
+                  {affixBalance.prefixes.used}P/{affixBalance.suffixes.used}S
+                </span>
+              )}
+              {badges.map((b) => (
+                <span key={b.key} className={`state-badge state-${b.tone}`}>
+                  {b.label}
+                </span>
+              ))}
+            </div>
+          )
         )}
       </div>
 
       <div className="header-actions">
-        {historyCount >= 2 && (
+        {!isExchangeMode && historyCount >= 2 && (
           <div className="history-pager" role="group" aria-label="Historique des objets">
             <button
               type="button"
@@ -202,7 +260,7 @@ export function HeaderBar({
             </button>
           </div>
         )}
-        {recombinatorTarget && (
+        {!isExchangeMode && recombinatorTarget && (
           <button
             type="button"
             className={`icon-btn icon-btn-recomb ${recombinatorOpen ? 'icon-btn-active' : ''}`}
@@ -216,6 +274,18 @@ export function HeaderBar({
             aria-label="Analyseur Recombinateur"
           >
             <RecombinatorIcon size={14} />
+          </button>
+        )}
+        {onToggleExchange && (
+          <button
+            type="button"
+            className={`icon-btn ${exchangeOpen ? 'icon-btn-active' : ''}`}
+            onClick={onToggleExchange}
+            title="Currency Exchange (Alt+C)"
+            aria-pressed={exchangeOpen}
+            aria-label="Currency Exchange"
+          >
+            <BalanceIcon size={14} />
           </button>
         )}
         <button

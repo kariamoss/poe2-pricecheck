@@ -36,10 +36,32 @@ export interface CaptureItemResult {
   error?: string;
 }
 
+export interface OcrLineRect {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CursorOcrPayload {
+  cursorRelX: number;
+  cursorRelY: number;
+  captureWidth: number;
+  captureHeight: number;
+  captureOriginX?: number;
+  captureOriginY?: number;
+  lines: OcrLineRect[];
+  rawText: string;
+  debugNote?: string;
+}
+
 export interface ItemCapturedEvent {
   source: 'hotkey' | 'tray' | string;
   capture: CaptureItemResult;
   elevation: ElevationStatus;
+  ocrText?: string;
+  ocrCapture?: CursorOcrPayload;
 }
 
 export interface OcrLineInfo {
@@ -311,6 +333,27 @@ export async function scanRitualTribute(
 export async function positionOverlayForWell(wellPanelRect: WindowRect): Promise<void> {
   try {
     await invoke<void>('position_overlay_for_well', { wellPanelRect });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function positionOverlayForOrderbook(
+  cursorX: number,
+  cursorY: number,
+  avoidLeftX?: number,
+  avoidRightX?: number,
+): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await invoke<void>('position_overlay_for_orderbook', {
+      cursorX,
+      cursorY,
+      avoidLeftX: avoidLeftX ?? null,
+      avoidRightX: avoidRightX ?? null,
+    });
   } catch {
     // Ignore outside Tauri runtime
   }

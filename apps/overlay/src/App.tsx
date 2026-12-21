@@ -7,12 +7,16 @@ import {
   checkRecombinatorCompatibility,
   compareListingMods,
   computeAffixBalance,
+  getExchangePairStats,
   isAbortError,
   isRecombinatorItemEligible,
   parseRitualTributeFromClipboard,
   resolveExactBaseType,
+  type CurrencyExchangeSnapshot,
+  type CurrencySearchEntry,
   type ListingModComparisonResult,
   type MetaWeights,
+  type ParsedExchangeOrderbook,
   type ParsedItem,
   type RecombinatorComboEvaluation,
   type TradeAuthStatus,
@@ -37,6 +41,7 @@ import {
   hideToTray,
   openExternalReleaseUrl,
   openExternalTradeUrl,
+  positionOverlayForOrderbook,
   positionOverlayForWell,
   resizeOverlayHeight,
   scanRitualTribute,
@@ -46,6 +51,7 @@ import {
   setPinned,
   setTrayUpdateAvailable,
   showOnboardingCentered,
+  type CursorOcrPayload,
   type ElevationStatus,
   type InspectorHoverEvent,
   type ItemCapturedEvent,
@@ -55,12 +61,19 @@ import {
   type WindowRect,
 } from './adapters/tauri-win32.js';
 import { DeferredBootCoordinator } from './utils/startup-lifecycle.js';
+import { CurrencyCard } from './components/CurrencyCard.js';
+import {
+  CurrencyExchangePanel,
+  type ExchangePanelTab,
+} from './components/CurrencyExchangePanel.js';
+import { CurrencyQuickSearch } from './components/CurrencyQuickSearch.js';
 import { EstimateBanner, type SearchPhase } from './components/EstimateBanner.js';
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
+import { OrderbookCard } from './components/OrderbookCard.js';
 import {
   RecombinatorPanel,
   type RecombinatorItemSide,
@@ -238,6 +251,21 @@ export function App() {
 
   // Recombinator analyzer state (0 Trade2 calls on open)
   const [recombinatorOpen, setRecombinatorOpen] = useState(false);
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangeCameFromCard, setExchangeCameFromCard] = useState(false);
+  const [exchangeTab, setExchangeTab] = useState<ExchangePanelTab>('router');
+  const [exchangeHaveId, setExchangeHaveId] = useState('divine');
+  const [exchangeWantId, setExchangeWantId] = useState('exalted');
+  const [exchangeAmount, setExchangeAmount] = useState(1);
+  const [exchangeSnapshot, setExchangeSnapshot] = useState<CurrencyExchangeSnapshot | null>(() =>
+    pricecheckService.getActiveExchangeSnapshot(),
+  );
+  const [liveOrderbook, setLiveOrderbook] = useState<ParsedExchangeOrderbook | null>(null);
+  const [liveOrderbookOcrDebug, setLiveOrderbookOcrDebug] = useState<CursorOcrPayload | null>(null);
+  const [failedOcrDebug, setFailedOcrDebug] = useState<CursorOcrPayload | null>(null);
+  const [showFailedOcrDebug, setShowFailedOcrDebug] = useState(false);
+  const [copiedFailedOcrFlash, setCopiedFailedOcrFlash] = useState(false);
+  const [liveSpreadsVersion, setLiveSpreadsVersion] = useState(0);
   const [recombinatorPartnerRawText, setRecombinatorPartnerRawText] = useState('');
   const [recombinatorEstimates, setRecombinatorEstimates] = useState<
     Record<string, RecombinatorComboEstimate>
@@ -495,7 +523,11 @@ export function App() {
       const wellId = ++wellReqIdRef.current;
 
       setErrorBanner(null);
+      setFailedOcrDebug(null);
+      setShowFailedOcrDebug(false);
       setSettingsOpen(false);
+      setExchangeOpen(false);
+      setLiveOrderbook(null);
       setConverterOpen(false);
       setInspectedGroupKey(null);
       setInspectedPinned(false);
@@ -1347,6 +1379,69 @@ export function App() {
     void copyTextToClipboard(note);
   }, []);
 
+  const handleSelectCurrencyQuick = useCallback(
+    async (entry: CurrencySearchEntry) => {
+      activeAbortRef.current?.abort();
+      const reqId = ++requestIdRef.current;
+      setErrorBanner(null);
+      setFailedOcrDebug(null);
+      setShowFailedOcrDebug(false);
+      setSettingsOpen(false);
+      setExchangeOpen(false);
+      setLiveOrderbook(null);
+      setConverterOpen(false);
+      setInspectedGroupKey(null);
+      setInspectedPinned(false);
+      void hideInspectorWindow();
+      setRecombinatorOpen(false);
+      setWellOfSouls(null);
+      setRitualState(null);
+      setProvisionalEstimate(null);
+      setSearchReadyInfo(null);
+      setSearchPhase('idle');
+      setIsPricing(true);
+      try {
+        const res = await pricecheckService.lookupCurrencyById(entry.name, 1, entry.category);
+        if (requestIdRef.current !== reqId) return;
+        if (res) {
+          setHistory((prev) =>
+            upsertItemHistory(prev, {
+              rawText: res.item.rawText,
+              outcome: res,
+              filterRows: [],
+              activeSelection: 'auto',
+              activeTolerance: fuzzyPctToTolerancePreset(res.searchParams.fuzzyPct),
+              priceOption: res.searchParams.priceOption,
+              status: res.searchParams.status,
+              indexed: res.searchParams.indexed,
+              activeFuzzyPct: res.searchParams.fuzzyPct,
+              isDirty: false,
+              errorBanner: null,
+              wellOfSouls: null,
+              ritual: null,
+            }),
+          );
+          setHistoryIndex(0);
+          syncOutcomeToControls(
+            res,
+            'auto',
+            fuzzyPctToTolerancePreset(res.searchParams.fuzzyPct),
+            [],
+          );
+        }
+      } catch (err) {
+        if (requestIdRef.current === reqId) {
+          setErrorBanner(formatErrorMessage(err));
+        }
+      } finally {
+        if (requestIdRef.current === reqId) {
+          setIsPricing(false);
+        }
+      }
+    },
+    [syncOutcomeToControls],
+  );
+
   const handleOpenTrade = useCallback((url: string) => {
     void openExternalTradeUrl(url);
   }, []);
@@ -1506,6 +1601,14 @@ export function App() {
       settings.remoteMetaWeightsUrl,
     ],
   );
+
+  // Subscribe to background GGG Currency Exchange digest updates
+  useEffect(() => {
+    setExchangeSnapshot(pricecheckService.getActiveExchangeSnapshot());
+    return pricecheckService.subscribeExchangeSnapshotChange((snap) => {
+      setExchangeSnapshot(snap);
+    });
+  }, []);
 
   // Subscribe to background or manual remote MetaWeights updates
   useEffect(() => {
@@ -1876,6 +1979,14 @@ export function App() {
           setConverterOpen(false);
           return;
         }
+        if (exchangeOpen) {
+          setExchangeOpen(false);
+          return;
+        }
+        if (liveOrderbook) {
+          setLiveOrderbook(null);
+          return;
+        }
         if (recombinatorOpen) {
           setRecombinatorOpen(false);
           return;
@@ -1909,6 +2020,8 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     converterOpen,
+    exchangeOpen,
+    liveOrderbook,
     handleClose,
     handleCloseInspector,
     handleRerunSearch,
@@ -1972,20 +2085,133 @@ export function App() {
           }
 
           if (!payload.capture.ok || !payload.capture.rawText.trim()) {
-            setConverterOpen(false);
-            setOutcome(null);
-            setWellOfSouls(null);
-            setRitualState(null);
-            setInspectedGroupKey(null);
-            setInspectedPinned(false);
-            setFilterRows([]);
-            setIsPricing(false);
-            setErrorBanner({
-              title: 'Capture impossible',
-              detail:
-                payload.capture.error ??
-                "Aucun texte d'item détecté dans le presse-papiers.",
-            });
+            const showCaptureError = (ocrPayload?: CursorOcrPayload) => {
+              setConverterOpen(false);
+              setLiveOrderbook(null);
+              setLiveOrderbookOcrDebug(null);
+              setFailedOcrDebug(ocrPayload && ocrPayload.lines.length > 0 ? ocrPayload : null);
+              setShowFailedOcrDebug(false);
+              setOutcome(null);
+              setWellOfSouls(null);
+              setRitualState(null);
+              setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              setFilterRows([]);
+              setIsPricing(false);
+              setErrorBanner({
+                title: 'Capture impossible',
+                detail:
+                  payload.capture.error ??
+                  "Aucun texte d'item détecté. Recherchez une currency Exchange ci-dessous :",
+              });
+            };
+
+            if ((payload.ocrCapture && payload.ocrCapture.lines.length > 0) || (payload.ocrText && payload.ocrText.trim())) {
+              setErrorBanner(null);
+              setIsPricing(true);
+              const reqId = ++requestIdRef.current;
+              void (async () => {
+                // V3: test live orderbook tooltip (`AVAILABLE TRADES / COMPETING TRADES`) FIRST
+                if (payload.ocrCapture && payload.ocrCapture.lines.length > 0) {
+                  const parsedBook = await pricecheckService.parseOrderbookFromOcr(payload.ocrCapture);
+                  if (!active || requestIdRef.current !== reqId) return;
+                  if (parsedBook) {
+                    const ask0 = parsedBook.available[0];
+                    const bid0 = parsedBook.competing[0];
+                    const liveSpread =
+                      ask0 && bid0 && ask0.havePerWant > 0
+                        ? Math.max(0, Math.round((((ask0.havePerWant - bid0.havePerWant) / ask0.havePerWant) * 100) * 10) / 10)
+                        : null;
+                    pricecheckService.recordLiveSpread(parsedBook, liveSpread);
+                    setLiveSpreadsVersion((v) => v + 1);
+                    setConverterOpen(false);
+                    setExchangeOpen(false);
+                    setSettingsOpen(false);
+                    setRecombinatorOpen(false);
+                    setInspectedGroupKey(null);
+                    setInspectedPinned(false);
+                    void hideInspectorWindow();
+                    setOutcome(null);
+                    setWellOfSouls(null);
+                    setRitualState(null);
+                    setFilterRows([]);
+                    setSearchPhase('idle');
+                    setProvisionalEstimate(null);
+                    setSearchReadyInfo(null);
+                    setLiveOrderbook(parsedBook);
+                    setLiveOrderbookOcrDebug(payload.ocrCapture);
+                    setFailedOcrDebug(null);
+                    setShowFailedOcrDebug(false);
+                    setIsPricing(false);
+                    const originX = payload.ocrCapture.captureOriginX;
+                    const outer = parsedBook.exchangeOuterBounds;
+                    const avoidLeft =
+                      originX !== undefined && outer
+                        ? Math.round(originX + outer.left)
+                        : undefined;
+                    const avoidRight =
+                      originX !== undefined && outer
+                        ? Math.round(originX + outer.right)
+                        : undefined;
+                    void positionOverlayForOrderbook(
+                      payload.capture.cursorX,
+                      payload.capture.cursorY,
+                      avoidLeft,
+                      avoidRight,
+                    );
+                    return;
+                  }
+                }
+
+                // Existing CurrencyCard fallback (I WANT 3-column grid and I WANT / I HAVE slots)
+                const ocrOutcome = await pricecheckService.lookupCurrencyFromOcr(
+                  payload.ocrText ?? '',
+                  payload.ocrCapture,
+                );
+                if (!active || requestIdRef.current !== reqId) return;
+                if (ocrOutcome) {
+                  setLiveOrderbook(null);
+                  setFailedOcrDebug(null);
+                  setShowFailedOcrDebug(false);
+                  setHistory((prev) =>
+                    upsertItemHistory(prev, {
+                      rawText: ocrOutcome.item.rawText,
+                      outcome: ocrOutcome,
+                      filterRows: [],
+                      activeSelection: 'auto',
+                      activeTolerance: fuzzyPctToTolerancePreset(ocrOutcome.searchParams.fuzzyPct),
+                      priceOption: ocrOutcome.searchParams.priceOption,
+                      status: ocrOutcome.searchParams.status,
+                      indexed: ocrOutcome.searchParams.indexed,
+                      activeFuzzyPct: ocrOutcome.searchParams.fuzzyPct,
+                      isDirty: false,
+                      errorBanner: null,
+                      wellOfSouls: null,
+                      ritual: null,
+                    }),
+                  );
+                  setHistoryIndex(0);
+                  setSearchPhase('idle');
+                  setProvisionalEstimate(null);
+                  setSearchReadyInfo(null);
+                  syncOutcomeToControls(
+                    ocrOutcome,
+                    'auto',
+                    fuzzyPctToTolerancePreset(ocrOutcome.searchParams.fuzzyPct),
+                    [],
+                  );
+                  setIsPricing(false);
+                } else {
+                  showCaptureError(payload.ocrCapture);
+                }
+              })().catch(() => {
+                if (!active || requestIdRef.current !== reqId) return;
+                showCaptureError(payload.ocrCapture);
+              });
+              return;
+            }
+
+            showCaptureError();
             return;
           }
 
@@ -2054,6 +2280,31 @@ export function App() {
           void openExternalReleaseUrl(event.payload);
         });
         unlisteners.push(unlistenOpenUpdate);
+
+        const unlistenOpenExchange = await listen('open-currency-exchange', () => {
+          if (!active) return;
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+          }
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setConverterOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
+          setLiveOrderbook(null);
+          setErrorBanner(null);
+          setInspectedGroupKey(null);
+          setInspectedPinned(false);
+          void hideInspectorWindow();
+          setExchangeTab('router');
+          setExchangeCameFromCard(false);
+          setExchangeHaveId('divine');
+          setExchangeWantId('exalted');
+          setExchangeAmount(1);
+          setExchangeOpen(true);
+        });
+        unlisteners.push(unlistenOpenExchange);
       } catch {
         // Running in plain Vite browser preview without Tauri runtime
       }
@@ -2105,6 +2356,11 @@ export function App() {
   const activeStaticData =
     outcome?.staticData ??
     (cacheState.status === 'ready' ? cacheState.snapshot.staticData : undefined);
+  const activeRatesForSearch =
+    outcome?.rates ??
+    (cacheState.status === 'ready'
+      ? cacheState.snapshot.rates
+      : (pricecheckService.getActiveRates() ?? undefined));
   const cardRaritySlug = outcome?.item ? outcome.item.rarity.toLowerCase() : 'normal';
 
   const prevHistoryEntry = historyIndex > 0 ? history[historyIndex - 1] : undefined;
@@ -2176,10 +2432,44 @@ export function App() {
       settings.dismissedUpdateVersion !== releaseInfo.latestVersion,
   );
 
+  const freshLiveSpreads = useMemo(
+    () => pricecheckService.getFreshLiveSpreads(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [liveSpreadsVersion, exchangeOpen],
+  );
+
+  const liveOrderbookHourlySpreadPct = useMemo(() => {
+    if (!liveOrderbook?.wantCurrency || !liveOrderbook?.haveCurrency) return undefined;
+    const snap = exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot();
+    const wantId = liveOrderbook.wantCurrency.id.trim().toLowerCase();
+    const haveId = liveOrderbook.haveCurrency.id.trim().toLowerCase();
+    const isPivotId = (id: string): id is 'exalted' | 'chaos' | 'divine' =>
+      id === 'exalted' || id === 'chaos' || id === 'divine';
+    const pair = isPivotId(haveId)
+      ? getExchangePairStats(snap ?? undefined, wantId, haveId)
+      : isPivotId(wantId)
+        ? getExchangePairStats(snap ?? undefined, haveId, wantId)
+        : undefined;
+    if (!pair || pair.lowestRatio <= 0 || pair.highestRatio <= 0 || pair.highestRatio <= pair.lowestRatio) {
+      return undefined;
+    }
+    return ((pair.highestRatio - pair.lowestRatio) / pair.highestRatio) * 100;
+  }, [exchangeSnapshot, liveOrderbook]);
+
+  const orderbookOpen = Boolean(liveOrderbook) && !exchangeOpen;
+  const orderbookSubtitle = liveOrderbook
+    ? `${liveOrderbook.wantCurrency?.name ?? 'I WANT'} <-> ${liveOrderbook.haveCurrency?.name ?? 'I HAVE'}`
+    : undefined;
+  const frameRaritySlug = exchangeOpen || orderbookOpen ? 'currency' : cardRaritySlug;
+  const exchangeTabLabel = 'Compagnon Alva / Ange · Alt+C';
+  const exchangeBackLabel = outcome?.item
+    ? outcome.item.name || outcome.item.typeLine
+    : undefined;
+
   return (
     <div className="overlay-shell" ref={shellRef}>
       <div
-        className={`overlay-card poe-frame-${cardRaritySlug} ${isPinned ? 'overlay-card-pinned' : ''}`}
+        className={`overlay-card poe-frame-${frameRaritySlug} ${isPinned ? 'overlay-card-pinned' : ''}`}
       >
         <div ref={headerWrapRef} className="header-wrap" onMouseDown={handleHeaderMouseDown}>
           <HeaderBar
@@ -2188,6 +2478,11 @@ export function App() {
             showDetailedAffixBar={showDetailedAffixBar}
             isPinned={isPinned}
             settingsOpen={settingsOpen}
+            exchangeOpen={exchangeOpen}
+            exchangeTabLabel={exchangeTabLabel}
+            exchangeBackLabel={exchangeBackLabel}
+            orderbookOpen={orderbookOpen}
+            orderbookSubtitle={orderbookSubtitle}
             recombinatorOpen={recombinatorOpen}
             recombinatorTarget={recombinatorTarget}
             historyCount={history.length}
@@ -2196,6 +2491,25 @@ export function App() {
             nextItemName={nextItemName}
             onHistoryPrev={() => handleNavigateHistory(historyIndex - 1)}
             onHistoryNext={() => handleNavigateHistory(historyIndex + 1)}
+            onBackFromExchange={() => setExchangeOpen(false)}
+            onToggleExchange={() => {
+              setConverterOpen(false);
+              setSettingsOpen(false);
+              setRecombinatorOpen(false);
+              setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              void hideInspectorWindow();
+              setExchangeCameFromCard(false);
+              setLiveOrderbook(null);
+              setExchangeOpen((prev) => {
+                if (!prev) {
+                  setExchangeHaveId('divine');
+                  setExchangeWantId('exalted');
+                  setExchangeAmount(1);
+                }
+                return !prev;
+              });
+            }}
             onToggleRecombinator={handleToggleRecombinator}
             onTogglePin={handleTogglePin}
             onToggleSettings={() => {
@@ -2237,6 +2551,63 @@ export function App() {
                 <div className="banner banner-error">
                   <div className="banner-title">{errorBanner.title}</div>
                   <div>{errorBanner.detail}</div>
+                  {errorBanner.title === 'Capture impossible' && (
+                    <div className="error-quick-search-wrap">
+                      <CurrencyQuickSearch
+                        rates={activeRatesForSearch}
+                        staticData={activeStaticData}
+                        placeholder="Rechercher une currency (ex. Exalted, Fracturing, Omen…)"
+                        onSelect={(entry) => void handleSelectCurrencyQuick(entry)}
+                      />
+                      {failedOcrDebug && failedOcrDebug.lines.length > 0 && (() => {
+                        const dump = [
+                          [
+                            `capture: ${Math.round(failedOcrDebug.captureWidth)}x${Math.round(failedOcrDebug.captureHeight)}`,
+                            `origin: (${Math.round(failedOcrDebug.captureOriginX ?? 0)},${Math.round(failedOcrDebug.captureOriginY ?? 0)})`,
+                            `cursorRel: (${Math.round(failedOcrDebug.cursorRelX)},${Math.round(failedOcrDebug.cursorRelY)})`,
+                            `segments: ${failedOcrDebug.lines.length}`,
+                            ...(failedOcrDebug.debugNote ? [`note: ${failedOcrDebug.debugNote}`] : []),
+                          ].join(' | '),
+                          ...failedOcrDebug.lines.map(
+                            (l) =>
+                              `[${Math.round(l.x)},${Math.round(l.y)} ${Math.round(l.width)}x${Math.round(l.height)}] ${l.text}`,
+                          ),
+                        ].join('\n');
+                        return (
+                          <div className="obc-debug-wrap" style={{ marginTop: '0.45rem' }}>
+                            <div className="obc-debug-bar">
+                              <button
+                                type="button"
+                                className="obc-debug-toggle"
+                                onClick={() => setShowFailedOcrDebug((v) => !v)}
+                                aria-expanded={showFailedOcrDebug}
+                              >
+                                {showFailedOcrDebug
+                                  ? 'Masquer Details OCR'
+                                  : `Details OCR (${failedOcrDebug.lines.length} segments)`}
+                              </button>
+                              {showFailedOcrDebug && (
+                                <button
+                                  type="button"
+                                  className="obc-debug-copy"
+                                  onClick={() => {
+                                    void copyTextToClipboard(dump);
+                                    setCopiedFailedOcrFlash(true);
+                                    window.setTimeout(() => setCopiedFailedOcrFlash(false), 1200);
+                                  }}
+                                >
+                                  {copiedFailedOcrFlash ? 'Copie' : 'Copier'}
+                                </button>
+                              )}
+                            </div>
+                            {showFailedOcrDebug && (
+                              <pre className="obc-debug-box mono">{dump}</pre>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2248,14 +2619,14 @@ export function App() {
                 />
               )}
 
-              {!onboardingOpen && isPricing && !outcome && (
+              {!onboardingOpen && !exchangeOpen && !orderbookOpen && isPricing && !outcome && (
                 <div className="loading-panel">
                   <span className="loading-spinner" />
                   <span>Analyse et interrogation de Trade2…</span>
                 </div>
               )}
 
-              {!onboardingOpen && !isPricing && !outcome && !errorBanner && (
+              {!onboardingOpen && !exchangeOpen && !orderbookOpen && !isPricing && !outcome && !errorBanner && (
                 <div className="empty-state">
                   <p className="empty-state-primary">
                     Survolez un objet en jeu et appuyez sur <kbd>Alt+E</kbd>.
@@ -2266,92 +2637,199 @@ export function App() {
                 </div>
               )}
 
-              {!onboardingOpen && outcome && (
+              {!onboardingOpen && orderbookOpen && liveOrderbook && (
+                <OrderbookCard
+                  orderbook={liveOrderbook}
+                  rates={activeRatesForSearch ?? null}
+                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                  {...(liveOrderbookHourlySpreadPct !== undefined
+                    ? { hourlySpreadPct: liveOrderbookHourlySpreadPct }
+                    : {})}
+                  ocrDebug={liveOrderbookOcrDebug}
+                  onChangePair={(want, have) => {
+                    const updated: ParsedExchangeOrderbook = { ...liveOrderbook };
+                    if (want) updated.wantCurrency = want;
+                    else delete updated.wantCurrency;
+                    if (have) updated.haveCurrency = have;
+                    else delete updated.haveCurrency;
+                    setLiveOrderbook(updated);
+                    const ask0 = updated.available[0];
+                    const bid0 = updated.competing[0];
+                    const sp =
+                      ask0 && bid0 && ask0.havePerWant > 0
+                        ? Math.max(0, Math.round((((ask0.havePerWant - bid0.havePerWant) / ask0.havePerWant) * 100) * 10) / 10)
+                        : null;
+                    pricecheckService.recordLiveSpread(updated, sp);
+                    setLiveSpreadsVersion((v) => v + 1);
+                  }}
+                  onOpenRouter={(haveId, wantId, haveQty) => {
+                    setLiveOrderbook(null);
+                    setExchangeHaveId(haveId);
+                    setExchangeWantId(wantId);
+                    setExchangeAmount(haveQty > 0 ? haveQty : 1);
+                    setExchangeTab('router');
+                    setExchangeCameFromCard(false);
+                    setExchangeOpen(true);
+                  }}
+                  onInspectWant={(want) => {
+                    setLiveOrderbook(null);
+                    void handleSelectCurrencyQuick({
+                      id: want.id,
+                      name: want.name,
+                      category: want.category,
+                      valueInExalted: activeRatesForSearch?.ratesInExalted[want.id] ?? 1,
+                    });
+                  }}
+                />
+              )}
+
+              {!onboardingOpen && exchangeOpen && (
+                <CurrencyExchangePanel
+                  rates={activeRatesForSearch ?? null}
+                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
+                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                  initialTab={exchangeTab}
+                  initialHaveId={exchangeHaveId}
+                  initialWantId={exchangeWantId}
+                  initialAmount={exchangeAmount}
+                  liveSpreads={freshLiveSpreads}
+                  cameFromCard={exchangeCameFromCard}
+                  onTabChange={setExchangeTab}
+                  onInspectCurrency={(id, name, category) => {
+                    void handleSelectCurrencyQuick({
+                      id,
+                      name,
+                      category,
+                      valueInExalted: activeRatesForSearch?.ratesInExalted[id] ?? 1,
+                    });
+                  }}
+                  onBackToCard={() => setExchangeOpen(false)}
+                />
+              )}
+
+              {!onboardingOpen && !exchangeOpen && !orderbookOpen && outcome && (
                 <div className="outcome-stack">
-                  <EstimateBanner
-                    {...(outcome.estimate ? { estimate: outcome.estimate } : {})}
-                    {...(outcome.directEstimate ? { directEstimate: outcome.directEstimate } : {})}
-                    {...(outcome.searchError ? { searchError: outcome.searchError } : {})}
-                    searchPhase={searchPhase}
-                    {...(provisionalEstimate ? { provisionalEstimate } : {})}
-                    {...(searchReadyInfo ? { searchReadyInfo } : {})}
-                    {...(activeStaticData ? { staticData: activeStaticData } : {})}
-                    ladder={outcome.ladder}
-                    priceOption={priceOption}
-                    status={status}
-                    indexed={indexed}
-                    isDirty={isDirty}
-                    showInlineSearch={outcome.item.isUnique || !filterRows.some((r) => r.selectable)}
-                    isPricing={isPricing}
-                    onChangeStatus={handleChangeStatus}
-                    onChangeIndexed={handleChangeIndexed}
-                    onOpenSettings={() => {
-                      setInspectedGroupKey(null);
-                      setInspectedPinned(false);
-                      void hideInspectorWindow();
-                      setSettingsOpenAdvanced(false);
-                      setFocusPoeSessId(false);
-                      setSettingsOpen(true);
-                    }}
-                    onCopyPrice={handleCopyPrice}
-                    onOpenTrade={handleOpenTrade}
-                    onSearch={() => void handleRerunSearch()}
-                    onForceTradeSearch={() => void handleRerunSearch({ forceSearch: true })}
-                    onRetry={() => void handleRerunSearch()}
-                  />
-
-                  {ritualState && ritualState.detected && (
-                    <RitualFavourBanner
-                      ritualState={ritualState}
-                      unitPriceEx={ritualUnitPriceEx}
-                      stackSize={outcome.item.stackSize?.current ?? 1}
-                      divToExRate={outcome.rates.divineInExalted}
-                      patientDevotion={settings.ritualPatientDevotion}
-                      isPricing={isPricing}
-                      onUpdateTributeCost={handleUpdateRitualTributeCost}
-                    />
-                  )}
-
-                  <ItemFilterCard
-                    item={outcome.item}
-                    ranking={outcome.ranking}
-                    affixBalance={affixBalance}
-                    showDetailedAffixBar={showDetailedAffixBar}
-                    rows={filterRows}
-                    activeSelection={activeSelection}
-                    activeTolerance={activeTolerance}
-                    isDirty={isDirty}
-                    isPricing={isPricing}
-                    wellOfSouls={wellOfSouls}
-                    onScanWellOfSouls={() => void handleScanWellOfSouls()}
-                    onEstimateWellOption={(opt) => void handleEstimateWellOption(opt)}
-                    onOpenWellTrade={handleOpenTrade}
-                    onToggleRow={handleToggleRow}
-                    onChangeBound={handleChangeBound}
-                    onChangeRarity={handleChangeRarity}
-                    onApplySelection={handleApplySelection}
-                    onApplyTolerance={handleApplyTolerance}
-                    onSearch={() => void handleRerunSearch()}
-                  />
-
-                  {searchPhase === 'idle' &&
-                    outcome.ladder.mode === 'trade-search' &&
-                    !outcome.searchError && (
-                      <MarketListings
-                        groups={priceGroups}
-                        totalHits={outcome.ladder.totalHits}
-                        remainingCount={outcome.ladder.remainingResultIds?.length ?? 0}
-                        isLoadingMore={isLoadingMore}
-                        onLoadMore={() => void handleLoadMoreListings()}
-                        medianGroupKey={medianGroupKey}
+                  {outcome.ladder.mode === 'direct-currency' &&
+                  outcome.currencyAdvice &&
+                  !outcome.searchError ? (
+                    <>
+                      <CurrencyCard
+                        advice={outcome.currencyAdvice}
+                        rates={outcome.rates}
                         {...(activeStaticData ? { staticData: activeStaticData } : {})}
-                        inspectedGroupKey={inspectedGroupKey}
-                        onInspectGroup={handleInspectGroup}
-                        onHoverInspectGroup={handleHoverInspectGroup}
-                        onLeaveInspectTrigger={scheduleCloseInspector}
+                        isPricing={isPricing}
                         onCopyPrice={handleCopyPrice}
+                        onForceTradeSearch={() => void handleRerunSearch({ forceSearch: true })}
+                        onSelectCurrency={(entry) => void handleSelectCurrencyQuick(entry)}
+                        onOpenExchange={(haveId, stackSize) => {
+                          setExchangeHaveId(haveId);
+                          setExchangeWantId(haveId === 'divine' ? 'exalted' : 'divine');
+                          setExchangeAmount(stackSize > 0 ? stackSize : 1);
+                          setExchangeTab('router');
+                          setExchangeCameFromCard(true);
+                          setExchangeOpen(true);
+                        }}
                       />
-                    )}
+                      {ritualState && ritualState.detected && (
+                        <RitualFavourBanner
+                          ritualState={ritualState}
+                          unitPriceEx={ritualUnitPriceEx}
+                          stackSize={outcome.item.stackSize?.current ?? 1}
+                          divToExRate={outcome.rates.divineInExalted}
+                          patientDevotion={settings.ritualPatientDevotion}
+                          isPricing={isPricing}
+                          onUpdateTributeCost={handleUpdateRitualTributeCost}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <EstimateBanner
+                        {...(outcome.estimate ? { estimate: outcome.estimate } : {})}
+                        {...(outcome.directEstimate ? { directEstimate: outcome.directEstimate } : {})}
+                        {...(outcome.searchError ? { searchError: outcome.searchError } : {})}
+                        searchPhase={searchPhase}
+                        {...(provisionalEstimate ? { provisionalEstimate } : {})}
+                        {...(searchReadyInfo ? { searchReadyInfo } : {})}
+                        {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                        ladder={outcome.ladder}
+                        priceOption={priceOption}
+                        status={status}
+                        indexed={indexed}
+                        isDirty={isDirty}
+                        showInlineSearch={outcome.item.isUnique || !filterRows.some((r) => r.selectable)}
+                        isPricing={isPricing}
+                        onChangeStatus={handleChangeStatus}
+                        onChangeIndexed={handleChangeIndexed}
+                        onOpenSettings={() => {
+                          setInspectedGroupKey(null);
+                          setInspectedPinned(false);
+                          void hideInspectorWindow();
+                          setSettingsOpenAdvanced(false);
+                          setFocusPoeSessId(false);
+                          setSettingsOpen(true);
+                        }}
+                        onCopyPrice={handleCopyPrice}
+                        onOpenTrade={handleOpenTrade}
+                        onSearch={() => void handleRerunSearch()}
+                        onForceTradeSearch={() => void handleRerunSearch({ forceSearch: true })}
+                        onRetry={() => void handleRerunSearch()}
+                      />
+
+                      {ritualState && ritualState.detected && (
+                        <RitualFavourBanner
+                          ritualState={ritualState}
+                          unitPriceEx={ritualUnitPriceEx}
+                          stackSize={outcome.item.stackSize?.current ?? 1}
+                          divToExRate={outcome.rates.divineInExalted}
+                          patientDevotion={settings.ritualPatientDevotion}
+                          isPricing={isPricing}
+                          onUpdateTributeCost={handleUpdateRitualTributeCost}
+                        />
+                      )}
+
+                      <ItemFilterCard
+                        item={outcome.item}
+                        ranking={outcome.ranking}
+                        affixBalance={affixBalance}
+                        showDetailedAffixBar={showDetailedAffixBar}
+                        rows={filterRows}
+                        activeSelection={activeSelection}
+                        activeTolerance={activeTolerance}
+                        isDirty={isDirty}
+                        isPricing={isPricing}
+                        wellOfSouls={wellOfSouls}
+                        onScanWellOfSouls={() => void handleScanWellOfSouls()}
+                        onEstimateWellOption={(opt) => void handleEstimateWellOption(opt)}
+                        onOpenWellTrade={handleOpenTrade}
+                        onToggleRow={handleToggleRow}
+                        onChangeBound={handleChangeBound}
+                        onChangeRarity={handleChangeRarity}
+                        onApplySelection={handleApplySelection}
+                        onApplyTolerance={handleApplyTolerance}
+                        onSearch={() => void handleRerunSearch()}
+                      />
+
+                      {searchPhase === 'idle' &&
+                        outcome.ladder.mode === 'trade-search' &&
+                        !outcome.searchError && (
+                          <MarketListings
+                            groups={priceGroups}
+                            totalHits={outcome.ladder.totalHits}
+                            remainingCount={outcome.ladder.remainingResultIds?.length ?? 0}
+                            isLoadingMore={isLoadingMore}
+                            onLoadMore={() => void handleLoadMoreListings()}
+                            medianGroupKey={medianGroupKey}
+                            {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                            inspectedGroupKey={inspectedGroupKey}
+                            onInspectGroup={handleInspectGroup}
+                            onHoverInspectGroup={handleHoverInspectGroup}
+                            onLeaveInspectTrigger={scheduleCloseInspector}
+                            onCopyPrice={handleCopyPrice}
+                          />
+                        )}
+                    </>
+                  )}
                 </div>
               )}
             </div>

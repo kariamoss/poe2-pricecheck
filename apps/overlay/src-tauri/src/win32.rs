@@ -235,6 +235,56 @@ pub fn should_trigger_alt_e(
     rect_contains_point(rect, cursor_x, cursor_y)
 }
 
+/// Computes a physical screen position for `OrderbookCard` docked immediately to the right of
+/// PoE2's left-half Currency Exchange window (around `bounds.left + 0.49 * bounds.width` or
+/// `avoid_right_x + GAP`, capped so it doesn't drift far right onto the Inventory).
+/// Flips to the left side only if the right side cannot fit inside `bounds`.
+pub fn compute_orderbook_overlay_position(
+    cursor_x: i32,
+    cursor_y: i32,
+    avoid_left_x: Option<i32>,
+    avoid_right_x: Option<i32>,
+    overlay_w: i32,
+    overlay_h: i32,
+    game_rect: Option<WindowRect>,
+    monitor_rect: Option<WindowRect>,
+) -> (i32, i32) {
+    const GAP: i32 = 16;
+    const MARGIN: i32 = 12;
+
+    let bounds = compute_overlay_bounds(overlay_w, overlay_h, game_rect, monitor_rect, MARGIN);
+    let min_x = bounds.left + MARGIN;
+    let max_x = (bounds.right - overlay_w - MARGIN).max(min_x);
+    let min_y = bounds.top + MARGIN;
+    let max_y = (bounds.bottom - overlay_h - MARGIN).max(min_y);
+
+    // Anchor relative to PoE2's Exchange window (which occupies ~0%..~49% of the viewport width).
+    let exchange_default_right = bounds.left + (bounds.width() as f64 * 0.49).round() as i32;
+    let max_reasonable_right = bounds.left + (bounds.width() as f64 * 0.60).round() as i32;
+    let safe_left = avoid_left_x.unwrap_or(bounds.left + MARGIN);
+    let safe_right = match avoid_right_x {
+        Some(r) if r > bounds.left && r <= max_reasonable_right => r,
+        _ => exchange_default_right.max(cursor_x + 120).min(max_reasonable_right),
+    };
+
+    let right_x = safe_right + GAP;
+    let left_x = safe_left - GAP - overlay_w;
+    let fits_right = right_x + overlay_w + MARGIN <= bounds.right;
+    let fits_left = left_x >= bounds.left + MARGIN;
+
+    let preferred_x = if fits_right {
+        right_x
+    } else if fits_left {
+        left_x
+    } else {
+        right_x
+    };
+
+    // Align near the upper bar of the Currency Exchange panel for easy side-by-side order typing
+    let preferred_y = (cursor_y - 80).clamp(min_y, max_y);
+    (preferred_x.clamp(min_x, max_x), preferred_y)
+}
+
 /// Clamps an existing `(x, y)` overlay position after resizing to `(width, height)` so
 /// the window never overflows off the bottom or right edge of `bounds`.
 pub fn clamp_overlay_position_to_bounds(
@@ -2009,5 +2059,41 @@ mod tests {
         assert_eq!(giant_item.rect.height(), 1080 - 16);
         assert_eq!(giant_item.rect.top, 8);
         assert_eq!(giant_item.rect.bottom, 1080 - 8);
+    }
+
+    #[test]
+    fn orderbook_overlay_position_prefers_right_of_panel_and_flips_left_when_tight() {
+        let screen = WindowRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        // Normal left-half Currency Exchange panel (0..1220) -> docked right beside it (1236)
+        let (rx, ry) = compute_orderbook_overlay_position(
+            640,
+            400,
+            Some(80),
+            Some(1220),
+            520,
+            560,
+            Some(screen),
+            Some(screen),
+        );
+        assert_eq!(rx, 1236);
+        assert_eq!(ry, 320);
+
+        // Stray OCR right bound near Inventory (2100) is ignored -> falls back to ~49% of viewport width (1254+16)
+        let (capped_x, _) = compute_orderbook_overlay_position(
+            640,
+            400,
+            Some(80),
+            Some(2100),
+            520,
+            560,
+            Some(screen),
+            Some(screen),
+        );
+        assert_eq!(capped_x, (2560.0_f64 * 0.49).round() as i32 + 16);
     }
 }
