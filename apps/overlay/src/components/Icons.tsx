@@ -203,3 +203,34 @@ export function LockOffIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function WarningIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 13, props)}>
+      <path d="m10.29 3.86-8.4 14.55A2 2 0 0 0 3.62 21h16.76a2 2 0 0 0 1.73-2.59L13.71 3.86a2 2 0 0 0-3.42 0z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
+export function SwapIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 13, props)}>
+      <path d="M8 7h12l-3-3" />
+      <path d="M16 17H4l3 3" />
+    </svg>
+  );
+}
+
+export function BalanceIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 14, props)}>
+      <path d="M12 3v18" />
+      <path d="M7 21h10" />
+      <path d="M4 7h16" />
+      <path d="M4 7l-2 6h4z" />
+      <path d="M20 7l-2 6h4z" />
+    </svg>
+  );
+}

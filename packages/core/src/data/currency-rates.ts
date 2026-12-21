@@ -16,6 +16,19 @@ export interface CurrencySparkline {
   totalChange: number;
 }
 
+export interface ExchangeCatalogEntry {
+  id: string;
+  name: string;
+  category: string;
+  primaryValue: number;
+  valueInExalted: number;
+  volumePrimaryValue?: number;
+  maxVolumeCurrency?: string;
+  maxVolumeRate?: number;
+  sparkline?: CurrencySparkline;
+  icon?: string;
+}
+
 export interface CurrencyRatesSnapshot {
   league: string;
   /** Value of 1 unit of each currency expressed in Exalted Orbs (`exalted = 1`). */
@@ -28,6 +41,12 @@ export interface CurrencyRatesSnapshot {
   fallbackReason?: string;
   /** Optional 7-day sparklines & % change keyed by canonical currency ID */
   sparklines?: Record<string, CurrencySparkline>;
+  /** Unified Exchange catalog covering all poe.ninja PoE2 Exchange categories */
+  exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+  /** Raw `core.rates` map from poe.ninja (units per 1 `primaryCurrency`) */
+  coreRates?: Record<string, number>;
+  /** Primary reference currency declared by poe.ninja (`divine` / `chaos` / `exalted`) */
+  primaryCurrency?: string;
 }
 
 export type CurrencyRatesInput =
@@ -77,14 +96,25 @@ export const DEFAULT_POE_NINJA_BASE_URL = 'https://poe.ninja';
 export const DEFAULT_CURRENCY_RATES_TTL_MS = 60 * 60 * 1000;
 export const DEFAULT_POE_NINJA_EXCHANGE_TYPES = [
   'Currency',
-  'Ritual',
   'Fragments',
+  'Abyss',
+  'UncutGems',
+  'LineageSupportGems',
   'Essences',
+  'SoulCores',
+  'Idols',
   'Runes',
+  'Ritual',
+  'Expedition',
   'Delirium',
   'Breach',
-  'Abyss',
+  'Verisium',
+  'Forgemarks',
 ] as const;
+
+export type PoeNinjaExchangeCategory = (typeof DEFAULT_POE_NINJA_EXCHANGE_TYPES)[number];
+
+const EXCHANGE_CATALOG_CACHE_VERSION = 2;
 export const DEFAULT_FALLBACK_RATES_IN_EXALTED: CurrencyRatesMap = {
   exalted: 1,
   divine: 150,
@@ -402,17 +432,31 @@ interface RawPoeNinjaSparkline {
   data?: unknown;
 }
 
+interface PoeNinjaCoreItemMeta {
+  id?: unknown;
+  name?: unknown;
+  image?: unknown;
+  icon?: unknown;
+  category?: unknown;
+}
+
 interface PoeNinjaOverviewPayload {
   core?: {
     primary?: unknown;
     rates?: Record<string, unknown>;
+    items?: PoeNinjaCoreItemMeta[];
   };
   lines?: Array<{
     id?: unknown;
+    name?: unknown;
     primaryValue?: unknown;
+    volumePrimaryValue?: unknown;
+    maxVolumeCurrency?: unknown;
+    maxVolumeRate?: unknown;
     sparkline?: RawPoeNinjaSparkline | null;
     receiveSparkLine?: RawPoeNinjaSparkline | null;
   }>;
+  items?: PoeNinjaCoreItemMeta[];
 }
 
 function normalizeSparkline(raw: RawPoeNinjaSparkline | null | undefined): CurrencySparkline | null {
@@ -621,6 +665,195 @@ function parseSecondaryLinesUsingBaseDivine(
 }
 
 /**
+ * Extract raw `core.rates` and `core.primary` from a poe.ninja PoE2 exchange overview payload.
+ */
+export function parsePoeNinjaCoreRates(
+  payload: unknown,
+  staticData?: TradeStaticCategory[],
+): { primaryCurrency: string; coreRates: Record<string, number> } | null {
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const aliasMap = buildCurrencyAliasMap(staticData);
+  const data = payload as PoeNinjaOverviewPayload;
+  const primaryRaw = typeof data.core?.primary === 'string' ? data.core.primary : 'divine';
+  const primaryCurrency = tryNormalizeCurrencyId(primaryRaw, aliasMap) ?? 'divine';
+  const coreRates: Record<string, number> = { [primaryCurrency]: 1 };
+
+  if (data.core?.rates && typeof data.core.rates === 'object') {
+    for (const [key, rawRate] of Object.entries(data.core.rates)) {
+      const currency = tryNormalizeCurrencyId(key, aliasMap);
+      if (!currency || typeof rawRate !== 'number' || !Number.isFinite(rawRate) || rawRate <= 0) {
+        continue;
+      }
+      coreRates[currency] = rawRate;
+    }
+  }
+  return { primaryCurrency, coreRates };
+}
+
+function buildStaticDisplayNameMap(staticData?: TradeStaticCategory[]): Map<string, { name: string; image?: string }> {
+  const map = new Map<string, { name: string; image?: string }>();
+  if (!staticData) {
+    return map;
+  }
+  for (const cat of staticData) {
+    for (const entry of cat.entries) {
+      if (!entry.id || entry.id === 'sep') continue;
+      const key = entry.id.trim().toLowerCase();
+      if (!map.has(key) && entry.text) {
+        const info: { name: string; image?: string } = { name: entry.text.trim() };
+        if (entry.image) info.image = entry.image;
+        map.set(key, info);
+      }
+    }
+  }
+  return map;
+}
+
+function humanizeCurrencyId(id: string): string {
+  return id
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => {
+      if (part === 'of' || part === 'the' || part === 'and' || part === 'with') {
+        return part;
+      }
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(' ');
+}
+
+/**
+ * Parse a poe.ninja PoE2 exchange overview payload into rich `ExchangeCatalogEntry` records
+ * retaining `id`, `name`, `category`, `primaryValue`, `volumePrimaryValue`,
+ * `maxVolumeCurrency`, `maxVolumeRate`, and 7-day `sparkline`.
+ */
+export function parsePoeNinjaExchangeCatalog(
+  payload: unknown,
+  category: string,
+  baseDivineInExalted: number,
+  staticData?: TradeStaticCategory[],
+): Record<string, ExchangeCatalogEntry> {
+  const result: Record<string, ExchangeCatalogEntry> = {};
+  if (typeof payload !== 'object' || payload === null) {
+    return result;
+  }
+  const data = payload as PoeNinjaOverviewPayload;
+  if (!Array.isArray(data.lines)) {
+    return result;
+  }
+
+  const aliasMap = buildCurrencyAliasMap(staticData);
+  const staticNames = buildStaticDisplayNameMap(staticData);
+  const primaryRaw =
+    typeof data.core?.primary === 'string' ? data.core.primary.trim().toLowerCase() : 'divine';
+  const primaryInExalted =
+    primaryRaw === 'exalted'
+      ? 1
+      : Number.isFinite(baseDivineInExalted) && baseDivineInExalted > 0
+        ? baseDivineInExalted
+        : DEFAULT_FALLBACK_RATES_IN_EXALTED.divine;
+
+  // Build item metadata lookup from `items[]` or `core.items[]`
+  const itemMetaMap = new Map<string, { name?: string; icon?: string }>();
+  const rawItems = [
+    ...(Array.isArray(data.items) ? data.items : []),
+    ...(Array.isArray(data.core?.items) ? data.core.items : []),
+  ];
+  for (const meta of rawItems) {
+    if (!meta || typeof meta !== 'object' || typeof meta.id !== 'string') {
+      continue;
+    }
+    const rawKey = meta.id.trim().toLowerCase();
+    const entry: { name?: string; icon?: string } = {};
+    if (typeof meta.name === 'string' && meta.name.trim()) {
+      entry.name = meta.name.trim();
+    }
+    const img =
+      typeof meta.image === 'string' && meta.image.trim()
+        ? meta.image.trim()
+        : typeof meta.icon === 'string' && meta.icon.trim()
+          ? meta.icon.trim()
+          : undefined;
+    if (img) {
+      entry.icon = img;
+    }
+    if (!itemMetaMap.has(rawKey)) {
+      itemMetaMap.set(rawKey, entry);
+    }
+  }
+
+  for (const line of data.lines) {
+    if (typeof line !== 'object' || line === null || typeof line.id !== 'string') {
+      continue;
+    }
+    if (
+      typeof line.primaryValue !== 'number' ||
+      !Number.isFinite(line.primaryValue) ||
+      line.primaryValue <= 0
+    ) {
+      continue;
+    }
+
+    const rawKey = line.id.trim().toLowerCase();
+    const canonical = tryNormalizeCurrencyId(line.id, aliasMap) ?? rawKey;
+    const meta = itemMetaMap.get(rawKey) ?? itemMetaMap.get(canonical);
+    const staticInfo = staticNames.get(canonical) ?? staticNames.get(rawKey);
+    const displayName =
+      (typeof line.name === 'string' && line.name.trim() ? line.name.trim() : undefined) ??
+      meta?.name ??
+      staticInfo?.name ??
+      humanizeCurrencyId(line.id.trim());
+
+    const entry: ExchangeCatalogEntry = {
+      id: canonical,
+      name: displayName,
+      category,
+      primaryValue: line.primaryValue,
+      valueInExalted: line.primaryValue * primaryInExalted,
+    };
+
+    if (
+      typeof line.volumePrimaryValue === 'number' &&
+      Number.isFinite(line.volumePrimaryValue) &&
+      line.volumePrimaryValue >= 0
+    ) {
+      entry.volumePrimaryValue = line.volumePrimaryValue;
+    }
+    if (typeof line.maxVolumeCurrency === 'string' && line.maxVolumeCurrency.trim()) {
+      entry.maxVolumeCurrency =
+        tryNormalizeCurrencyId(line.maxVolumeCurrency, aliasMap) ??
+        line.maxVolumeCurrency.trim().toLowerCase();
+    }
+    if (
+      typeof line.maxVolumeRate === 'number' &&
+      Number.isFinite(line.maxVolumeRate) &&
+      line.maxVolumeRate > 0
+    ) {
+      entry.maxVolumeRate = line.maxVolumeRate;
+    }
+    const sparkline = normalizeSparkline(line.sparkline ?? line.receiveSparkLine);
+    if (sparkline) {
+      entry.sparkline = sparkline;
+    }
+    const icon = meta?.icon ?? staticInfo?.image;
+    if (icon) {
+      entry.icon = icon;
+    }
+
+    if (result[canonical] === undefined) {
+      result[canonical] = entry;
+    }
+    if (rawKey && rawKey !== canonical && result[rawKey] === undefined) {
+      result[rawKey] = entry;
+    }
+  }
+
+  return result;
+}
+
+/**
  * Parse poe.ninja PoE2 exchange overview payload into core `exalted`/`divine`/`chaos` rates.
  * Returns `null` if the schema changed or required rates cannot be derived reliably.
  */
@@ -641,7 +874,11 @@ export function parsePoeNinjaCurrencyOverview(
 interface CachedCurrencyData {
   ratesInExalted: Record<string, number>;
   sparklines?: Record<string, CurrencySparkline>;
+  exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+  coreRates?: Record<string, number>;
+  primaryCurrency?: string;
   exchangeTypes?: string[];
+  catalogVersion?: number;
 }
 
 type StoredCurrencyCachePayload = Record<string, number> | CachedCurrencyData;
@@ -661,8 +898,20 @@ function unpackCachedCurrencyPayload(raw: StoredCurrencyCachePayload): CachedCur
     if (typed.sparklines && typeof typed.sparklines === 'object') {
       result.sparklines = typed.sparklines;
     }
+    if (typed.exchangeCatalog && typeof typed.exchangeCatalog === 'object') {
+      result.exchangeCatalog = typed.exchangeCatalog;
+    }
+    if (typed.coreRates && typeof typed.coreRates === 'object') {
+      result.coreRates = typed.coreRates;
+    }
+    if (typeof typed.primaryCurrency === 'string') {
+      result.primaryCurrency = typed.primaryCurrency;
+    }
     if (Array.isArray(typed.exchangeTypes)) {
       result.exchangeTypes = typed.exchangeTypes;
+    }
+    if (typeof typed.catalogVersion === 'number') {
+      result.catalogVersion = typed.catalogVersion;
     }
     return result;
   }
@@ -678,6 +927,11 @@ function buildSnapshot(
   source: CurrencyRatesSnapshot['source'],
   fallbackReason?: string,
   sparklines?: Record<string, CurrencySparkline>,
+  extras?: {
+    exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+    coreRates?: Record<string, number>;
+    primaryCurrency?: string;
+  },
 ): CurrencyRatesSnapshot {
   const divine = ratesInExalted['divine'] ?? DEFAULT_FALLBACK_RATES_IN_EXALTED.divine;
   const chaos = ratesInExalted['chaos'] ?? DEFAULT_FALLBACK_RATES_IN_EXALTED.chaos;
@@ -702,6 +956,15 @@ function buildSnapshot(
   }
   if (sparklines !== undefined && Object.keys(sparklines).length > 0) {
     snapshot.sparklines = sparklines;
+  }
+  if (extras?.exchangeCatalog && Object.keys(extras.exchangeCatalog).length > 0) {
+    snapshot.exchangeCatalog = extras.exchangeCatalog;
+  }
+  if (extras?.coreRates && Object.keys(extras.coreRates).length > 0) {
+    snapshot.coreRates = extras.coreRates;
+  }
+  if (extras?.primaryCurrency) {
+    snapshot.primaryCurrency = extras.primaryCurrency;
   }
   return snapshot;
 }
@@ -747,6 +1010,7 @@ export class CurrencyRatesLoader {
     const staticData = options.staticData ?? this.staticData;
 
     const hasExtendedExchangeTypes =
+      cachedData?.catalogVersion === EXCHANGE_CATALOG_CACHE_VERSION &&
       cachedData?.exchangeTypes?.includes('Ritual') === true &&
       cachedData?.exchangeTypes?.includes('Fragments') === true;
 
@@ -757,6 +1021,14 @@ export class CurrencyRatesLoader {
       hasExtendedExchangeTypes &&
       now - cachedRaw.fetchedAt < this.ttlMs
     ) {
+      const extras: {
+        exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+        coreRates?: Record<string, number>;
+        primaryCurrency?: string;
+      } = {};
+      if (cachedData.exchangeCatalog) extras.exchangeCatalog = cachedData.exchangeCatalog;
+      if (cachedData.coreRates) extras.coreRates = cachedData.coreRates;
+      if (cachedData.primaryCurrency) extras.primaryCurrency = cachedData.primaryCurrency;
       return buildSnapshot(
         league,
         cachedData.ratesInExalted,
@@ -764,6 +1036,7 @@ export class CurrencyRatesLoader {
         'cache',
         undefined,
         cachedData.sparklines,
+        extras,
       );
     }
 
@@ -798,6 +1071,14 @@ export class CurrencyRatesLoader {
           entry.etag = nextEtag;
         }
         await this.cache.set(cacheKey, entry);
+        const extras: {
+          exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+          coreRates?: Record<string, number>;
+          primaryCurrency?: string;
+        } = {};
+        if (cachedData.exchangeCatalog) extras.exchangeCatalog = cachedData.exchangeCatalog;
+        if (cachedData.coreRates) extras.coreRates = cachedData.coreRates;
+        if (cachedData.primaryCurrency) extras.primaryCurrency = cachedData.primaryCurrency;
         return buildSnapshot(
           league,
           cachedData.ratesInExalted,
@@ -805,6 +1086,7 @@ export class CurrencyRatesLoader {
           'poe.ninja',
           undefined,
           cachedData.sparklines,
+          extras,
         );
       }
 
@@ -837,12 +1119,15 @@ export class CurrencyRatesLoader {
       }
 
       const sparklines = parsePoeNinjaSparklines(parsed, staticData);
+      const coreMeta = parsePoeNinjaCoreRates(parsed, staticData);
       const mergedRates: Record<string, number> = { ...rates };
       const mergedSparklines: Record<string, CurrencySparkline> = { ...sparklines };
+      const mergedCatalog: Record<string, ExchangeCatalogEntry> = {
+        ...parsePoeNinjaExchangeCatalog(parsed, 'Currency', rates.divine, staticData),
+      };
       const loadedTypes: string[] = ['Currency'];
 
-      // Enrich with Ritual (Omens), Fragments (An Audience with the King, Head of the King, Call of the Shadows),
-      // Essences, Runes, Delirium, Breach, Abyss in parallel (best-effort per category).
+      // Enrich with all PoE2 Exchange categories in parallel (best-effort per category).
       const secondaryTypes = DEFAULT_POE_NINJA_EXCHANGE_TYPES.filter((t) => t !== 'Currency');
       const secondaryResults = await Promise.allSettled(
         secondaryTypes.map(async (secType) => {
@@ -883,15 +1168,29 @@ export class CurrencyRatesLoader {
             mergedSparklines[id] = sp;
           }
         }
+        const secCatalog = parsePoeNinjaExchangeCatalog(secJson, secType, rates.divine, staticData);
+        for (const [id, entry] of Object.entries(secCatalog)) {
+          if (mergedCatalog[id] === undefined) {
+            mergedCatalog[id] = entry;
+          }
+        }
       }
 
       const finalRates = mergedRates as CurrencyRatesMap;
       const storedPayload: CachedCurrencyData = {
         ratesInExalted: finalRates,
         exchangeTypes: loadedTypes,
+        catalogVersion: EXCHANGE_CATALOG_CACHE_VERSION,
       };
       if (Object.keys(mergedSparklines).length > 0) {
         storedPayload.sparklines = mergedSparklines;
+      }
+      if (Object.keys(mergedCatalog).length > 0) {
+        storedPayload.exchangeCatalog = mergedCatalog;
+      }
+      if (coreMeta) {
+        storedPayload.coreRates = coreMeta.coreRates;
+        storedPayload.primaryCurrency = coreMeta.primaryCurrency;
       }
 
       const etag = response.headers['etag'];
@@ -904,7 +1203,28 @@ export class CurrencyRatesLoader {
       }
       await this.cache.set(cacheKey, entry);
 
-      return buildSnapshot(league, finalRates, now, 'poe.ninja', undefined, mergedSparklines);
+      const extras: {
+        exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+        coreRates?: Record<string, number>;
+        primaryCurrency?: string;
+      } = {};
+      if (Object.keys(mergedCatalog).length > 0) {
+        extras.exchangeCatalog = mergedCatalog;
+      }
+      if (coreMeta) {
+        extras.coreRates = coreMeta.coreRates;
+        extras.primaryCurrency = coreMeta.primaryCurrency;
+      }
+
+      return buildSnapshot(
+        league,
+        finalRates,
+        now,
+        'poe.ninja',
+        undefined,
+        mergedSparklines,
+        extras,
+      );
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       return this.fallback(league, cachedRaw, cachedData, now, reason);
@@ -919,6 +1239,14 @@ export class CurrencyRatesLoader {
     reason: string,
   ): CurrencyRatesSnapshot {
     if (cachedRaw && cachedData) {
+      const extras: {
+        exchangeCatalog?: Record<string, ExchangeCatalogEntry>;
+        coreRates?: Record<string, number>;
+        primaryCurrency?: string;
+      } = {};
+      if (cachedData.exchangeCatalog) extras.exchangeCatalog = cachedData.exchangeCatalog;
+      if (cachedData.coreRates) extras.coreRates = cachedData.coreRates;
+      if (cachedData.primaryCurrency) extras.primaryCurrency = cachedData.primaryCurrency;
       return buildSnapshot(
         league,
         cachedData.ratesInExalted,
@@ -926,6 +1254,7 @@ export class CurrencyRatesLoader {
         'stale-cache',
         reason,
         cachedData.sparklines,
+        extras,
       );
     }
     return buildSnapshot(league, this.fallbackRatesInExalted, now, 'fallback', reason);

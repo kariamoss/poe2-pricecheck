@@ -9,6 +9,8 @@ interface CurrencyIconProps {
   size?: number;
   title?: string;
   showFallbackText?: boolean;
+  /** Keep a fixed `size x size` placeholder slot so CSS grids never shift when icon is absent */
+  reserveSlot?: boolean;
 }
 
 export function CurrencyIcon({
@@ -17,6 +19,7 @@ export function CurrencyIcon({
   size = 18,
   title,
   showFallbackText = false,
+  reserveSlot = false,
 }: CurrencyIconProps) {
   const url = resolveCurrencyIconUrl(currency, staticData);
   const [failed, setFailed] = useState(false);
@@ -26,19 +29,31 @@ export function CurrencyIcon({
   }, [url]);
 
   if (!url || failed) {
-    if (!showFallbackText) {
-      return null;
+    if (showFallbackText) {
+      return (
+        <span className="currency-fallback-pill mono" title={title ?? currency}>
+          {formatShortCurrency(currency)}
+        </span>
+      );
     }
-    return (
-      <span className="currency-fallback-pill mono" title={title ?? currency}>
-        {formatShortCurrency(currency)}
-      </span>
-    );
+    if (reserveSlot) {
+      return (
+        <span
+          className="currency-icon-placeholder"
+          style={{ width: size, height: size }}
+          aria-hidden="true"
+        >
+          <span className="currency-icon-dot" />
+        </span>
+      );
+    }
+    return null;
   }
 
   return (
     <img
       className="currency-icon"
+      style={{ width: size, height: size, flexShrink: 0 }}
       src={url}
       width={size}
       height={size}

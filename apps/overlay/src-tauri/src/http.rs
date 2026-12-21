@@ -225,6 +225,9 @@ mod tests {
             "https://gist.githubusercontent.com/user/123/raw/meta-weights.json"
         ).is_ok());
         assert!(validate_request_url("https://www.pathofexile.com/api/trade2/data/stats").is_ok());
+        assert!(validate_request_url(
+            "https://web.poecdn.com/api/currency-exchange/poe2/1797868800"
+        ).is_ok());
         assert!(validate_request_url("file:///C:/Windows/win.ini").is_err());
     }
 }

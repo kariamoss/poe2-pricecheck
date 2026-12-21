@@ -58,6 +58,8 @@ export interface UserSettings {
   hasCompletedOnboarding: boolean;
   /** Release version whose top update banner was dismissed by the user (e.g. "1.4.0") */
   dismissedUpdateVersion?: string;
+  /** Shortcut label for opening the Currency Exchange companion panel (default: "Alt+C") */
+  exchangeHotkey?: string;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -72,6 +74,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   ritualPatientDevotion: false,
   showDetailedAffixBar: false,
   hasCompletedOnboarding: false,
+  exchangeHotkey: 'Alt+C',
 };
 
 const VALID_PRICE_OPTIONS = new Set<TradePriceOption>([
@@ -268,6 +271,10 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     obj['dismissedUpdateVersion'].trim().length > 0
   ) {
     settings.dismissedUpdateVersion = obj['dismissedUpdateVersion'].trim();
+  }
+
+  if (typeof obj['exchangeHotkey'] === 'string' && obj['exchangeHotkey'].trim().length > 0) {
+    settings.exchangeHotkey = obj['exchangeHotkey'].trim();
   }
 
   if (obj['customMetaWeights'] !== undefined) {
