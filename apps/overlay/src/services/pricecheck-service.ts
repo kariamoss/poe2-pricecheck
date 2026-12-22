@@ -820,6 +820,15 @@ export class OverlayPricecheckService {
     return saved;
   }
 
+  async flushPendingSettings(): Promise<void> {
+    try {
+      await this.ensureSettingsLoaded();
+      await saveUserSettings(this.cache, this.settings);
+    } catch {
+      // Best-effort flush before relaunch
+    }
+  }
+
   async checkForUpdates(
     currentVersion: string,
     options?: { forceRefresh?: boolean; bypassTtl?: boolean; ttlMs?: number },

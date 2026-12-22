@@ -1231,6 +1231,8 @@ pub fn run() {
         .manage(http_state)
         .manage(OverlayState::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -1929,9 +1931,12 @@ pub fn run() {
                             .lock()
                             .ok()
                             .and_then(|g| g.clone());
-                        if let Some(url) = maybe_url {
-                            let _ = app.emit("tray-open-update", url);
-                        }
+                        let app_handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            show_centered_window(&app_handle, false, true);
+                            let _ = app_handle
+                                .emit("tray-open-update", maybe_url.unwrap_or_default());
+                        });
                     }
                     "tray_quit" => {
                         app.exit(0);

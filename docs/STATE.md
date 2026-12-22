@@ -955,3 +955,25 @@ npm run dev:overlay
 - **Tests & vérifications** :
   - Ajout de `clusters_six_line_time_lost_emerald_choices_starting_near_left_edge` dans `well_of_souls.rs` et de 2 tests de régression dans `packages/core/test/well-of-souls.test.ts` (6 lignes `Fulgent Joy` + bloc 3 lignes).
   - `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `261/261` (`32/32` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `38/38` OK (0 warning).
+
+### Mise à jour in-app en 1 clic (`tauri-plugin-updater` + `tauri-plugin-process`) (Terminée)
+- **Configuration Tauri v2 & Rust** (`apps/overlay/src-tauri/Cargo.toml`, `src/lib.rs`, `capabilities/default.json`, `tauri.conf.json`, `apps/overlay/package.json`) :
+  - Ajout de `tauri-plugin-updater = "2"` / `tauri-plugin-process = "2"` (et `@tauri-apps/plugin-updater` / `@tauri-apps/plugin-process`), enregistrés dans `lib.rs` avec les permissions `updater:default` et `process:allow-restart`.
+  - Activation de `bundle.createUpdaterArtifacts: true`, configuration `plugins.updater` pointant vers `https://github.com/kariamoss/poe2-pricecheck/releases/latest/download/latest.json`, `pubkey: "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY"` et `windows.installMode: "passive"`.
+- **Service `UpdateService` & UI 1-clic** (`apps/overlay/src/update-service.ts`, `SettingsDrawer.tsx`, `FooterBar.tsx`, `UpdateBanner.tsx`, `App.tsx`, `styles.css`, `pricecheck-service.ts`) :
+  - Machine d'état `idle | checking | up_to_date | available | downloading | installing | error` avec vérification silencieuse ~8 s après le démarrage réseau puis toutes les 24 h (respectant le démarrage `--autostart` différé), sans jamais télécharger ni redémarrer automatiquement.
+  - Fallback gracieux vers `checkLatestGithubRelease` (lien manuel GitHub Releases) si l'updater Tauri échoue (build dev/portable ou `pubkey` placeholder).
+  - Flush garanti des réglages en attente avant `relaunch()` (brouillon dans `SettingsDrawer` + `pricecheckService.flushPendingSettings()`).
+  - Badge discret `↑ vX.Y.Z` dans le pied de page (et entrée de menu tray) ouvrant directement le bloc **Mise à jour** dans `⚙ Réglages` : version actuelle, statut, bouton `Vérifier`, notes résumées (sans emoji ni glyphe absent de Fontin), bouton or **`Mettre à jour et relancer`**, barre de progression en direct (`Téléchargement... X% · A / B Mo`) et lien `Télécharger manuellement` en secours (bordure complète `1px` cohérente avec le panneau Réglages).
+- **Pipeline GitHub Actions & manifeste `latest.json`** (`scripts/generate-updater-manifest.ts`, `.github/workflows/release.yml`) :
+  - Injection de `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` depuis `${{ secrets.* }}` à l'étape `Build Tauri NSIS installer`.
+  - Génération et validation du manifeste `latest.json` (`version`, `notes`, `pub_date`, `platforms["windows-x86_64"].{signature,url}`) avec normalisation des espaces en points pour correspondre aux assets GitHub Releases ; attachement de `*.exe`, `*.exe.sig` et `latest.json` à la GitHub Release.
+- **Procédure d'activation de la signature (à faire une seule fois)** :
+  1. Générer la paire de clés Tauri en local : `npx tauri signer generate -w ~/.tauri/poe2-pricecheck.key` (conserver le mot de passe choisi si défini).
+  2. Copier le contenu de la clé publique (`~/.tauri/poe2-pricecheck.key.pub`) dans `apps/overlay/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (en remplaçant `"REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY"`).
+  3. Ajouter dans GitHub → *Settings → Secrets and variables → Actions* :
+     - `TAURI_SIGNING_PRIVATE_KEY` : contenu exact de `~/.tauri/poe2-pricecheck.key` (ne jamais commiter la clé privée dans le dépôt).
+     - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` : mot de passe associé (chaîne vide si aucun mot de passe n'a été défini).
+- **Tests & vérifications** :
+  - Nouveaux tests unitaires : `apps/overlay/test/update-service.test.ts` (`7` tests) et `apps/overlay/test/generate-updater-manifest.test.ts` (`3` tests).
+  - `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `271/271` (`34/34` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `38/38` OK (0 warning).

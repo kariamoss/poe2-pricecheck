@@ -70,14 +70,20 @@ jobs:
         run: cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml
 
       - name: Build Tauri NSIS installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run build:release
 
-      - name: Compute SHA-256 checksums, resolve tag & extract release notes
+      - name: Compute SHA-256 checksums, resolve tag, extract release notes & generate latest.json
         id: artifacts
         shell: pwsh
         run: |
           $nsisDir = "apps/overlay/src-tauri/target/release/bundle/nsis"
-          $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe"
+          $installers = Get-ChildItem -Path $nsisDir -Filter "*_x64-setup.exe"
+          if (-not $installers -or $installers.Count -eq 0) {
+            $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe"
+          }
           if (-not $installers -or $installers.Count -eq 0) {
             throw "Aucun installeur NSIS .exe trouvé dans $nsisDir"
           }
@@ -94,6 +100,10 @@ jobs:
           Set-Content -Path $summaryPath -Value ($shaLines -join "`n") -Encoding ascii
 
           $conf = Get-Content "apps/overlay/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          if (-not $conf.plugins.updater.pubkey -or $conf.plugins.updater.pubkey -eq "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY") {
+            Write-Host "::warning::tauri.conf.json plugins.updater.pubkey still uses the placeholder value; in-app updater verification requires the real public key."
+          }
+
           $tag = if ("${{ github.ref_type }}" -eq "tag") {
             "${{ github.ref_name }}"
           } elseif ("${{ inputs.release_tag }}".Trim()) {
@@ -122,6 +132,32 @@ jobs:
               }
             }
             $notes = ($collected -join "`n").Trim()
+          }
+
+          $notesOnlyPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesOnlyPath -Value $notes -Encoding utf8
+
+          $primaryExe = $installers[0]
+          $sigPath = "$($primaryExe.FullName).sig"
+          if (-not (Test-Path $sigPath)) {
+            $sigCandidates = Get-ChildItem -Path $nsisDir -Filter "*.sig"
+            if ($sigCandidates -and $sigCandidates.Count -gt 0) {
+              $sigPath = $sigCandidates[0].FullName
+            } else {
+              throw "Aucune signature updater (.sig) trouvée dans $nsisDir. Vérifiez le secret TAURI_SIGNING_PRIVATE_KEY et bundle.createUpdaterArtifacts."
+            }
+          }
+
+          $latestJsonPath = Join-Path $nsisDir "latest.json"
+          npx tsx scripts/generate-updater-manifest.ts `
+            --tag "$tag" `
+            --sig "$sigPath" `
+            --installer "$($primaryExe.Name)" `
+            --notes-file "$notesOnlyPath" `
+            --repo "${{ github.repository }}" `
+            --out "$latestJsonPath"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Échec de génération du manifeste latest.json"
           }
 
           $bodyParts = [System.Collections.Generic.List[string]]::new()
@@ -159,5 +195,7 @@ jobs:
           body_path: ${{ steps.artifacts.outputs.body_path }}
           files: |
             apps/overlay/src-tauri/target/release/bundle/nsis/*.exe
+            apps/overlay/src-tauri/target/release/bundle/nsis/*.exe.sig
+            apps/overlay/src-tauri/target/release/bundle/nsis/latest.json
             apps/overlay/src-tauri/target/release/bundle/nsis/*.exe.sha256
             apps/overlay/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt

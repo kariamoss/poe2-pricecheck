@@ -91,10 +91,7 @@ import {
   type RecombinatorComboEstimate,
   type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
-import {
-  GITHUB_RELEASE_RESUME_MIN_AGE_MS,
-  type ReleaseCheckResult,
-} from './services/update-checker.js';
+import { UpdateService, type UpdateState } from './update-service.js';
 import { DEFAULT_USER_SETTINGS, type UserSettings } from './services/user-settings.js';
 import {
   applySelectionPreset,
@@ -211,12 +208,21 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsOpenAdvanced, setSettingsOpenAdvanced] = useState(false);
   const [focusPoeSessId, setFocusPoeSessId] = useState(false);
+  const [focusUpdateSection, setFocusUpdateSection] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('1.6.1');
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [poe2Running, setPoe2Running] = useState(false);
-  const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    status: 'idle',
+    currentVersion: '1.6.1',
+    canInstallInApp: false,
+    usedFallback: false,
+    progressPct: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+  });
 
   const [isPricing, setIsPricing] = useState(false);
   const [searchPhase, setSearchPhase] = useState<SearchPhase>('idle');
@@ -293,6 +299,27 @@ export function App() {
   const initialOnboardingCheckedRef = useRef(false);
   const bootCoordinatorRef = useRef(new DeferredBootCoordinator());
   const appVersionRef = useRef('1.6.1');
+  const updateServiceRef = useRef<UpdateService | null>(null);
+  if (!updateServiceRef.current) {
+    updateServiceRef.current = new UpdateService({
+      currentVersion: appVersionRef.current,
+      configuredMetaUrl: () => settingsRef.current.remoteMetaWeightsUrl,
+      fallbackCheck: (version, opts) => pricecheckService.checkForUpdates(version, opts),
+      onBeforeRelaunch: () => pricecheckService.flushPendingSettings(),
+    });
+  }
+
+  useEffect(() => {
+    const svc = updateServiceRef.current;
+    if (!svc) return;
+    const unsubscribe = svc.subscribe((next) => {
+      setUpdateState(next);
+    });
+    return () => {
+      unsubscribe();
+      svc.dispose();
+    };
+  }, []);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1322,6 +1349,7 @@ export function App() {
     setSettingsOpen(false);
     setSettingsOpenAdvanced(false);
     setFocusPoeSessId(false);
+    setFocusUpdateSection(false);
   }, []);
 
   const handleOpenExpiredSessionSettings = useCallback(() => {
@@ -1332,6 +1360,21 @@ export function App() {
     setRecombinatorOpen(false);
     setSettingsOpenAdvanced(true);
     setFocusPoeSessId(true);
+    setFocusUpdateSection(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleOpenUpdateSettings = useCallback(() => {
+    setConverterOpen(false);
+    setInspectedGroupKey(null);
+    setInspectedPinned(false);
+    void hideInspectorWindow();
+    setRecombinatorOpen(false);
+    setOnboardingOpen(false);
+    void setOnboardingActive(false);
+    setSettingsOpenAdvanced(false);
+    setFocusPoeSessId(false);
+    setFocusUpdateSection(true);
     setSettingsOpen(true);
   }, []);
 
@@ -1339,18 +1382,25 @@ export function App() {
     void openExternalReleaseUrl(url);
   }, []);
 
-  const handleCheckUpdates = useCallback(async (): Promise<ReleaseCheckResult | null> => {
-    const res = await pricecheckService.checkForUpdates(appVersionRef.current, {
-      forceRefresh: true,
-    });
-    if (res) {
-      setReleaseInfo(res);
+  const handleCheckUpdates = useCallback(async (): Promise<UpdateState> => {
+    const svc = updateServiceRef.current;
+    if (!svc) {
+      return updateState;
     }
-    return res;
+    svc.setCurrentVersion(appVersionRef.current);
+    return svc.checkForUpdates({ manual: true, forceRefresh: true });
+  }, [updateState]);
+
+  const handleInstallUpdate = useCallback(async (): Promise<boolean> => {
+    const svc = updateServiceRef.current;
+    if (!svc) {
+      return false;
+    }
+    return svc.installAndRelaunch();
   }, []);
 
   const handleDismissUpdate = useCallback(() => {
-    const version = releaseInfo?.latestVersion;
+    const version = updateState.latestVersion;
     if (!version) {
       return;
     }
@@ -1358,17 +1408,23 @@ export function App() {
     void pricecheckService.dismissUpdateVersion(version).then((saved) => {
       setSettings(saved);
     });
-  }, [releaseInfo?.latestVersion]);
+  }, [updateState.latestVersion]);
 
   // Keep the Windows tray context menu in sync with detected updates
   useEffect(() => {
-    const url = releaseInfo?.downloadUrl ?? releaseInfo?.releaseUrl ?? releaseInfo?.htmlUrl ?? null;
-    if (releaseInfo?.hasUpdate && releaseInfo.latestVersion && url) {
-      void setTrayUpdateAvailable(releaseInfo.latestVersion, url);
+    const url = updateState.downloadUrl ?? updateState.releaseUrl ?? null;
+    if (
+      updateState.latestVersion &&
+      url &&
+      (updateState.status === 'available' ||
+        updateState.status === 'downloading' ||
+        updateState.status === 'installing')
+    ) {
+      void setTrayUpdateAvailable(updateState.latestVersion, url);
     } else {
       void setTrayUpdateAvailable(null, null);
     }
-  }, [releaseInfo]);
+  }, [updateState]);
 
   const handleHeaderMouseDown = useCallback((event: MouseEvent<HTMLElement>) => {
     if (event.button !== 0) {
@@ -1555,16 +1611,11 @@ export function App() {
       }
 
       if (res.settings.remoteMetaWeightsUrl !== prevRemoteUrl) {
-        void pricecheckService
-          .checkForUpdates(appVersion)
-          .then((upd) => {
-            if (upd) {
-              setReleaseInfo(upd);
-            }
-          })
-          .catch(() => {
-            // Silent update check
-          });
+        const svc = updateServiceRef.current;
+        if (svc) {
+          svc.setCurrentVersion(appVersion);
+          void svc.checkForUpdates({ manual: false });
+        }
       }
 
       if (res.settings.defaultPriceOption !== prevPriceOption) {
@@ -2051,10 +2102,7 @@ export function App() {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
-    const runStartupNetworkSideEffects = (
-      version: string,
-      updateOpts?: { forceRefresh?: boolean; bypassTtl?: boolean; ttlMs?: number },
-    ) => {
+    const runStartupNetworkSideEffects = (version: string) => {
       void checkElevationMismatch()
         .then((st) => {
           if (active) setElevation(st);
@@ -2062,16 +2110,11 @@ export function App() {
         .catch(() => {
           // Ignore outside Tauri runtime
         });
-      void pricecheckService
-        .checkForUpdates(version, updateOpts)
-        .then((res) => {
-          if (active && res) {
-            setReleaseInfo(res);
-          }
-        })
-        .catch(() => {
-          // Silent background update check
-        });
+      const svc = updateServiceRef.current;
+      if (svc) {
+        svc.setCurrentVersion(version);
+        svc.startBackgroundScheduler();
+      }
     };
 
     const bind = async () => {
@@ -2085,7 +2128,7 @@ export function App() {
 
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+            runStartupNetworkSideEffects(appVersionRef.current);
           }
 
           setOnboardingOpen(false);
@@ -2242,7 +2285,7 @@ export function App() {
           const decision = bootCoordinatorRef.current.onPoe2Active();
           if (decision.runInitialNetworkBoot) {
             void runSync(false);
-            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+            runStartupNetworkSideEffects(appVersionRef.current);
           } else if (decision.refreshIfStale) {
             void pricecheckService
               .refreshCachesIfStale()
@@ -2255,9 +2298,7 @@ export function App() {
               .catch(() => {
                 // Silent stale refresh fallback
               });
-            runStartupNetworkSideEffects(appVersionRef.current, {
-              ttlMs: GITHUB_RELEASE_RESUME_MIN_AGE_MS,
-            });
+            runStartupNetworkSideEffects(appVersionRef.current);
           }
         });
         unlisteners.push(unlistenLifecycle);
@@ -2266,7 +2307,7 @@ export function App() {
           if (!active) return;
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+            runStartupNetworkSideEffects(appVersionRef.current);
           }
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -2283,7 +2324,7 @@ export function App() {
           if (!active) return;
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+            runStartupNetworkSideEffects(appVersionRef.current);
           }
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -2294,6 +2335,7 @@ export function App() {
           setRecombinatorOpen(false);
           setSettingsOpenAdvanced(false);
           setFocusPoeSessId(false);
+          setFocusUpdateSection(false);
           setSettingsOpen(true);
         });
         unlisteners.push(unlistenOpenSettings);
@@ -2302,13 +2344,17 @@ export function App() {
           if (!active) return;
           bootCoordinatorRef.current.onManualOpen();
           void runSync(true);
-          runStartupNetworkSideEffects(appVersionRef.current, { forceRefresh: true });
+          void updateServiceRef.current?.checkForUpdates({ manual: false, forceRefresh: true });
         });
         unlisteners.push(unlistenSync);
 
-        const unlistenOpenUpdate = await listen<string>('tray-open-update', (event) => {
-          if (!active || !event.payload) return;
-          void openExternalReleaseUrl(event.payload);
+        const unlistenOpenUpdate = await listen<string>('tray-open-update', () => {
+          if (!active) return;
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
+          handleOpenUpdateSettings();
         });
         unlisteners.push(unlistenOpenUpdate);
 
@@ -2316,7 +2362,7 @@ export function App() {
           if (!active) return;
           if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
             void runSync(false, true);
-            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+            runStartupNetworkSideEffects(appVersionRef.current);
           }
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -2355,6 +2401,7 @@ export function App() {
 
       appVersionRef.current = ver;
       setAppVersion(ver);
+      updateServiceRef.current?.setCurrentVersion(ver);
       setSettings(localSettings);
       const initialPinned = localSettings.isPinned ?? false;
       setIsPinned(initialPinned);
@@ -2372,7 +2419,7 @@ export function App() {
       }
 
       void runSync(false);
-      runStartupNetworkSideEffects(ver, { bypassTtl: true });
+      runStartupNetworkSideEffects(ver);
     };
 
     void boot();
@@ -2461,10 +2508,12 @@ export function App() {
     rateLimit.authStatus ?? (settings.poeSessId ? 'configured' : 'none');
 
   const showUpdateBanner = Boolean(
-    releaseInfo?.hasUpdate &&
-      releaseInfo.latestVersion &&
-      (releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) &&
-      settings.dismissedUpdateVersion !== releaseInfo.latestVersion,
+    updateState.latestVersion &&
+      (updateState.status === 'available' ||
+        updateState.status === 'downloading' ||
+        updateState.status === 'installing') &&
+      (updateState.status !== 'available' ||
+        settings.dismissedUpdateVersion !== updateState.latestVersion),
   );
 
   const freshLiveSpreads = useMemo(
@@ -2559,6 +2608,7 @@ export function App() {
               setRecombinatorOpen(false);
               setSettingsOpenAdvanced(false);
               setFocusPoeSessId(false);
+              setFocusUpdateSection(false);
               setSettingsOpen((prev) => !prev);
             }}
             onClose={handleClose}
@@ -2568,12 +2618,11 @@ export function App() {
         <div className="overlay-body-stage">
           <main className="overlay-body" ref={bodyElRef}>
             <div className="overlay-body-inner" ref={bodyInnerRef}>
-              {showUpdateBanner && releaseInfo?.latestVersion && (
+              {showUpdateBanner && (
                 <UpdateBanner
-                  version={releaseInfo.latestVersion}
-                  downloadUrl={releaseInfo.downloadUrl}
-                  releaseUrl={(releaseInfo.releaseUrl ?? releaseInfo.htmlUrl)!}
-                  onDownload={handleOpenReleaseUrl}
+                  updateState={updateState}
+                  onOpenUpdateSettings={handleOpenUpdateSettings}
+                  onDownloadManual={handleOpenReleaseUrl}
                   onOpenNotes={handleOpenReleaseUrl}
                   onDismiss={handleDismissUpdate}
                 />
@@ -2691,6 +2740,7 @@ export function App() {
                     void hideInspectorWindow();
                     setSettingsOpenAdvanced(false);
                     setFocusPoeSessId(false);
+                    setFocusUpdateSection(false);
                     setSettingsOpen(true);
                   }}
                 />
@@ -2826,6 +2876,7 @@ export function App() {
                           void hideInspectorWindow();
                           setSettingsOpenAdvanced(false);
                           setFocusPoeSessId(false);
+                          setFocusUpdateSection(false);
                           setSettingsOpen(true);
                         }}
                         onCopyPrice={handleCopyPrice}
@@ -2923,9 +2974,11 @@ export function App() {
               authStatus={authStatus}
               initialOpenAdvanced={settingsOpenAdvanced}
               focusPoeSessId={focusPoeSessId}
-              releaseInfo={releaseInfo}
+              focusUpdateSection={focusUpdateSection}
+              updateState={updateState}
               onRefreshRemoteWeights={(url) => pricecheckService.refreshRemoteMetaWeights(url)}
               onCheckUpdates={handleCheckUpdates}
+              onInstallUpdate={handleInstallUpdate}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onReopenOnboarding={handleReopenOnboarding}
               onAutostartChange={setAutostartEnabledState}
@@ -2953,11 +3006,11 @@ export function App() {
             rateLimit={rateLimit}
             authStatus={authStatus}
             converterOpen={converterOpen && cacheState.status === 'ready'}
-            releaseInfo={releaseInfo}
+            updateState={updateState}
             onToggleConverter={() => setConverterOpen((prev) => !prev)}
             onCloseConverter={() => setConverterOpen(false)}
             onCopyValue={handleCopyPrice}
-            onOpenReleaseUrl={handleOpenReleaseUrl}
+            onOpenUpdateSettings={handleOpenUpdateSettings}
             onOpenExpiredSessionSettings={handleOpenExpiredSessionSettings}
             onSync={() => {
               void runSync(true);

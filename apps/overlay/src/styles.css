@@ -2757,6 +2757,121 @@ select {
   color: var(--red);
 }
 
+.settings-update-card {
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(18, 15, 11, 0.72);
+  padding: 0.52rem 0.62rem;
+  gap: 0.4rem;
+}
+
+.settings-update-card-highlight {
+  border-color: rgba(226, 193, 109, 0.72);
+  box-shadow: 0 0 0 1px rgba(200, 168, 88, 0.2), inset 0 0 18px rgba(196, 154, 69, 0.08);
+}
+
+.settings-update-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.settings-update-header .settings-section-title {
+  margin: 0;
+}
+
+.settings-update-status-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  font-size: 0.82rem;
+  line-height: 1.3;
+}
+
+.settings-version-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.36rem;
+  border-radius: 2px;
+  border: 1px solid var(--border-metallic);
+  background: rgba(10, 9, 7, 0.82);
+  color: var(--text-prop);
+  font-size: 0.75rem;
+}
+
+.update-progress-track {
+  width: 100%;
+  height: 0.42rem;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #9f7c34, var(--gold-bright));
+  transition: width 140ms ease;
+}
+
+.update-progress-fill-installing {
+  background: linear-gradient(90deg, #9f7c34, #f0d78d);
+}
+
+.settings-update-notes {
+  padding: 0.36rem 0.48rem;
+  border-radius: 2px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(10, 9, 7, 0.58);
+  color: #d6cfc0;
+  font-size: 0.76rem;
+  line-height: 1.36;
+  white-space: pre-line;
+  max-height: 5.8rem;
+  overflow-y: auto;
+}
+
+.settings-update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.52rem;
+  padding-top: 0.1rem;
+}
+
+.settings-update-install-btn {
+  padding: 0.28rem 0.74rem;
+  font-size: 0.8rem;
+  border-color: rgba(226, 193, 109, 0.8);
+  background: linear-gradient(180deg, rgba(196, 154, 69, 0.36), rgba(140, 104, 38, 0.36));
+  color: #fff6dc;
+}
+
+.settings-update-install-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(214, 174, 88, 0.48), rgba(160, 120, 44, 0.48));
+  border-color: var(--gold-bright);
+}
+
+.settings-manual-dl-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.26rem;
+  border: none;
+  background: transparent;
+  padding: 0.1rem 0.16rem;
+  color: var(--text-prop);
+  font-size: 0.76rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.settings-manual-dl-link:hover {
+  color: var(--gold-bright);
+}
+
 .settings-about-row {
   display: flex;
   align-items: center;

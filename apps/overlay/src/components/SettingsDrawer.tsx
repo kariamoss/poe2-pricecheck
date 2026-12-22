@@ -10,7 +10,11 @@ import {
 } from '@poe2-pricecheck/core';
 import { getAutostartEnabled, setAutostartEnabled } from '../adapters/tauri-win32.js';
 import { BUNDLED_META_WEIGHTS } from '../services/meta-weights-bundle.js';
-import type { ReleaseCheckResult } from '../services/update-checker.js';
+import {
+  DEFAULT_GITHUB_RELEASES_URL,
+  formatDownloadProgressLabel,
+  type UpdateState,
+} from '../update-service.js';
 import {
   parseMetaWeightsJson,
   type FontStylePreset,
@@ -36,11 +40,13 @@ interface SettingsDrawerProps {
   authStatus: TradeAuthStatus;
   initialOpenAdvanced?: boolean;
   focusPoeSessId?: boolean;
-  releaseInfo?: ReleaseCheckResult | null | undefined;
+  focusUpdateSection?: boolean;
+  updateState: UpdateState;
   onRefreshRemoteWeights: (
     url: string,
   ) => Promise<{ ok: true; weights: MetaWeights } | { ok: false; error: string }>;
-  onCheckUpdates: () => Promise<ReleaseCheckResult | null>;
+  onCheckUpdates: () => Promise<UpdateState>;
+  onInstallUpdate: () => Promise<boolean>;
   onOpenReleaseUrl: (url: string) => void;
   onReopenOnboarding: () => void;
   onAutostartChange: (enabled: boolean) => void;
@@ -86,9 +92,11 @@ export function SettingsDrawer({
   authStatus,
   initialOpenAdvanced = false,
   focusPoeSessId = false,
-  releaseInfo,
+  focusUpdateSection = false,
+  updateState,
   onRefreshRemoteWeights,
   onCheckUpdates,
+  onInstallUpdate,
   onOpenReleaseUrl,
   onReopenOnboarding,
   onAutostartChange,
@@ -129,11 +137,10 @@ export function SettingsDrawer({
     message: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const poeSessIdInputRef = useRef<HTMLInputElement | null>(null);
+  const updateSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (initialOpenAdvanced) {
@@ -155,6 +162,16 @@ export function SettingsDrawer({
     });
     return () => cancelAnimationFrame(rafId);
   }, [advancedOpen, focusPoeSessId]);
+
+  useEffect(() => {
+    if (!focusUpdateSection) {
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      updateSectionRef.current?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [focusUpdateSection]);
 
   useEffect(() => {
     let mounted = true;
@@ -223,26 +240,71 @@ export function SettingsDrawer({
     }
   };
 
+  const buildDraftSettings = (): UserSettings => {
+    const next: UserSettings = {
+      ...settings,
+      defaultPriceOption,
+      defaultStatus,
+      defaultIndexed,
+      defaultFuzzyPct,
+      uiScale,
+      fontStyle,
+      autoEstimateWellChoice1,
+      ritualPatientDevotion,
+      showDetailedAffixBar,
+      hasCompletedOnboarding: settings.hasCompletedOnboarding,
+      launchWithWindows: autostart,
+    };
+    if (league.trim()) {
+      next.league = league.trim();
+    } else {
+      delete next.league;
+    }
+    const cleanSess = sanitizePoeSessId(poeSessId);
+    if (cleanSess) {
+      next.poeSessId = cleanSess;
+    } else {
+      delete next.poeSessId;
+    }
+    next.remoteMetaWeightsUrl = remoteMetaUrl.trim();
+    if (customWeights) {
+      next.customMetaWeights = customWeights;
+      if (customWeightsLabel) {
+        next.customMetaWeightsLabel = customWeightsLabel;
+      } else {
+        delete next.customMetaWeightsLabel;
+      }
+    } else {
+      delete next.customMetaWeights;
+      delete next.customMetaWeightsLabel;
+    }
+    return next;
+  };
+
   const handleManualCheckUpdates = async () => {
-    if (checkingUpdates) {
+    if (
+      updateState.status === 'checking' ||
+      updateState.status === 'downloading' ||
+      updateState.status === 'installing'
+    ) {
       return;
     }
-    setCheckingUpdates(true);
-    setUpdateCheckMessage(null);
-    try {
-      const res = await onCheckUpdates();
-      if (!res) {
-        setUpdateCheckMessage('Vérification impossible');
-      } else if (res.hasUpdate && res.latestVersion) {
-        setUpdateCheckMessage(`v${res.latestVersion} disponible`);
-      } else {
-        setUpdateCheckMessage('À jour');
-      }
-    } catch {
-      setUpdateCheckMessage('Vérification impossible');
-    } finally {
-      setCheckingUpdates(false);
+    await onCheckUpdates();
+  };
+
+  const handleStartInAppUpdate = async () => {
+    if (updateState.status === 'downloading' || updateState.status === 'installing') {
+      return;
     }
+    // Flush any pending draft settings inside SettingsDrawer before installing & relaunching
+    try {
+      await setAutostartEnabled(autostart);
+      onAutostartChange(autostart);
+      await onSave(buildDraftSettings());
+    } catch {
+      // Do not block update if autostart sync fails; onBeforeRelaunch still flushes saved settings
+    }
+    await onInstallUpdate();
   };
 
   const handleSave = async () => {
@@ -251,45 +313,7 @@ export function SettingsDrawer({
     try {
       await setAutostartEnabled(autostart);
       onAutostartChange(autostart);
-
-      const next: UserSettings = {
-        ...settings,
-        defaultPriceOption,
-        defaultStatus,
-        defaultIndexed,
-        defaultFuzzyPct,
-        uiScale,
-        fontStyle,
-        autoEstimateWellChoice1,
-        ritualPatientDevotion,
-        showDetailedAffixBar,
-        hasCompletedOnboarding: settings.hasCompletedOnboarding,
-        launchWithWindows: autostart,
-      };
-      if (league.trim()) {
-        next.league = league.trim();
-      } else {
-        delete next.league;
-      }
-      const cleanSess = sanitizePoeSessId(poeSessId);
-      if (cleanSess) {
-        next.poeSessId = cleanSess;
-      } else {
-        delete next.poeSessId;
-      }
-      next.remoteMetaWeightsUrl = remoteMetaUrl.trim();
-      if (customWeights) {
-        next.customMetaWeights = customWeights;
-        if (customWeightsLabel) {
-          next.customMetaWeightsLabel = customWeightsLabel;
-        } else {
-          delete next.customMetaWeightsLabel;
-        }
-      } else {
-        delete next.customMetaWeights;
-        delete next.customMetaWeightsLabel;
-      }
-      await onSave(next);
+      await onSave(buildDraftSettings());
       onClose();
     } catch (err) {
       setAutostartError(err instanceof Error ? err.message : String(err));
@@ -712,49 +736,120 @@ export function SettingsDrawer({
               )}
             </section>
 
-            <div className="settings-about-row">
-              <div className="settings-version-status">
-                {releaseInfo?.hasUpdate &&
-                releaseInfo.latestVersion &&
-                (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) ? (
-                  <>
-                    <span className="settings-update-text">
-                      <span className="mono">v{appVersion}</span> ·{' '}
-                      <strong>v{releaseInfo.latestVersion}</strong> disponible
-                    </span>
-                    <button
-                      type="button"
-                      className="mini-btn settings-download-btn"
-                      onClick={() =>
-                        onOpenReleaseUrl(
-                          (releaseInfo.downloadUrl ??
-                            releaseInfo.releaseUrl ??
-                            releaseInfo.htmlUrl)!,
-                        )
-                      }
-                    >
-                      <ExternalLinkIcon size={12} />
-                      <span>Télécharger</span>
-                    </button>
-                  </>
-                ) : (
-                  <span className="settings-uptodate-text">
-                    <span className="mono">v{appVersion}</span> ·{' '}
-                    {updateCheckMessage ?? 'À jour'}
-                  </span>
-                )}
+            <section
+              ref={updateSectionRef}
+              className={`settings-section settings-update-card ${focusUpdateSection ? 'settings-update-card-highlight' : ''}`}
+              aria-labelledby="settings-sec-update"
+            >
+              <div className="settings-update-header">
+                <h3 id="settings-sec-update" className="settings-section-title">
+                  Mise à jour
+                </h3>
                 <button
                   type="button"
                   className="mini-btn settings-download-btn"
-                  disabled={checkingUpdates}
+                  disabled={
+                    updateState.status === 'checking' ||
+                    updateState.status === 'downloading' ||
+                    updateState.status === 'installing'
+                  }
                   onClick={() => void handleManualCheckUpdates()}
-                  title="Vérifier immédiatement les mises à jour sur GitHub"
+                  title="Vérifier maintenant les mises à jour disponibles"
                 >
                   <RefreshIcon size={11} />
-                  <span>{checkingUpdates ? 'Vérif…' : 'Vérifier'}</span>
+                  <span>{updateState.status === 'checking' ? 'Vérif…' : 'Vérifier'}</span>
                 </button>
               </div>
 
+              <div className="settings-update-status-line">
+                <span className="settings-version-pill mono">v{appVersion}</span>
+                {updateState.status === 'checking' && (
+                  <span className="settings-uptodate-text">Vérification en cours…</span>
+                )}
+                {(updateState.status === 'idle' || updateState.status === 'up_to_date') && (
+                  <span className="settings-uptodate-text">À jour</span>
+                )}
+                {updateState.status === 'available' && updateState.latestVersion && (
+                  <span className="settings-update-text">
+                    Nouvelle version <strong className="mono">v{updateState.latestVersion}</strong>{' '}
+                    disponible
+                  </span>
+                )}
+                {updateState.status === 'downloading' && (
+                  <span className="settings-update-text mono">
+                    {formatDownloadProgressLabel(
+                      updateState.downloadedBytes,
+                      updateState.totalBytes,
+                      updateState.progressPct,
+                    )}
+                  </span>
+                )}
+                {updateState.status === 'installing' && (
+                  <span className="settings-update-text">Installation et redémarrage…</span>
+                )}
+                {updateState.status === 'error' && (
+                  <span className="weights-feedback feedback-err">
+                    {updateState.errorMessage ?? 'Vérification impossible'}
+                  </span>
+                )}
+              </div>
+
+              {(updateState.status === 'downloading' || updateState.status === 'installing') && (
+                <div
+                  className="update-progress-track"
+                  role="progressbar"
+                  aria-valuenow={updateState.progressPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className={`update-progress-fill ${updateState.status === 'installing' ? 'update-progress-fill-installing' : ''}`}
+                    style={{ width: `${Math.max(4, updateState.progressPct)}%` }}
+                  />
+                </div>
+              )}
+
+              {updateState.releaseNotes &&
+                (updateState.status === 'available' ||
+                  updateState.status === 'downloading' ||
+                  updateState.status === 'installing') && (
+                  <div className="settings-update-notes">{updateState.releaseNotes}</div>
+                )}
+
+              {(updateState.status === 'available' || updateState.status === 'error') && (
+                <div className="settings-update-actions">
+                  {updateState.canInstallInApp && (
+                    <button
+                      type="button"
+                      className="primary-btn settings-update-install-btn"
+                      onClick={() => void handleStartInAppUpdate()}
+                    >
+                      {updateState.status === 'error'
+                        ? 'Réessayer la mise à jour'
+                        : 'Mettre à jour et relancer'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="settings-manual-dl-link"
+                    onClick={() =>
+                      onOpenReleaseUrl(
+                        updateState.downloadUrl ??
+                          updateState.releaseUrl ??
+                          DEFAULT_GITHUB_RELEASES_URL,
+                      )
+                    }
+                    title="Télécharger l'installeur depuis GitHub Releases"
+                  >
+                    <span>Télécharger manuellement</span>
+                    <ExternalLinkIcon size={11} />
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <div className="settings-about-row">
+              <span className="settings-uptodate-text">PoE2 Pricecheck</span>
               <button
                 type="button"
                 className="settings-guide-link"

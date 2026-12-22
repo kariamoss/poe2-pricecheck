@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TradeAuthStatus, TradeStaticCategory } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
-import type { ReleaseCheckResult } from '../services/update-checker.js';
+import type { UpdateState } from '../update-service.js';
 import { buildRateLimitPresentation } from '../utils/rate-limit-display.js';
 import { CurrencyConverterPopover } from './CurrencyConverterPopover.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
@@ -18,11 +18,11 @@ interface FooterBarProps {
   rateLimit: RateLimitSnapshot;
   authStatus: TradeAuthStatus;
   converterOpen: boolean;
-  releaseInfo?: ReleaseCheckResult | null | undefined;
+  updateState?: UpdateState | undefined;
   onToggleConverter: () => void;
   onCloseConverter: () => void;
   onCopyValue: (text: string) => void;
-  onOpenReleaseUrl: (url: string) => void;
+  onOpenUpdateSettings: () => void;
   onOpenExpiredSessionSettings: () => void;
   onSync: () => void;
 }
@@ -33,11 +33,11 @@ export function FooterBar({
   rateLimit,
   authStatus,
   converterOpen,
-  releaseInfo,
+  updateState,
   onToggleConverter,
   onCloseConverter,
   onCopyValue,
-  onOpenReleaseUrl,
+  onOpenUpdateSettings,
   onOpenExpiredSessionSettings,
   onSync,
 }: FooterBarProps) {
@@ -138,21 +138,22 @@ export function FooterBar({
         </div>
 
         <div className="footer-right">
-          {releaseInfo?.hasUpdate &&
-            releaseInfo.latestVersion &&
-            (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl) && (
+          {updateState?.latestVersion &&
+            (updateState.status === 'available' ||
+              updateState.status === 'downloading' ||
+              updateState.status === 'installing') && (
             <button
               type="button"
               className="update-badge-btn mono"
-              onClick={() =>
-                onOpenReleaseUrl(
-                  (releaseInfo.downloadUrl ?? releaseInfo.releaseUrl ?? releaseInfo.htmlUrl)!,
-                )
-              }
-              title="Nouvelle version disponible — ouvrir la page de téléchargement"
-              aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
+              onClick={onOpenUpdateSettings}
+              title="Ouvrir la section Mise à jour dans Réglages"
+              aria-label={`Nouvelle version v${updateState.latestVersion} disponible — ouvrir la section Mise à jour`}
             >
-              ↑ v{releaseInfo.latestVersion}
+              {updateState.status === 'downloading'
+                ? `↑ ${updateState.progressPct}%`
+                : updateState.status === 'installing'
+                  ? '↑ ...'
+                  : `↑ v${updateState.latestVersion}`}
             </button>
           )}
 
