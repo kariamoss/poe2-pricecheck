@@ -6,4 +6,5 @@ coverage/
 .env
 apps/overlay/src-tauri/target/
 apps/overlay/src-tauri/gen/
+social-preview.html
 

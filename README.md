@@ -1,115 +1,123 @@
 <p align="center">
-  <img src="./assets/icon.png" alt="Icône PoE2 Pricecheck" width="96" />
+  <img src="./assets/icon.png" alt="PoE2 Pricecheck icon" width="96" />
 </p>
 
 <h1 align="center">PoE2 Pricecheck</h1>
 
 <p align="center">
-  <strong>Overlay de price-check et compagnon Currency Exchange 100 % local pour Path of Exile 2.</strong><br />
-  Sans Overwolf, sans pub, sans compte tiers — pensé pour s'intégrer au style natif du jeu.
+  <strong>Fast, lightweight, 100% local Path of Exile 2 (PoE2) price check overlay &amp; Currency Exchange companion.</strong><br />
+  No Overwolf · No ads · No third-party account · Native PoE2 style · English &amp; French UI.
 </p>
 
 <p align="center">
-  <img src="./assets/preview.jpg" alt="Price-check d'un équipement en jeu" width="440" />
+  <a href="https://github.com/kariamoss/poe2-pricecheck/releases/latest"><strong>Download for Windows</strong></a>
+  &nbsp;·&nbsp;
+  <a href="./README.fr.md">Version française</a>
 </p>
 
----
-
-## Pourquoi cet outil ?
-
-* **Léger et 100 % local** : pas d'Overwolf, pas de télémétrie, veille automatique dès que Path of Exile 2 est fermé.
-* **Style natif PoE2** : police *Fontin*, cartouches par rareté, badges d'affixes (`P1`–`S8`, `Frac`, `Imp`, `Σ`) et vraies icônes d'orbes.
-* **Calibré sur la méta** : sélectionne automatiquement les affixes qui font la valeur de l'objet sur la ligue en cours, mis à jour sans réinstaller l'application.
-* **Respectueux des quotas GGG** : cache de 90 s, jauge API en temps réel, et modules Currency instantanés (`< 50 ms`, zéro requête Trade2).
-
----
-
-## Fonctionnalités
-
-### 1. Price-check d'équipement, Uniques & Craft
-* **Prix fiable en un coup d'œil** : fourchette estimée, score de confiance (filtrage anti *price-fixers*), devise réelle du marché (*Exalt*, *Chaos*, *Divine*, *Alchemy*), copie `~price` en 1 clic et lien `Trade ↗`.
-* **Filtres transparents** : repères des stats agrégées (`→ pDPS`, `→ Rés.`, `→ Vie`), ajustement rapide (`Exact`, `-5%`, `-10%`, `-15%`), inspection des offres concurrentes (`👁`) et filtres crafteur (*Base exacte*, *iLvl*, *Empty Prefix / Suffix*).
-* **Analyseur Recombinateur (`⚗`)** : compare deux objets de votre historique récent, propose le Top 3 des combinaisons (`1+1`, `2+1`, `2+2`) avec scoring de synergie et estimation de rentabilité à la demande.
-
----
-
-### 2. Devises & Compagnon Currency Exchange (`Alt + E` / `Alt + C`)
-* **Fiche Currency instantanée (`Alt + E`)** : valeur unitaire et totale du stack, courbe 7 jours **face à la Divine**, profil de cycle de ligue (réserve de valeur vs monnaie à convertir tôt) et comparateur **Exalt / Chaos / Divine** incluant le coût en Gold. Fonctionne dans l'inventaire, le stash et directement dans les menus d'Alva/Ange.
-* **Compagnon Currency Exchange (`Alt + C`)** :
-  * **Échanges** : compare l'échange direct et les **échanges en 2 étapes** (via Exalt, Chaos ou Divine) avec coût en Gold et quantités prêtes à saisir (`Étape 1` / `Étape 2`).
-  * **Marché** : classe les meilleures réserves liquides par tranche de budget (`< 1 div`, `1–15 div`, `15+ div`) et les monnaies en érosion.
-  * **Achat / Vente** : repère les meilleurs écarts horaires sur les paires liquides.
-
 <p align="center">
-  <img src="./assets/currency-card.jpg" alt="Fiche Currency instantanée" width="49%" />
-  <img src="./assets/currency-exchange.jpg" alt="Compagnon Currency Exchange en 2 étapes" width="49%" />
+  <img src="./assets/preview.jpg" alt="Path of Exile 2 price check overlay in-game" width="440" />
 </p>
 
 ---
 
-### 3. Offres Live chez Alva / Ange (`Alt` maintenu + `E`)
-En maintenant `Alt` sur **Market Ratio** puis en appuyant sur `E`, l'overlay lit en direct les tableaux *Available / Competing Trades* sans masquer vos cases de saisie :
-* **Vrai écart actuel** (sans être trompé par les offres extrêmes) et détection des **murs de stock**.
-* **3 ordres prêts à saisir** : *Instantané*, *Devancer la file* (1er rang en attente) et *Compromis* (~50 % de l'écart), avec économie réelle et coût en Gold.
+## Why PoE2 Pricecheck?
+
+* **100% local &amp; lightweight (No Overwolf)**: built with Tauri v2, zero background bloat, no telemetry, and automatic sleep mode whenever Path of Exile 2 is closed.
+* **Native Path of Exile 2 look**: *Fontin* typography, rarity-styled frames, prefix/suffix tier badges (`P1`–`S8`, `Frac`, `Imp`, `Σ`), and authentic orb icons.
+* **Meta-calibrated auto-filters**: automatically selects the affixes that actually drive value in the current league — updated in the background without reinstalling.
+* **Respects GGG API limits**: 90-second cache, live rate-limit gauge, and instant currency pricing (`< 50 ms`, zero Trade2 calls).
+* **1-click in-app updates**: seamless updates from inside the overlay while preserving all settings and Windows autostart.
+
+---
+
+## Features
+
+### 1. Equipment, Uniques &amp; Crafting Price Check (`Alt + E`)
+* **Reliable price range &amp; confidence score**: filters out price-fixers and outliers, shows prices in the actual market currency (*Exalted*, *Chaos*, *Divine*, *Alchemy*) with Exalt equivalents, 1-click `~price` copy, and direct `Trade ↗` link.
+* **Transparent filters &amp; crafter tools**: highlights mods folded into pseudo-stats (`→ pDPS`, `→ Res`, `→ Life`), instant roll tightening (`Exact`, `-5%`, `-10%`, `-15%`), competitor tooltip inspection (`👁`), and base filters (*Exact Base*, *iLvl*, *Rarity*, *Empty Prefix / Suffix*).
+* **Recombinator Analyzer (`⚗`)**: compares two compatible items from your recent history, ranks the top combinations (`1+1`, `2+1`, `2+2`) with synergy scoring, and estimates on-demand Trade2 value and net EV.
+
+---
+
+### 2. Currency Pricing &amp; Currency Exchange Companion (`Alt + E` / `Alt + C`)
+* **Instant Currency Card (`Alt + E`)**: unit &amp; stack value, 7-day trend **vs Divine** (or vs Exalt &amp; Mirror for Divine Orbs), league-cycle profile, and an **Exalt / Chaos / Divine** comparator factoring in real Gold fees. Works in inventory, stash, and directly inside Alva/Ange menus.
+* **Currency Exchange Companion (`Alt + C`)**:
+  * **Trades**: compares direct swaps against **2-step routes** (via Exalt, Chaos, or Divine) with Gold cost and ready-to-enter order amounts (*Step 1 / Step 2*).
+  * **Market**: ranks liquid stores of value by budget tier (`< 1 div`, `1–15 div`, `15+ div`) and flags eroding currencies.
+  * **Buy / Sell**: spots the widest hourly spreads on liquid pairs.
 
 <p align="center">
-  <img src="./assets/offres-live.jpg" alt="Lecture des Offres Live chez Ange" width="540" />
+  <img src="./assets/currency-card.jpg" alt="Instant PoE2 currency price check card" width="49%" />
+  <img src="./assets/currency-exchange.jpg" alt="Path of Exile 2 Currency Exchange 2-step trade router" width="49%" />
 </p>
 
 ---
 
-### 4. Aides Endgame (Waystones, Ritual & Puits des Âmes)
-* **Waystones, Tablets, Reliques & Charms** : filtres dédiés (Tier, Corrupted, Pack Size, Rarity, Revives…).
-* **Faveurs Ritual (`Alt + E`)** : valorisation instantanée des *Omens*, clés et stacks via `poe.ninja`, détection du coût en **Tribute**, ratio `ex / 1 000 Tribute`, verdict (`Jackpot`, `Rentable`, `Moyen`, `Skip`) et coût de **Defer** (*Patient Devotion* pris en charge).
-* ***The Well of Souls* / Puits des Âmes (`Alt + E`)** : lecture locale des 3 choix *Desecrated*, classement par poids méta, gains de stats (`+Vie`, `+eDPS`…) et estimation de prix simulée.
+### 3. Live Orderbook Offers at Alva / Ange (`Hold Alt + E`)
+Hold `Alt` over **Market Ratio** and press `E` to read the live *Available / Competing Trades* panel locally via Windows OCR — positioned neatly beside the exchange window so your inputs stay visible:
+* **True top-of-book gap** (filtering out misleading extreme offers) and automatic **stock wall detection**.
+* **3 actionable strategies from fastest to slowest**:
+  * **Instant Buy** — fills immediately at the best available offer (with slippage simulation).
+  * **Short-term Order** — skips negligible top micro-offers to jump ahead of the real queue.
+  * **Long-term Order** — places your order ahead of the main stock wall for maximum savings while mapping.
 
 <p align="center">
-  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="100%" />
+  <img src="./assets/live-offers.jpg" alt="PoE2 Currency Exchange live orderbook analysis" width="540" />
+</p>
+
+---
+
+### 4. Endgame Helpers: Waystones, Ritual &amp; The Well of Souls
+* **Waystones, Precursor Tablets, Sanctum Relics &amp; Charms**: dedicated endgame filters (*Tier*, *Corrupted*, *Pack Size*, *Rarity*, *Revives*…).
+* **Ritual Favor Analyzer (`Alt + E`)**: instant valuation of *Omens*, boss invitations, and currency stacks (`0` Trade2 calls), automatic **Tribute** cost detection, `ex / 1,000 Tribute` efficiency, verdict (*Jackpot*, *Profitable*, *Average*, *Skip*), and **Defer** cost estimation (*Patient Devotion* supported).
+* **The Well of Souls (`Desecrated`, `Alt + E`)**: local OCR of the 3 offered *Desecrated* choices, meta-weight ranking, stat gain preview (`+Life`, `+eDPS`…), and on-demand simulated price checks.
+
+<p align="center">
+  <img src="./assets/endgame-tools.jpg" alt="PoE2 Well of Souls and Ritual overlay helper" width="100%" />
 </p>
 
 ---
 
 ## Installation (Windows)
 
-1. Téléchargez **`PoE2 Pricecheck_x.x.x_x64-setup.exe`** depuis la page **[Releases](https://github.com/kariamoss/poe2-pricecheck/releases/latest)**.
-2. Lancez l'installateur (vos réglages et le démarrage automatique sont conservés lors des mises à jour).
+1. Download **`PoE2 Pricecheck_x.x.x_x64-setup.exe`** from **[GitHub Releases](https://github.com/kariamoss/poe2-pricecheck/releases/latest)**.
+2. Run the installer. Future releases update directly inside the overlay in 1 click without losing your settings.
 
-> **Windows SmartScreen :** l'application n'étant pas signée par un certificat commercial, cliquez sur **Informations complémentaires** → **Exécuter quand même** au premier lancement.
+> **Windows SmartScreen notice:** because this free open-source tool is not signed with a commercial code-signing certificate, Windows may show *"Windows protected your PC"* on the first install. Click **More info** → **Run anyway**.
 
 ---
 
-## Utilisation en jeu
+## In-Game Usage
 
-**Prérequis :** Path of Exile 2 en mode **Windowed Fullscreen** (ou **Windowed**) et langue du client en **English**.
+**Requirements:** Path of Exile 2 running in **Windowed Fullscreen** (or **Windowed**) mode with the game client language set to **English**.
 
-| Action | Contrôle |
+| Action | Control |
 | --- | --- |
-| **Estimer l'objet / la currency sous le curseur** | `Alt + E` |
-| **Analyser les Offres Live** *(sur Market Ratio chez Alva/Ange)* | Maintenir `Alt` + `E` |
-| **Ouvrir le compagnon Currency Exchange** | `Alt + C` |
-| **Fermer / Épingler / Déplacer** | `Échap` · Épingle `📌` · Glisser la barre de titre |
-| **Historique (5 derniers objets) & Convertisseur** | `‹ 2/5 ›` · Clic sur `1 div = X ex` |
-| **Réglages** | Icône `⚙` (ou clic droit sur l'icône près de l'horloge) |
+| **Price check item / currency / Ritual / Well of Souls** | `Alt + E` |
+| **Analyze Live Offers** *(hover Market Ratio at Alva/Ange)* | Hold `Alt` + `E` |
+| **Open Currency Exchange companion** | `Alt + C` |
 
 ---
 
 <details>
-<summary><strong>Réglages disponibles (⚙) & récupération du POESESSID (optionnel)</strong></summary>
+<summary><strong>Settings (⚙) &amp; Optional POESESSID Setup</strong></summary>
 
-* **Démarrage avec Windows & veille auto** : activable sans droits admin ; les raccourcis sont automatiquement libérés quand PoE2 est fermé.
-* **Interface & Price-check** : échelle (`90%` à `130%`), police (*Fontin* ou *Sans-serif*), tolérance par défaut (`Exact` à `-15%`), filtre de devise, option *Patient Devotion* (Ritual), mise à jour auto des poids méta et alerte de nouvelles versions.
-* **Session Path of Exile (`POESESSID`, optionnel)** : augmente vos quotas de requêtes Trade2.
-  1. Connectez-vous sur [pathofexile.com](https://www.pathofexile.com) puis appuyez sur `F12`.
-  2. Ouvrez **Application** (Chrome/Edge) ou **Stockage** (Firefox) → **Cookies** → `https://www.pathofexile.com`.
-  3. Copiez la valeur de `POESESSID` dans **⚙ Réglages**. *(Stocké uniquement sur votre PC, envoyé uniquement à `pathofexile.com`.)*
+* **Language (`Auto` / `English` / `Français`)**: automatically matches your OS language and switches live without restarting.
+* **Launch with Windows &amp; Auto-sleep**: no admin rights required; global hotkeys are released automatically when PoE2 is not running.
+* **Display &amp; Pricing**: UI scale (`85%` to `130%`), font (*Fontin* or *Sans-serif*), default roll tolerance (`Exact` to `-15%`), currency filter, *Patient Devotion* toggle (Ritual), automatic meta-weight sync, and 1-click in-app updates.
+* **Path of Exile Session (`POESESSID`, optional)**: grants higher authenticated Trade2 rate limits during heavy price-checking sessions.
+  1. Sign in to [pathofexile.com](https://www.pathofexile.com) and press `F12`.
+  2. Open **Application** (Chrome/Edge) or **Storage** (Firefox) → **Cookies** → `https://www.pathofexile.com`.
+  3. Copy the `POESESSID` value into **⚙ Settings**. *(Stored locally on your PC only, sent solely to `pathofexile.com`.)*
 
 </details>
 
 <details>
-<summary><strong>Questions fréquentes (dépannage rapide)</strong></summary>
+<summary><strong>Troubleshooting / FAQ</strong></summary>
 
-* **`Alt + E` ne fait rien en jeu :** vérifiez que PoE2 est en **Windowed Fullscreen**. Si PoE2 est lancé en administrateur, lancez aussi PoE2 Pricecheck en administrateur (ou retirez le mode admin sur PoE2).
-* **Jauge API pleine / cooldown :** le site officiel et le trade intégré partagent le même quota que l'overlay. Le cache de 90 s limite les appels et renseigner un `POESESSID` augmente la marge.
-* **Jeu en français :** non supporté pour le moment, le client PoE2 doit être en **English**.
+* **`Alt + E` does nothing in-game:** make sure PoE2 is in **Windowed Fullscreen** (exclusive fullscreen blocks overlays). If you run PoE2 as Administrator, either disable admin mode on PoE2 or run PoE2 Pricecheck as Administrator as well.
+* **API gauge filling up / cooldown message:** the official trade site, in-game market, and overlay share the same GGG quota. The 90 s cache reduces repeat calls, and adding your `POESESSID` increases the limit.
+* **Non-English PoE2 client:** item parsing requires the Path of Exile 2 client language to be set to **English** (the overlay UI itself supports both English and French).
 
 </details>
