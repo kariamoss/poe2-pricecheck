@@ -211,12 +211,12 @@ export function App() {
   const [focusUpdateSection, setFocusUpdateSection] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.6.1');
+  const [appVersion, setAppVersion] = useState('1.7.0');
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [poe2Running, setPoe2Running] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.6.1',
+    currentVersion: '1.7.0',
     canInstallInApp: false,
     usedFallback: false,
     progressPct: 0,
@@ -298,7 +298,7 @@ export function App() {
   settingsRef.current = settings;
   const initialOnboardingCheckedRef = useRef(false);
   const bootCoordinatorRef = useRef(new DeferredBootCoordinator());
-  const appVersionRef = useRef('1.6.1');
+  const appVersionRef = useRef('1.7.0');
   const updateServiceRef = useRef<UpdateService | null>(null);
   if (!updateServiceRef.current) {
     updateServiceRef.current = new UpdateService({

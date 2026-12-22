@@ -2,6 +2,16 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.7.0
+
+### Nouveautés
+- **Mise à jour en 1 clic** directement depuis l'application : un nouveau bloc **Mise à jour** dans les réglages affiche la version installée, le résumé des changements, la progression du téléchargement en direct et un bouton **Mettre à jour et relancer** pour installer la nouvelle version silencieusement puis redémarrer l'overlay.
+- **Vérification automatique discrète** : les nouvelles versions sont détectées en arrière-plan peu après le démarrage puis toutes les 24 heures, sans jamais interrompre une session de jeu ni lancer de redémarrage automatique.
+
+### Améliorations
+- Le badge discret de version dans le pied de page et l'entrée dédiée dans la zone de notification ouvrent désormais directement la section **Mise à jour** des réglages.
+- Un lien de téléchargement manuel reste disponible en secours lorsqu'une installation intégrée n'est pas possible, et les réglages en cours d'édition sont enregistrés automatiquement avant tout redémarrage.
+
 ## v1.6.1
 
 ### Nouveautés
