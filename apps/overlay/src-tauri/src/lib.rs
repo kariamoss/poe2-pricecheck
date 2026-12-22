@@ -968,6 +968,7 @@ async fn scan_well_of_souls(
     }
 
     let well_panel_rect = well_of_souls::compute_well_panel_rect(hud_viewport);
+    let well_ocr_rect = well_of_souls::compute_well_ocr_crop_rect(hud_viewport);
 
     // Return fresh pre-overlay scan computed during Alt+E before the overlay was shown.
     let pending_scan = if !force_scan {
@@ -1026,18 +1027,22 @@ async fn scan_well_of_souls(
     let (bmp, overlay_was_visible, prev_pos) = capture_with_overlay_hidden(
         &app,
         Some((well_panel_rect, game_rect)),
-        move || well_of_souls::capture_screen_rect_bgra(well_panel_rect),
+        move || well_of_souls::capture_screen_rect_bgra(well_ocr_rect),
     )
     .await?;
 
-    let ocr_lines = tauri::async_runtime::spawn_blocking(move || {
-        well_of_souls::ocr_bgra_bitmap(&bmp)
+    let bmp_w = bmp.width as f64;
+    let bmp_h = bmp.height as f64;
+    let ocr_rects = tauri::async_runtime::spawn_blocking(move || {
+        well_of_souls::ocr_bgra_bitmap_lines(&bmp)
     })
     .await
     .map_err(|e| format!("OCR Windows paniqué: {e}"))??;
 
-    let result = well_of_souls::extract_well_of_souls_from_ocr_lines(
-        &ocr_lines,
+    let result = well_of_souls::extract_well_of_souls_from_ocr_rects(
+        &ocr_rects,
+        bmp_w,
+        bmp_h,
         well_panel_rect,
         hud_viewport,
     );
@@ -1451,11 +1456,16 @@ pub fn run() {
                                             capture.cursor_y,
                                         );
                                         let well_rect = well_of_souls::compute_well_panel_rect(hud);
-                                        if let Ok(bmp) = well_of_souls::capture_screen_rect_bgra(well_rect) {
-                                            if let Ok(ocr_lines) = well_of_souls::ocr_bgra_bitmap(&bmp) {
+                                        let well_ocr_rect = well_of_souls::compute_well_ocr_crop_rect(hud);
+                                        if let Ok(bmp) = well_of_souls::capture_screen_rect_bgra(well_ocr_rect) {
+                                            let bmp_w = bmp.width as f64;
+                                            let bmp_h = bmp.height as f64;
+                                            if let Ok(ocr_rects) = well_of_souls::ocr_bgra_bitmap_lines(&bmp) {
                                                 let scan_res =
-                                                    well_of_souls::extract_well_of_souls_from_ocr_lines(
-                                                        &ocr_lines,
+                                                    well_of_souls::extract_well_of_souls_from_ocr_rects(
+                                                        &ocr_rects,
+                                                        bmp_w,
+                                                        bmp_h,
                                                         well_rect,
                                                         hud,
                                                     );

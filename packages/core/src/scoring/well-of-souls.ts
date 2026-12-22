@@ -58,6 +58,14 @@ export interface WellOfSoulsAggregatedStats {
   rarity: number;
 }
 
+export interface WellOfSoulsOcrLine {
+  text: string;
+  x?: number;
+  y: number;
+  width?: number;
+  height?: number;
+}
+
 export interface WellOfSoulsOption {
   /** Original 0-based index from the 3 Well of Souls choices */
   index: number;
@@ -75,8 +83,10 @@ export interface WellOfSoulsOption {
   statMatch: StatMatch | null;
   /** Estimated tier information for the item's baseType / iLvl */
   tier: ModTierInfo | null;
-  /** Compact badge label (e.g. `P5`, `S2`, `P?`) */
+  /** Compact badge label (e.g. `P5`, `S2`, or `P`/`S` without `?` when single/unapplicable) */
   tierLabel: string;
+  /** Optional tooltip explaining the tier badge (e.g. single-tier / non-applicable on Time-Lost Jewels) */
+  tierTooltip?: string;
   /** Canonical tag families used for meta scoring */
   tags: string[];
   /** Meta score computed by `scoreMod(..., metaWeights)` adjusted by synergyDelta */
@@ -110,6 +120,169 @@ export interface WellOfSoulsEvaluation {
 }
 
 export const WELL_RECOMMENDED_MIN_SCORE = 2.0;
+
+const TIME_LOST_PREFIX_RE =
+  /^(?:notable|small)\s+passive\s+skills\s+in\s+radius\s+also\s+grant\b/i;
+
+function computeMedian(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) * 0.5;
+}
+
+function normalizeWellChromeToken(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/0/g, 'O')
+    .replace(/1/g, 'L')
+    .replace(/[^A-Z]/g, '');
+}
+
+function isWellChromeOrButtonLine(raw: string): boolean {
+  const compact = normalizeWellChromeToken(raw);
+  return (
+    !compact ||
+    compact === 'CONFIRM' ||
+    compact === 'CONFLRM' ||
+    compact === 'REVEAL' ||
+    compact === 'ALTINSPECT' ||
+    compact === 'INSPECT' ||
+    compact === 'ALT' ||
+    compact.includes('WELLOFSOUL')
+  );
+}
+
+/**
+ * Pure vertical block clusterer for OCR lines captured from *The Well of Souls* panel.
+ * Groups 1, 2, or 3 closely spaced wrapped lines per choice (never dropping lines that lack digits
+ * or start with `NOTABLE PASSIVE SKILLS...`), separates the 3 choice bands by large vertical gaps
+ * relative to the median line height, and joins each block in ascending `y` order with a single space.
+ */
+export function groupWellOfSoulsOcrBlocks(
+  lines: readonly WellOfSoulsOcrLine[],
+  options: {
+    panelHeight?: number;
+    choiceYMin?: number;
+    choiceYMax?: number;
+    maxChoices?: number;
+  } = {},
+): string[] {
+  const maxChoices = options.maxChoices ?? 3;
+  const cleanedLines = lines
+    .map((l) => {
+      const text = l.text.replace(/\s+/g, ' ').trim();
+      const h = l.height !== undefined && l.height > 0 ? l.height : undefined;
+      const yTop = h !== undefined ? l.y : undefined;
+      const yBot = h !== undefined ? l.y + h : undefined;
+      const yCenter = h !== undefined ? l.y + h * 0.5 : l.y;
+      return {
+        text,
+        x: l.x ?? 0,
+        yCenter,
+        yTop,
+        yBot,
+        height: h,
+      };
+    })
+    .filter((l) => l.text.length > 0 && !isWellChromeOrButtonLine(l.text));
+
+  if (cleanedLines.length === 0) {
+    return [];
+  }
+
+  let filtered = cleanedLines;
+  if (options.choiceYMin !== undefined || options.choiceYMax !== undefined) {
+    const minY = options.choiceYMin ?? Number.NEGATIVE_INFINITY;
+    const maxY = options.choiceYMax ?? Number.POSITIVE_INFINITY;
+    filtered = filtered.filter((l) => l.yCenter >= minY && l.yCenter <= maxY);
+  }
+  if (filtered.length === 0) {
+    return [];
+  }
+
+  filtered.sort((a, b) => a.yCenter - b.yCenter || a.x - b.x);
+
+  const explicitHeights = filtered
+    .map((l) => l.height)
+    .filter((h): h is number => h !== undefined && h > 0);
+  let medianH = computeMedian(explicitHeights);
+
+  if (medianH === null) {
+    const tightGaps: number[] = [];
+    const maxTight = options.panelHeight ? options.panelHeight * 0.055 : 50;
+    for (let i = 1; i < filtered.length; i++) {
+      const dy = filtered[i]!.yCenter - filtered[i - 1]!.yCenter;
+      if (dy > 0 && dy <= maxTight) {
+        tightGaps.push(dy);
+      }
+    }
+    const inferredGap = computeMedian(tightGaps);
+    if (inferredGap !== null) {
+      medianH = inferredGap / 1.25;
+    } else {
+      medianH = options.panelHeight ? options.panelHeight * 0.025 : 24;
+    }
+  }
+
+  // Intra-choice center-to-center spacing is ~1.15x-1.6x line height;
+  // inter-choice spacing is >= ~2.2x line height.
+  const intraCenterMaxGap = Math.max(medianH * 1.9, options.panelHeight ? options.panelHeight * 0.04 : 0);
+  const intraEdgeMaxGap = medianH * 0.95;
+
+  const blocks: Array<typeof filtered> = [];
+  for (const line of filtered) {
+    const lastBlock = blocks[blocks.length - 1];
+    const prev = lastBlock?.[lastBlock.length - 1];
+    let shouldMerge = false;
+    if (lastBlock && prev) {
+      const centerDy = line.yCenter - prev.yCenter;
+      if (prev.yBot !== undefined && line.yTop !== undefined) {
+        const edgeGap = line.yTop - prev.yBot;
+        shouldMerge = edgeGap <= intraEdgeMaxGap || centerDy <= intraCenterMaxGap;
+      } else {
+        shouldMerge = centerDy <= intraCenterMaxGap;
+      }
+    }
+    if (shouldMerge && lastBlock) {
+      lastBlock.push(line);
+    } else {
+      blocks.push([line]);
+    }
+  }
+
+  while (blocks.length > maxChoices) {
+    let bestIdx = -1;
+    let bestGap = Number.POSITIVE_INFINITY;
+    let maxGap = 0;
+    for (let i = 0; i < blocks.length - 1; i++) {
+      const prevLast = blocks[i]![blocks[i]!.length - 1]!;
+      const nextFirst = blocks[i + 1]![0]!;
+      const gap = nextFirst.yCenter - prevLast.yCenter;
+      if (gap > maxGap) maxGap = gap;
+      if (gap < bestGap) {
+        bestGap = gap;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0 && bestGap <= intraCenterMaxGap * 1.45 && bestGap < maxGap * 0.72) {
+      blocks[bestIdx]!.push(...blocks[bestIdx + 1]!);
+      blocks.splice(bestIdx + 1, 1);
+      continue;
+    }
+    break;
+  }
+
+  return blocks
+    .slice(0, maxChoices)
+    .map((block) =>
+      [...block]
+        .sort((a, b) => a.yCenter - b.yCenter || a.x - b.x)
+        .map((l) => l.text)
+        .join(' '),
+    )
+    .filter((s) => s.length > 0);
+}
 
 interface TierBracket {
   minIlvl: number;
@@ -956,6 +1129,7 @@ function buildStatDeltas(
     if (scalar !== null && Math.abs(scalar) >= 0.05) {
       const sign = scalar > 0 ? '+' : '';
       const shortTemplate = statMatch.templateText
+        .replace(TIME_LOST_PREFIX_RE, '')
         .replace(/\+#|#%?|to maximum |increased |of all |Skills/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
@@ -1013,16 +1187,34 @@ export function evaluateWellOfSoulsOptions(
     if (!cleaned) {
       return null;
     }
-    const rawMatch =
-      statMatcher.matchTextFuzzy(cleaned, {
-        sectionCategory: 'explicit',
-        itemCategory: item.category,
-      }) ??
-      statMatcher.matchTextFuzzy(cleaned, {
-        sectionCategory: 'desecrated',
-        itemCategory: item.category,
-      });
-    return normalizeWellStatMatchToExplicit(rawMatch);
+    const explicitMatch = statMatcher.matchTextFuzzy(cleaned, {
+      sectionCategory: 'explicit',
+      itemCategory: item.category,
+    });
+    const desecratedMatch = statMatcher.matchTextFuzzy(cleaned, {
+      sectionCategory: 'desecrated',
+      itemCategory: item.category,
+    });
+
+    let chosen: StatMatch | null = null;
+    if (explicitMatch && desecratedMatch) {
+      const inputIsTimeLost = TIME_LOST_PREFIX_RE.test(cleaned);
+      const expIsTimeLost = TIME_LOST_PREFIX_RE.test(explicitMatch.templateText);
+      const desIsTimeLost = TIME_LOST_PREFIX_RE.test(desecratedMatch.templateText);
+      if (inputIsTimeLost && desIsTimeLost && !expIsTimeLost) {
+        chosen = desecratedMatch;
+      } else if (inputIsTimeLost && expIsTimeLost && !desIsTimeLost) {
+        chosen = explicitMatch;
+      } else if (desecratedMatch.matchConfidence > explicitMatch.matchConfidence + 0.02) {
+        chosen = desecratedMatch;
+      } else {
+        chosen = explicitMatch;
+      }
+    } else {
+      chosen = explicitMatch ?? desecratedMatch;
+    }
+
+    return normalizeWellStatMatchToExplicit(chosen);
   });
 
   const slotAffixType = inferDesecratedSlotAffixType(item, matches);
@@ -1170,7 +1362,18 @@ export function evaluateWellOfSoulsOptions(
     }
 
     const prefixChar = slotAffixType === 'prefix' ? 'P' : 'S';
-    const tierLabel = tier ? `${prefixChar}${tier.current}` : `${prefixChar}?`;
+    const sideLabel = slotAffixType === 'prefix' ? 'Prefix' : 'Suffix';
+    const isTimeLost = Boolean(
+      statMatch && TIME_LOST_PREFIX_RE.test(statMatch.templateText),
+    );
+    const tierLabel = tier ? `${prefixChar}${tier.current}` : prefixChar;
+    const tierTooltip = tier
+      ? tier.count === 1
+        ? `${sideLabel} ${prefixChar}${tier.current} (palier unique)`
+        : `${sideLabel} ${prefixChar}${tier.current}${tier.count ? `/${tier.count}` : ''}`
+      : isTimeLost || item.category === 'jewel'
+        ? `${sideLabel} — palier unique / non applicable (${item.typeLine || 'Jewel'})`
+        : `${sideLabel} — palier exact non disponible pour ce mod`;
 
     return {
       index: idx,
@@ -1182,6 +1385,7 @@ export function evaluateWellOfSoulsOptions(
       statMatch,
       tier: tier ?? null,
       tierLabel,
+      tierTooltip,
       tags,
       metaScore: score,
       synergyDelta,

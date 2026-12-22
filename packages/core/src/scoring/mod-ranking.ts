@@ -169,6 +169,51 @@ const MANA_PENALTY_EXEMPT_BASE_STATS = new Set([
 ]);
 
 const TIME_LOST_RADIUS_GRANT_RE = /^(?:Notable|Small)\s+Passive\s+Skills\s+in\s+Radius\s+also\s+grant\b/i;
+const TIME_LOST_UTILITY_LOW_RE =
+  /\b(?:mana|life)?\s*flasks?\b|\bcharges?\s+per\s+second\b|\bflask\s+charges?\b|\bcharms?\b|\blight\s+radius\b|\brecovery\s+rate\b|\blife\s+regeneration\b|\bmana\s+regeneration\b|\bstun\s+recovery\b/i;
+const TIME_LOST_HIGH_VALUE_RE =
+  /\bcritical\s+damage\s+bonus\b|\bcritical\s+(?:hit|strike)\s+chance\b|\bdamage\s+penetrates\b|\blevel\s+of\s+all\b|\bgain\s+#%\s+of\b.*\bas\s+extra\b|\bspirit\b|\bmovement\s+speed\b/i;
+const TIME_LOST_GOOD_VALUE_RE =
+  /\bincreased\s+(?:attack|cast|skill|reload)\s+speed\b|\bincreased\s+(?:maximum\s+energy\s+shield|maximum\s+life|elemental\s+damage|spell\s+damage|attack\s+damage|damage|global\s+defences|evasion|armour)\b|\belemental\s+resistances?\b|\bchaos\s+resistance\b/i;
+const TIME_LOST_NICHE_RE =
+  /\bhazards?\b|\btraps?\b|\bmines?\b|\btotems?\b|\bfissures?\b|\bimpales?\b|\brearm\b|\bwarcr(?:y|ies)\b|\bbanners?\b|\bcorpses?\b|\bofferings?\b/i;
+
+function computeTimeLostSemanticOverride(
+  templateText: string,
+  tags: readonly string[],
+  categoryTagWeights: Record<string, number>,
+): number {
+  const effect = templateText.replace(TIME_LOST_RADIUS_GRANT_RE, '').trim();
+  if (!effect) {
+    return 0;
+  }
+  if (TIME_LOST_UTILITY_LOW_RE.test(effect)) {
+    return 0;
+  }
+  if (TIME_LOST_HIGH_VALUE_RE.test(effect)) {
+    return 1.5;
+  }
+  if (TIME_LOST_GOOD_VALUE_RE.test(effect)) {
+    return 1.2;
+  }
+  if (TIME_LOST_NICHE_RE.test(effect)) {
+    return 0.25;
+  }
+  let bestPositiveWeight = 0;
+  for (const tag of tags) {
+    const w = categoryTagWeights[tag] ?? 0;
+    if (w > bestPositiveWeight) {
+      bestPositiveWeight = w;
+    }
+  }
+  if (bestPositiveWeight >= 2) {
+    return 0.8;
+  }
+  if (bestPositiveWeight >= 1) {
+    return 0.4;
+  }
+  return 0.25;
+}
 const TABLET_MAPS_IN_RANGE_RE = /\bmaps?\s+in\s+range\b/i;
 
 function isSpecialMagicAffixSlot(category: string): boolean {
@@ -326,7 +371,7 @@ export function scoreMod(
     }
   }
 
-  // 4. Stat overrides (with Time-Lost radius grant fallback on jewels)
+  // 4. Stat overrides (with semantic Time-Lost radius grant fallback on jewels)
   const override = resolveStatOverride(mod, statOverrides);
   let overrideScore = override.score;
   let overrideStatId = override.matchedKey;
@@ -336,7 +381,11 @@ export function scoreMod(
     mod.statMatch &&
     TIME_LOST_RADIUS_GRANT_RE.test(mod.statMatch.templateText)
   ) {
-    overrideScore = 1.5;
+    overrideScore = computeTimeLostSemanticOverride(
+      mod.statMatch.templateText,
+      rawTags,
+      categoryTagWeights,
+    );
     overrideStatId = mod.statMatch.baseStatId;
   }
 

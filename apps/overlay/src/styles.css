@@ -3502,10 +3502,14 @@ select {
 
 .well-mod-text {
   font-size: 0.92rem;
+  line-height: 1.25;
   color: #b8f1bf;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .well-choice-recommended .well-mod-text {

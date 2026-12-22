@@ -307,11 +307,13 @@ export {
   cleanOcrModLine,
   computeAggregatedStats,
   evaluateWellOfSoulsOptions,
+  groupWellOfSoulsOcrBlocks,
   inferDesecratedSlotAffixType,
   type BuildWellSimulatedOverridesOptions,
   type PoE2Item,
   type WellOfSoulsAggregatedStats,
   type WellOfSoulsEvaluation,
+  type WellOfSoulsOcrLine,
   type WellOfSoulsOption,
   type WellOfSoulsStatDelta,
 } from './scoring/well-of-souls.js';

@@ -9,6 +9,7 @@ import {
   buildWellSimulatedOverrides,
   cleanOcrModLine,
   evaluateWellOfSoulsOptions,
+  groupWellOfSoulsOcrBlocks,
   parsePoE2Item,
   rankItemMods,
   runSearchLadder,
@@ -48,6 +49,12 @@ function loadWellTestStats(): TradeStatCategory[] {
         { id: 'explicit.stat_1509134228', text: '#% increased Physical Damage', type: 'explicit' },
         { id: 'explicit.stat_55876295', text: 'Leech #% of Physical Attack Damage as Life', type: 'explicit' },
         { id: 'explicit.stat_3917489142', text: '#% increased Rarity of Items found', type: 'explicit' },
+        { id: 'explicit.stat_2359002191', text: 'Notable Passive Skills in Radius also grant #% increased Critical Damage Bonus', type: 'explicit' },
+        { id: 'explicit.stat_3326644072', text: 'Notable Passive Skills in Radius also grant Hazards have #% Surpassing Chance to Rearm', type: 'explicit' },
+        { id: 'explicit.stat_3939216292', text: 'Notable Passive Skills in Radius also grant Mana Flasks gain # charges per Second', type: 'explicit' },
+        { id: 'explicit.stat_138409382', text: 'Traps have #% Surpassing Chance to Rearm', type: 'explicit' },
+        { id: 'explicit.stat_731781020', text: 'Flasks gain # charges per Second', type: 'explicit' },
+        { id: 'explicit.stat_2200293569', text: 'Mana Flasks gain # charges per Second', type: 'explicit' },
       ],
     },
     {
@@ -61,6 +68,11 @@ function loadWellTestStats(): TradeStatCategory[] {
         { id: 'desecrated.stat_3325883026', text: '# Life Regeneration per second', type: 'desecrated' },
         { id: 'desecrated.stat_709508406', text: 'Adds # to # Fire Damage', type: 'desecrated' },
         { id: 'desecrated.stat_3372524247', text: '#% to Fire Resistance', type: 'desecrated' },
+        { id: 'desecrated.stat_2359002191', text: 'Notable Passive Skills in Radius also grant #% increased Critical Damage Bonus', type: 'desecrated' },
+        { id: 'desecrated.stat_3326644072', text: 'Notable Passive Skills in Radius also grant Hazards have #% Surpassing Chance to Rearm', type: 'desecrated' },
+        { id: 'desecrated.stat_3939216292', text: 'Notable Passive Skills in Radius also grant Mana Flasks gain # charges per Second', type: 'desecrated' },
+        { id: 'desecrated.stat_138409382', text: 'Traps have #% Surpassing Chance to Rearm', type: 'desecrated' },
+        { id: 'desecrated.stat_2200293569', text: 'Mana Flasks gain # charges per Second', type: 'desecrated' },
       ],
     },
     {
@@ -646,5 +658,115 @@ Leech 6.57% of Physical Attack Damage as Life
     const flatSimFilters = (builtSimulatedExactParity.payload?.query.stats ?? []).flatMap((g) => g.filters);
     expect(flatSimFilters.find((f) => f.id === 'pseudo.pseudo_total_life')?.value?.min).toBe(42);
     expect((builtSimulatedExactParity.payload?.query.filters as Record<string, unknown>)['misc_filters']).toBeUndefined();
+  });
+
+  it('reconstructs 6-line Well of Souls OCR for Fulgent Joy (Time-Lost Emerald, iLvl 43), maps full Time-Lost stats, applies semantic weights, and avoids S?', () => {
+    const fulgentJoyRaw = `Item Class: Jewels
+Rarity: Rare
+Fulgent Joy
+Time-Lost Emerald
+--------
+Item Level: 43
+--------
+Small Passive Skills in Radius also grant Damage Penetrates 1% Elemental Resistances
+Small Passive Skills in Radius also grant 1% increased Damage
+Notable Passive Skills in Radius also grant 3% increased Attack Speed
+Desecrated Suffix
+--------
+Desecrated`;
+
+    const item = parsePoE2Item(fulgentJoyRaw, statMatcher);
+    expect(item.category).toBe('jewel');
+    expect(item.typeLine).toBe('Time-Lost Emerald');
+    expect(item.itemLevel).toBe(43);
+
+    // Exact 6 OCR lines captured at 1440p (2-line wrapped choices with tight ~32px intra-choice
+    // spacing and ~110px inter-choice spacing, plus chrome lines ALT INSPECT & CONFIRM).
+    const grouped = groupWellOfSoulsOcrBlocks(
+      [
+        { text: 'THE WELL OF SOULS', x: 180, y: 50, height: 30 },
+        { text: 'ALT INSPECT', x: 460, y: 340, height: 20 },
+        { text: 'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT HAZARDS', x: 14, y: 400, height: 24 },
+        { text: 'HAVE 3% SURPASSING CHANCE TO REARM', x: 110, y: 432, height: 24 },
+        { text: 'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT 8%', x: 18, y: 515, height: 24 },
+        { text: 'INCREASED CRITICAL DAMAGE BONUS', x: 130, y: 547, height: 24 },
+        { text: 'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT MANA', x: 15, y: 630, height: 24 },
+        { text: 'FLASKS GAIN 0.1 CHARGES PER SECOND', x: 120, y: 662, height: 24 },
+        { text: 'CONFIRM', x: 280, y: 760, height: 28 },
+      ],
+      { panelHeight: 880 },
+    );
+
+    expect(grouped).toEqual([
+      'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT HAZARDS HAVE 3% SURPASSING CHANCE TO REARM',
+      'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT 8% INCREASED CRITICAL DAMAGE BONUS',
+      'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT MANA FLASKS GAIN 0.1 CHARGES PER SECOND',
+    ]);
+    expect(grouped[0]).toContain('3%');
+    expect(grouped[1]).toContain('8%');
+    expect(grouped[2]).toContain('0.1');
+
+    const evaluation = evaluateWellOfSoulsOptions(
+      item,
+      grouped,
+      statMatcher,
+      DEFAULT_META_WEIGHTS,
+    );
+
+    expect(evaluation.slotAffixType).toBe('suffix');
+    expect(evaluation.options).toHaveLength(3);
+    expect(evaluation.options.every((o) => o.resolved)).toBe(true);
+
+    // No deceptive "S?" or "P?" tier badges anywhere
+    for (const opt of evaluation.options) {
+      expect(opt.tierLabel).not.toContain('?');
+      expect(opt.tierTooltip).toBeTruthy();
+    }
+
+    const critOpt = evaluation.options.find((o) => o.cleanedText.includes('CRITICAL DAMAGE BONUS'))!;
+    const hazardOpt = evaluation.options.find((o) => o.cleanedText.includes('HAZARDS'))!;
+    const manaFlaskOpt = evaluation.options.find((o) => o.cleanedText.includes('MANA FLASKS'))!;
+
+    // Critical Damage Bonus is mapped Trade2, ranked #1, recommended, and beats Hazards & Mana Flasks
+    expect(critOpt.rank).toBe(1);
+    expect(critOpt.isRecommended).toBe(true);
+    expect(critOpt.statMatch?.baseStatId).toBe('stat_2359002191');
+    expect(critOpt.statMatch?.values[0]?.value).toBe(8);
+    expect(critOpt.metaScore).toBeGreaterThan(0);
+    expect(critOpt.metaScore).toBeGreaterThan(hazardOpt.metaScore);
+    expect(critOpt.metaScore).toBeGreaterThan(manaFlaskOpt.metaScore);
+    expect(critOpt.tierLabel).toBe('S');
+
+    // Hazards and Mana Flasks map to their Time-Lost variants — NEVER to generic Traps / Flasks mods
+    expect(hazardOpt.statMatch?.baseStatId).toBe('stat_3326644072');
+    expect(hazardOpt.statMatch?.baseStatId).not.toBe('stat_138409382');
+    expect(hazardOpt.statMatch?.templateText).toMatch(/^Notable Passive Skills in Radius also grant/i);
+    expect(hazardOpt.metaScore).toBeLessThan(2.0);
+
+    expect(manaFlaskOpt.statMatch?.baseStatId).toBe('stat_3939216292');
+    expect(manaFlaskOpt.statMatch?.baseStatId).not.toBe('stat_731781020');
+    expect(manaFlaskOpt.statMatch?.baseStatId).not.toBe('stat_2200293569');
+    expect(manaFlaskOpt.statMatch?.templateText).toMatch(/^Notable Passive Skills in Radius also grant/i);
+    expect(manaFlaskOpt.metaScore).toBeLessThan(2.0);
+    expect(manaFlaskOpt.metaScore).toBeLessThan(hazardOpt.metaScore);
+  });
+
+  it('supports 3-line wrapped Well of Souls blocks via vertical clustering without dropping digitless lines', () => {
+    const blocks = groupWellOfSoulsOcrBlocks(
+      [
+        { text: 'THE WELL OF SOULS', x: 180, y: 40, height: 30 },
+        { text: 'NOTABLE PASSIVE SKILLS IN RADIUS', x: 20, y: 400, height: 22 },
+        { text: 'ALSO GRANT INCREASED CRITICAL', x: 30, y: 428, height: 22 },
+        { text: 'DAMAGE BONUS BY 8%', x: 80, y: 456, height: 22 },
+        { text: '+42 to maximum Life', x: 140, y: 560, height: 22 },
+        { text: 'CONFIRM', x: 280, y: 760, height: 28 },
+      ],
+      { panelHeight: 880 },
+    );
+
+    expect(blocks).toEqual([
+      'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT INCREASED CRITICAL DAMAGE BONUS BY 8%',
+      '+42 to maximum Life',
+    ]);
   });
 });

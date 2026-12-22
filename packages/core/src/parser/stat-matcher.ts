@@ -79,6 +79,9 @@ const TRAILING_SCOPE_REGEX =
 const TRAILING_MOD_SUFFIX_REGEX =
   /\s*\((implicit|enchant|rune|augment|desecrated|fractured|crafted|augmented|unmet|scourge|mutated)\)\s*$/i;
 
+const TIME_LOST_RADIUS_GRANT_PREFIX_RE =
+  /^(?:notable|small)\s+passive\s+skills\s+in\s+radius\s+also\s+grant\b/i;
+
 const RANGE_TOKEN_REGEX =
   /^([+-]?\d+(?:,\d{3})*(?:\.\d+)?)\(([+-]?\d+(?:,\d{3})*(?:\.\d+)?)-([+-]?\d+(?:,\d{3})*(?:\.\d+)?)\)$/;
 
@@ -579,6 +582,7 @@ export class StatMatcher {
       .toLowerCase();
 
     const searchOrder = getCategorySearchOrder(context);
+    const inputIsTimeLost = TIME_LOST_RADIUS_GRANT_PREFIX_RE.test(cleaned);
     let best: {
       template: CompiledStatTemplate;
       score: number;
@@ -616,7 +620,15 @@ export class StatMatcher {
           tpl.baseStatId,
           context.itemCategory,
         );
-        const totalScore = similarity + scopeAdj - categoryPenalty;
+        const tplIsTimeLost = TIME_LOST_RADIUS_GRANT_PREFIX_RE.test(tplSkeleton);
+        const timeLostAdj = inputIsTimeLost
+          ? tplIsTimeLost
+            ? 0.25
+            : -0.35
+          : tplIsTimeLost
+            ? -0.15
+            : 0;
+        const totalScore = similarity + scopeAdj + timeLostAdj - categoryPenalty;
         if (!best || totalScore > best.score) {
           best = { template: tpl, score: totalScore, similarity };
         }
@@ -750,8 +762,17 @@ export class StatMatcher {
           tpl.baseStatId,
           context.itemCategory,
         );
+        const inputIsTimeLost = TIME_LOST_RADIUS_GRANT_PREFIX_RE.test(normalizedText);
+        const tplIsTimeLost = TIME_LOST_RADIUS_GRANT_PREFIX_RE.test(tpl.cleanTemplateText);
+        const timeLostAdj = inputIsTimeLost
+          ? tplIsTimeLost
+            ? 0.15
+            : -0.2
+          : tplIsTimeLost
+            ? -0.1
+            : 0;
         const inversionPenalty = invertedSign ? 0.05 : 0;
-        const score = similarity + scopeAdj - categoryPenalty - inversionPenalty;
+        const score = similarity + scopeAdj + timeLostAdj - categoryPenalty - inversionPenalty;
 
         candidates.push({
           template: tpl,

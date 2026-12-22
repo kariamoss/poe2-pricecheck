@@ -93,14 +93,19 @@ const WELL_PANEL_X_MAX: f64 = 0.495;
 const WELL_PANEL_Y_MIN: f64 = 0.16;
 const WELL_PANEL_Y_MAX: f64 = 0.77;
 
+// Horizontal padding (fraction of HUD width) applied ONLY to the OCR capture crop
+// so wide Time-Lost lines starting near the stone frame edge are never clipped.
+const WELL_OCR_EXTRA_X_PAD: f64 = 0.012;
+
 // OCR vertical & horizontal regions inside the cropped panel
 const HEADER_Y_MAX: f64 = 0.26;
-const CHOICE_Y_MIN: f64 = 0.44;
-const CHOICE_Y_MAX: f64 = 0.86;
-const CHOICE_X_MIN: f64 = 0.04;
+const CHOICE_Y_MIN: f64 = 0.40;
+const CHOICE_Y_MAX: f64 = 0.88;
+const CHOICE_X_MIN: f64 = 0.0;
 const CHOICE_X_MAX: f64 = 0.96;
-const CONFIRM_Y_MIN: f64 = 0.82;
-const MULTILINE_MERGE_Y_GAP: f64 = 0.045;
+const CONFIRM_Y_MIN: f64 = 0.80;
+const FALLBACK_LINE_HEIGHT_RATIO: f64 = 0.025;
+const MAX_WELL_CHOICES: usize = 3;
 
 /// Computes the canonical 16:9 HUD viewport of the PoE2 window.
 /// On ultrawide monitors (`width / height > 1.85`), anchors on PoE2's centered 16:9 HUD zone.
@@ -193,6 +198,20 @@ pub fn compute_well_panel_rect(hud_viewport: WindowRect) -> WindowRect {
         top: hud_viewport.top + (h * WELL_PANEL_Y_MIN).round() as i32,
         right: hud_viewport.left + (w * WELL_PANEL_X_MAX).round() as i32,
         bottom: hud_viewport.top + (h * WELL_PANEL_Y_MAX).round() as i32,
+    }
+}
+
+/// Computes the slightly wider horizontal OCR capture rectangle for Well of Souls
+/// while keeping the exact same vertical bounds as `compute_well_panel_rect`,
+/// ensuring wide 2-line Time-Lost choice lines near the left/right edges are never clipped.
+pub fn compute_well_ocr_crop_rect(hud_viewport: WindowRect) -> WindowRect {
+    let panel = compute_well_panel_rect(hud_viewport);
+    let pad_x = (hud_viewport.width() as f64 * WELL_OCR_EXTRA_X_PAD).round() as i32;
+    WindowRect {
+        left: (panel.left - pad_x).max(hud_viewport.left),
+        top: panel.top,
+        right: (panel.right + pad_x).min(hud_viewport.right),
+        bottom: panel.bottom,
     }
 }
 
@@ -873,8 +892,344 @@ fn is_confirm_button_line(raw: &str) -> bool {
     is_confirm_text(raw) || norm == "REVEAL"
 }
 
+fn is_well_chrome_line(raw: &str) -> bool {
+    let norm = normalize_for_header_check(raw);
+    let compact = norm.replace(' ', "");
+    compact == "ALTINSPECT"
+        || compact == "INSPECT"
+        || compact == "ALT"
+        || (norm.contains("WELL") && norm.contains("SOUL"))
+        || compact.contains("WELLOFSOUL")
+}
+
 fn alnum_count(raw: &str) -> usize {
     raw.chars().filter(|c| c.is_ascii_alphanumeric()).count()
+}
+
+#[derive(Debug, Clone)]
+struct ChoiceLineCandidate {
+    text: String,
+    y_center: f64,
+    y_top: Option<f64>,
+    y_bottom: Option<f64>,
+    height: Option<f64>,
+    x_left: f64,
+    x_center: Option<f64>,
+}
+
+fn median_f64(values: &mut [f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]) * 0.5)
+    }
+}
+
+/// Estimates the median line height in normalized panel coordinates (`0..1`).
+/// Falls back to tight intra-choice vertical gaps or `FALLBACK_LINE_HEIGHT_RATIO`.
+fn estimate_choice_median_line_height(candidates: &[ChoiceLineCandidate]) -> f64 {
+    let mut heights: Vec<f64> = candidates
+        .iter()
+        .filter_map(|c| c.height)
+        .filter(|h| *h > 0.006 && *h < 0.09)
+        .collect();
+    if let Some(m) = median_f64(&mut heights) {
+        return m;
+    }
+
+    let mut tight_gaps: Vec<f64> = Vec::new();
+    for pair in candidates.windows(2) {
+        let dy = pair[1].y_center - pair[0].y_center;
+        if dy > 0.008 && dy <= 0.055 {
+            tight_gaps.push(dy);
+        }
+    }
+    if let Some(m) = median_f64(&mut tight_gaps) {
+        return (m / 1.25).clamp(0.014, 0.045);
+    }
+
+    FALLBACK_LINE_HEIGHT_RATIO
+}
+
+/// Clusters choice lines vertically into contiguous multi-line blocks (1, 2, or 3 lines per choice)
+/// separated by large inter-choice gaps, merging lines inside each block in ascending `y` order.
+fn cluster_well_choice_blocks(candidates: &[ChoiceLineCandidate]) -> Vec<String> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let median_h = estimate_choice_median_line_height(candidates);
+    // Intra-choice center-to-center spacing in PoE2 Well of Souls is ~1.15x-1.6x line height;
+    // inter-choice spacing is >= ~2.2x-4.5x line height.
+    let intra_center_max_gap = (median_h * 1.9).clamp(0.040, 0.072);
+    let intra_edge_max_gap = (median_h * 0.95).clamp(0.014, 0.040);
+
+    let mut blocks: Vec<Vec<&ChoiceLineCandidate>> = Vec::new();
+    for cand in candidates {
+        let should_merge = if let Some(last_block) = blocks.last() {
+            if let Some(prev) = last_block.last() {
+                let center_dy = cand.y_center - prev.y_center;
+                if let (Some(prev_bot), Some(cur_top)) = (prev.y_bottom, cand.y_top) {
+                    let edge_gap = cur_top - prev_bot;
+                    edge_gap <= intra_edge_max_gap || center_dy <= intra_center_max_gap
+                } else {
+                    center_dy <= intra_center_max_gap
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if should_merge {
+            if let Some(last_block) = blocks.last_mut() {
+                last_block.push(cand);
+            }
+        } else {
+            blocks.push(vec![cand]);
+        }
+    }
+
+    // Safety fallback: if OCR spacing split a wrapped block into > 3 groups,
+    // iteratively merge the pair separated by the smallest vertical gap when clearly intra-choice.
+    while blocks.len() > MAX_WELL_CHOICES {
+        let mut best_idx: Option<usize> = None;
+        let mut best_gap = f64::INFINITY;
+        let mut max_gap = 0.0f64;
+
+        for i in 0..blocks.len() - 1 {
+            let prev_last = blocks[i].last().unwrap();
+            let next_first = blocks[i + 1].first().unwrap();
+            let gap = next_first.y_center - prev_last.y_center;
+            if gap > max_gap {
+                max_gap = gap;
+            }
+            if gap < best_gap {
+                best_gap = gap;
+                best_idx = Some(i);
+            }
+        }
+
+        if let Some(idx) = best_idx {
+            if best_gap <= intra_center_max_gap * 1.45 && best_gap < max_gap * 0.72 {
+                let next_block = blocks.remove(idx + 1);
+                blocks[idx].extend(next_block);
+                continue;
+            }
+        }
+        break;
+    }
+
+    blocks
+        .into_iter()
+        .map(|mut block| {
+            block.sort_by(|a, b| {
+                a.y_center
+                    .partial_cmp(&b.y_center)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.x_left
+                            .partial_cmp(&b.x_left)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+            block
+                .into_iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|s| !s.is_empty())
+        .take(MAX_WELL_CHOICES)
+        .collect()
+}
+
+fn extract_well_of_souls_from_candidates(
+    raw_lines: Vec<OcrLineInfo>,
+    candidates: Vec<ChoiceLineCandidate>,
+    well_panel_rect: WindowRect,
+    hud_viewport: WindowRect,
+) -> WellOfSoulsScanResult {
+    let has_full_header = raw_lines.iter().any(|line| {
+        if line.y_ratio >= HEADER_Y_MAX {
+            return false;
+        }
+        let norm = normalize_for_header_check(&line.text);
+        let compact = norm.replace(' ', "");
+        (norm.contains("WELL") && norm.contains("SOUL")) || compact.contains("WELLOFSOUL")
+    });
+
+    let has_partial_well_header = raw_lines.iter().any(|line| {
+        if line.y_ratio >= HEADER_Y_MAX {
+            return false;
+        }
+        let norm = normalize_for_header_check(&line.text);
+        norm.contains("WELL")
+    });
+
+    let confirm_top_y = raw_lines
+        .iter()
+        .filter(|line| line.y_ratio >= CONFIRM_Y_MIN && is_confirm_text(&line.text))
+        .map(|line| line.y_ratio)
+        .reduce(f64::min);
+
+    let has_confirm_bottom = confirm_top_y.is_some();
+
+    let inspect_bottom_y = raw_lines
+        .iter()
+        .filter(|line| line.y_ratio >= 0.30 && line.y_ratio <= 0.48)
+        .filter(|line| {
+            let norm = normalize_for_header_check(&line.text).replace(' ', "");
+            norm == "ALTINSPECT" || norm == "INSPECT"
+        })
+        .map(|line| line.y_ratio)
+        .reduce(f64::max);
+
+    let choice_y_min = inspect_bottom_y
+        .map(|y| (y + 0.015).max(CHOICE_Y_MIN))
+        .unwrap_or(CHOICE_Y_MIN);
+    let choice_y_max = confirm_top_y
+        .map(|y| (y - 0.015).min(CHOICE_Y_MAX))
+        .unwrap_or(CHOICE_Y_MAX);
+
+    let mut filtered_candidates: Vec<ChoiceLineCandidate> = candidates
+        .into_iter()
+        .filter(|cand| {
+            let inside_x = match cand.x_center {
+                Some(cx) => (0.10..=0.90).contains(&cx) && cand.x_left <= CHOICE_X_MAX,
+                None => (CHOICE_X_MIN..=CHOICE_X_MAX).contains(&cand.x_left),
+            };
+            cand.y_center >= choice_y_min
+                && cand.y_center <= choice_y_max
+                && inside_x
+                && !is_confirm_button_line(&cand.text)
+                && !is_well_chrome_line(&cand.text)
+                && alnum_count(&cand.text) >= 3
+        })
+        .collect();
+
+    filtered_candidates.sort_by(|a, b| {
+        a.y_center
+            .partial_cmp(&b.y_center)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a.x_left
+                    .partial_cmp(&b.x_left)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    let has_two_choice_candidates = filtered_candidates
+        .iter()
+        .filter(|line| line.y_center <= 0.85)
+        .count()
+        >= 2;
+
+    let panel_detected = has_full_header
+        || (has_confirm_bottom && (has_partial_well_header || has_two_choice_candidates));
+
+    if !panel_detected {
+        let top_preview: Vec<String> = raw_lines
+            .iter()
+            .take(5)
+            .map(|l| format!("[{:.2}] {}", l.y_ratio, l.text))
+            .collect();
+        let preview_msg = if top_preview.is_empty() {
+            "aucun texte OCR lisible".to_string()
+        } else {
+            top_preview.join(" | ")
+        };
+        return WellOfSoulsScanResult {
+            detected: false,
+            mod_lines: Vec::new(),
+            well_panel_rect: Some(well_panel_rect),
+            hud_viewport: Some(hud_viewport),
+            raw_ocr_lines: raw_lines,
+            reason: Some(format!(
+                "Panneau Well of Souls non confirmé (yRatio < {HEADER_Y_MAX:.2} sans WELL/SOUL et pas de CONFIRM >= {CONFIRM_Y_MIN:.2}; OCR: {preview_msg})."
+            )),
+        };
+    }
+
+    let mod_lines = cluster_well_choice_blocks(&filtered_candidates);
+
+    let reason = if mod_lines.is_empty() {
+        Some("Panneau Well of Souls détecté mais aucun choix d'affixe lisible (cliquez sur Reveal ?).".to_string())
+    } else {
+        None
+    };
+
+    WellOfSoulsScanResult {
+        detected: true,
+        mod_lines,
+        well_panel_rect: Some(well_panel_rect),
+        hud_viewport: Some(hud_viewport),
+        raw_ocr_lines: raw_lines,
+        reason,
+    }
+}
+
+/// Pure parser taking OCR lines with pixel bounding rectangles from the Well of Souls crop
+/// and extracting confirmation of `"WELL OF SOULS"` + up to 3 vertically clustered multi-line choices.
+pub fn extract_well_of_souls_from_ocr_rects(
+    rects: &[OcrLineRect],
+    img_w: f64,
+    img_h: f64,
+    well_panel_rect: WindowRect,
+    hud_viewport: WindowRect,
+) -> WellOfSoulsScanResult {
+    let safe_w = img_w.max(1.0);
+    let safe_h = img_h.max(1.0);
+
+    let mut raw_lines: Vec<OcrLineInfo> = Vec::with_capacity(rects.len());
+    let mut candidates: Vec<ChoiceLineCandidate> = Vec::with_capacity(rects.len());
+
+    for r in rects {
+        let cleaned = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        let y_top = (r.y / safe_h).clamp(0.0, 1.0);
+        let y_bot = ((r.y + r.height) / safe_h).clamp(0.0, 1.0);
+        let y_center = ((y_top + y_bot) * 0.5).clamp(0.0, 1.0);
+        let x_left = (r.x / safe_w).clamp(0.0, 1.0);
+        let x_center = ((r.x + r.width * 0.5) / safe_w).clamp(0.0, 1.0);
+        let height = (r.height / safe_h).clamp(0.0, 1.0);
+
+        raw_lines.push(OcrLineInfo {
+            text: cleaned.clone(),
+            y_ratio: y_center,
+            x_ratio: x_left,
+        });
+        candidates.push(ChoiceLineCandidate {
+            text: cleaned,
+            y_center,
+            y_top: Some(y_top),
+            y_bottom: Some(y_bot),
+            height: if height > 0.0 { Some(height) } else { None },
+            x_left,
+            x_center: Some(x_center),
+        });
+    }
+
+    raw_lines.sort_by(|a, b| {
+        a.y_ratio
+            .partial_cmp(&b.y_ratio)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a.x_ratio
+                    .partial_cmp(&b.x_ratio)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    extract_well_of_souls_from_candidates(raw_lines, candidates, well_panel_rect, hud_viewport)
 }
 
 /// Pure parser taking OCR lines (sorted or unsorted) from the Well of Souls crop
@@ -896,108 +1251,26 @@ pub fn extract_well_of_souls_from_ocr_lines(
             })
     });
 
-    let has_full_header = sorted.iter().any(|line| {
-        if line.y_ratio >= HEADER_Y_MAX {
-            return false;
-        }
-        let norm = normalize_for_header_check(&line.text);
-        let compact = norm.replace(' ', "");
-        (norm.contains("WELL") && norm.contains("SOUL")) || compact.contains("WELLOFSOUL")
-    });
-
-    let has_partial_well_header = sorted.iter().any(|line| {
-        if line.y_ratio >= HEADER_Y_MAX {
-            return false;
-        }
-        let norm = normalize_for_header_check(&line.text);
-        norm.contains("WELL")
-    });
-
-    let has_confirm_bottom = sorted
+    let candidates: Vec<ChoiceLineCandidate> = sorted
         .iter()
-        .any(|line| line.y_ratio >= CONFIRM_Y_MIN && is_confirm_text(&line.text));
-
-    let choice_candidates: Vec<&OcrLineInfo> = sorted
-        .iter()
-        .filter(|line| {
-            line.y_ratio >= CHOICE_Y_MIN
-                && line.y_ratio <= CHOICE_Y_MAX
-                && line.x_ratio >= CHOICE_X_MIN
-                && line.x_ratio <= CHOICE_X_MAX
-                && !is_confirm_button_line(&line.text)
-                && alnum_count(&line.text) >= 4
+        .filter_map(|l| {
+            let cleaned = l.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if cleaned.is_empty() {
+                return None;
+            }
+            Some(ChoiceLineCandidate {
+                text: cleaned,
+                y_center: l.y_ratio,
+                y_top: None,
+                y_bottom: None,
+                height: None,
+                x_left: l.x_ratio,
+                x_center: None,
+            })
         })
         .collect();
 
-    let has_two_choice_candidates = choice_candidates
-        .iter()
-        .filter(|line| line.y_ratio <= 0.85)
-        .count()
-        >= 2;
-
-    let panel_detected = has_full_header
-        || (has_confirm_bottom && (has_partial_well_header || has_two_choice_candidates));
-
-    if !panel_detected {
-        let top_preview: Vec<String> = sorted
-            .iter()
-            .take(5)
-            .map(|l| format!("[{:.2}] {}", l.y_ratio, l.text))
-            .collect();
-        let preview_msg = if top_preview.is_empty() {
-            "aucun texte OCR lisible".to_string()
-        } else {
-            top_preview.join(" | ")
-        };
-        return WellOfSoulsScanResult {
-            detected: false,
-            mod_lines: Vec::new(),
-            well_panel_rect: Some(well_panel_rect),
-            hud_viewport: Some(hud_viewport),
-            raw_ocr_lines: sorted,
-            reason: Some(format!(
-                "Panneau Well of Souls non confirmé (yRatio < {HEADER_Y_MAX:.2} sans WELL/SOUL et pas de CONFIRM >= {CONFIRM_Y_MIN:.2}; OCR: {preview_msg})."
-            )),
-        };
-    }
-
-    let mut merged_blocks: Vec<(f64, String)> = Vec::new();
-    for line in choice_candidates {
-        let cleaned = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if cleaned.is_empty() {
-            continue;
-        }
-        if let Some(last) = merged_blocks.last_mut() {
-            if (line.y_ratio - last.0).abs() <= MULTILINE_MERGE_Y_GAP {
-                last.0 = line.y_ratio;
-                last.1.push(' ');
-                last.1.push_str(&cleaned);
-                continue;
-            }
-        }
-        merged_blocks.push((line.y_ratio, cleaned));
-    }
-
-    let mod_lines: Vec<String> = merged_blocks
-        .into_iter()
-        .map(|(_, text)| text)
-        .take(3)
-        .collect();
-
-    let reason = if mod_lines.is_empty() {
-        Some("Panneau Well of Souls détecté mais aucun choix d'affixe lisible (cliquez sur Reveal ?).".to_string())
-    } else {
-        None
-    };
-
-    WellOfSoulsScanResult {
-        detected: true,
-        mod_lines,
-        well_panel_rect: Some(well_panel_rect),
-        hud_viewport: Some(hud_viewport),
-        raw_ocr_lines: sorted,
-        reason,
-    }
+    extract_well_of_souls_from_candidates(sorted, candidates, well_panel_rect, hud_viewport)
 }
 
 #[cfg(windows)]
@@ -1268,6 +1541,94 @@ mod imp {
         Ok(out)
     }
 
+    /// Runs native Windows `Media.Ocr` on an in-memory BGRA bitmap and returns full OCR lines
+    /// with pixel-accurate bounding rectangles (never splitting wide word gaps on the same line).
+    pub fn ocr_bgra_bitmap_lines(bitmap: &CapturedBitmap) -> Result<Vec<OcrLineRect>, String> {
+        if bitmap.width <= 0 || bitmap.height <= 0 || bitmap.bgra.is_empty() {
+            return Err("Image OCR invalide ou vide.".to_string());
+        }
+
+        let writer = DataWriter::new().map_err(|e| format!("DataWriter::new: {e}"))?;
+        writer
+            .WriteBytes(&bitmap.bgra)
+            .map_err(|e| format!("DataWriter::WriteBytes: {e}"))?;
+        let buffer = writer
+            .DetachBuffer()
+            .map_err(|e| format!("DataWriter::DetachBuffer: {e}"))?;
+
+        let software_bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Bgra8,
+            bitmap.width,
+            bitmap.height,
+            BitmapAlphaMode::Ignore,
+        )
+        .map_err(|e| format!("SoftwareBitmap::CreateCopyWithAlphaFromBuffer: {e}"))?;
+
+        let engine = create_ocr_engine()?;
+        let async_op = engine
+            .RecognizeAsync(&software_bitmap)
+            .map_err(|e| format!("OcrEngine::RecognizeAsync: {e}"))?;
+        let ocr_result = async_op
+            .get()
+            .map_err(|e| format!("OcrEngine::RecognizeAsync::get: {e}"))?;
+
+        let lines_view = ocr_result
+            .Lines()
+            .map_err(|e| format!("OcrResult::Lines: {e}"))?;
+
+        let mut out: Vec<OcrLineRect> = Vec::with_capacity(lines_view.Size().unwrap_or(0) as usize);
+
+        for line in lines_view {
+            let text = line.Text().map(|s| s.to_string()).unwrap_or_default();
+            if text.trim().is_empty() {
+                continue;
+            }
+
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+
+            if let Ok(words) = line.Words() {
+                for word in words {
+                    if let Ok(rect) = word.BoundingRect() {
+                        let wx1 = rect.X as f64;
+                        let wx2 = (rect.X + rect.Width) as f64;
+                        let wy1 = rect.Y as f64;
+                        let wy2 = (rect.Y + rect.Height) as f64;
+                        min_x = min_x.min(wx1);
+                        max_x = max_x.max(wx2);
+                        min_y = min_y.min(wy1);
+                        max_y = max_y.max(wy2);
+                    }
+                }
+            }
+
+            if !min_x.is_finite() || !min_y.is_finite() {
+                continue;
+            }
+
+            out.push(OcrLineRect {
+                text,
+                x: min_x,
+                y: min_y,
+                width: (max_x - min_x).max(0.0),
+                height: (max_y - min_y).max(0.0),
+            });
+        }
+
+        out.sort_by(|a, b| {
+            let cy_a = a.y + a.height * 0.5;
+            let cy_b = b.y + b.height * 0.5;
+            cy_a.partial_cmp(&cy_b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
+        Ok(out)
+    }
+
     /// Runs native Windows `Media.Ocr` on an in-memory BGRA bitmap and returns line/word segments
     /// with pixel-accurate bounding rectangles relative to the capture origin.
     pub fn ocr_bgra_bitmap_rects(bitmap: &CapturedBitmap) -> Result<Vec<OcrLineRect>, String> {
@@ -1518,6 +1879,10 @@ mod imp {
         Err("OCR Windows non supporté hors Windows.".to_string())
     }
 
+    pub fn ocr_bgra_bitmap_lines(_bitmap: &CapturedBitmap) -> Result<Vec<OcrLineRect>, String> {
+        Err("OCR Windows non supporté hors Windows.".to_string())
+    }
+
     pub fn ocr_bgra_bitmap_rects(_bitmap: &CapturedBitmap) -> Result<Vec<OcrLineRect>, String> {
         Err("OCR Windows non supporté hors Windows.".to_string())
     }
@@ -1539,7 +1904,7 @@ mod imp {
 }
 
 pub use imp::{
-    capture_screen_rect_bgra, ocr_bgra_bitmap, ocr_bgra_bitmap_rects,
+    capture_screen_rect_bgra, ocr_bgra_bitmap, ocr_bgra_bitmap_lines, ocr_bgra_bitmap_rects,
     ocr_bgra_bitmap_rects_with_gap, ocr_orderbook_two_pass,
 };
 
@@ -1802,6 +2167,110 @@ mod tests {
         let res_hidden = extract_well_of_souls_from_ocr_lines(&hidden_header_lines, panel, hud);
         assert!(res_hidden.detected);
         assert_eq!(res_hidden.mod_lines.len(), 3);
+    }
+
+    #[test]
+    fn clusters_six_line_time_lost_emerald_choices_starting_near_left_edge() {
+        let hud = WindowRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let panel = compute_well_panel_rect(hud);
+        let ocr_crop = compute_well_ocr_crop_rect(hud);
+        // OCR crop keeps exact vertical bounds and pads slightly left/right
+        assert_eq!(ocr_crop.top, panel.top);
+        assert_eq!(ocr_crop.bottom, panel.bottom);
+        assert!(ocr_crop.left < panel.left);
+        assert!(ocr_crop.right > panel.right);
+
+        let w = ocr_crop.width() as f64;
+        let h = ocr_crop.height() as f64;
+        let line_h = 24.0;
+
+        // Exact 1440p layout of Fulgent Joy (Time-Lost Emerald) where line 1 of every choice
+        // starts very close to the left border (`x ~ 0.02 < 0.04`) and wraps onto 2 lines
+        // (~32px center-to-center intra-choice, ~110px inter-choice).
+        let rects = vec![
+            OcrLineRect {
+                text: "THE WELL OF SOULS".to_string(),
+                x: w * 0.24,
+                y: h * 0.06,
+                width: w * 0.52,
+                height: 30.0,
+            },
+            OcrLineRect {
+                text: "ALT INSPECT".to_string(),
+                x: w * 0.62,
+                y: h * 0.39,
+                width: w * 0.20,
+                height: 20.0,
+            },
+            // Choice 1 (2 lines)
+            OcrLineRect {
+                text: "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT HAZARDS".to_string(),
+                x: w * 0.02,
+                y: h * 0.455,
+                width: w * 0.94,
+                height: line_h,
+            },
+            OcrLineRect {
+                text: "HAVE 3% SURPASSING CHANCE TO REARM".to_string(),
+                x: w * 0.14,
+                y: h * 0.455 + 32.0,
+                width: w * 0.72,
+                height: line_h,
+            },
+            // Choice 2 (2 lines)
+            OcrLineRect {
+                text: "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT 8%".to_string(),
+                x: w * 0.025,
+                y: h * 0.585,
+                width: w * 0.93,
+                height: line_h,
+            },
+            OcrLineRect {
+                text: "INCREASED CRITICAL DAMAGE BONUS".to_string(),
+                x: w * 0.17,
+                y: h * 0.585 + 32.0,
+                width: w * 0.66,
+                height: line_h,
+            },
+            // Choice 3 (2 lines)
+            OcrLineRect {
+                text: "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT MANA".to_string(),
+                x: w * 0.02,
+                y: h * 0.715,
+                width: w * 0.94,
+                height: line_h,
+            },
+            OcrLineRect {
+                text: "FLASKS GAIN 0.1 CHARGES PER SECOND".to_string(),
+                x: w * 0.15,
+                y: h * 0.715 + 32.0,
+                width: w * 0.70,
+                height: line_h,
+            },
+            OcrLineRect {
+                text: "CONFIRM".to_string(),
+                x: w * 0.36,
+                y: h * 0.87,
+                width: w * 0.28,
+                height: 28.0,
+            },
+        ];
+
+        let parsed = extract_well_of_souls_from_ocr_rects(&rects, w, h, panel, hud);
+        assert!(parsed.detected);
+        assert_eq!(
+            parsed.mod_lines,
+            vec![
+                "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT HAZARDS HAVE 3% SURPASSING CHANCE TO REARM".to_string(),
+                "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT 8% INCREASED CRITICAL DAMAGE BONUS".to_string(),
+                "NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT MANA FLASKS GAIN 0.1 CHARGES PER SECOND".to_string(),
+            ]
+        );
     }
 
     #[test]

@@ -113,6 +113,10 @@ export function WellOfSoulsPanel({
                       className={`mod-badge ${
                         opt.affixType === 'prefix' ? 'mod-badge-prefix' : 'mod-badge-suffix'
                       }`}
+                      title={
+                        opt.tierTooltip ??
+                        (opt.affixType === 'prefix' ? 'Prefix' : 'Suffix')
+                      }
                     >
                       {opt.tierLabel}
                     </span>
