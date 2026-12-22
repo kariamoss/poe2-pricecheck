@@ -64,7 +64,7 @@ En maintenant `Alt` sur **Market Ratio** puis en appuyant sur `E`, l'overlay lit
 * ***The Well of Souls* / Puits des Âmes (`Alt + E`)** : lecture locale des 3 choix *Desecrated*, classement par poids méta, gains de stats (`+Vie`, `+eDPS`…) et estimation de prix simulée.
 
 <p align="center">
-  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="680" />
+  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="100%" />
 </p>
 
 ---
