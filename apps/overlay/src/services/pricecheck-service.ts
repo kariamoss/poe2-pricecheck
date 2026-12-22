@@ -767,14 +767,43 @@ export class OverlayPricecheckService {
     return { settings: saved };
   }
 
-  async markOnboardingCompleted(): Promise<UserSettings> {
+  async markOnboardingCompleted(launchWithWindows?: boolean): Promise<UserSettings> {
     await this.ensureSettingsLoaded();
-    if (this.settings.hasCompletedOnboarding) {
+    const nextLaunch =
+      launchWithWindows !== undefined ? launchWithWindows : this.settings.launchWithWindows;
+    if (
+      this.settings.hasCompletedOnboarding &&
+      nextLaunch === this.settings.launchWithWindows
+    ) {
       return this.settings;
     }
-    const saved = await saveUserSettings(this.cache, {
+    const next: UserSettings = {
       ...this.settings,
       hasCompletedOnboarding: true,
+    };
+    if (nextLaunch !== undefined) {
+      next.launchWithWindows = nextLaunch;
+    }
+    const saved = await saveUserSettings(this.cache, next);
+    this.settings = saved;
+    return saved;
+  }
+
+  async setLaunchWithWindows(enabled: boolean): Promise<UserSettings> {
+    await this.ensureSettingsLoaded();
+    const saved = await saveUserSettings(this.cache, {
+      ...this.settings,
+      launchWithWindows: enabled,
+    });
+    this.settings = saved;
+    return saved;
+  }
+
+  async setPinnedPreference(pinned: boolean): Promise<UserSettings> {
+    await this.ensureSettingsLoaded();
+    const saved = await saveUserSettings(this.cache, {
+      ...this.settings,
+      isPinned: pinned,
     });
     this.settings = saved;
     return saved;

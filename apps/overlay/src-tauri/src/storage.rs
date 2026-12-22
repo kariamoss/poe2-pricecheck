@@ -49,24 +49,24 @@ pub fn read_cache_file(dir: &Path, key: &str) -> Result<Option<String>, String> 
     }
 }
 
-pub fn write_cache_file_atomic(dir: &Path, key: &str, value: &str) -> Result<(), String> {
+pub fn write_file_atomic(target_path: &Path, value: &str) -> Result<(), String> {
+    let dir = target_path
+        .parent()
+        .ok_or_else(|| format!("Invalid target path '{}'", target_path.display()))?;
     fs::create_dir_all(dir)
-        .map_err(|e| format!("Failed creating cache directory '{}': {e}", dir.display()))?;
+        .map_err(|e| format!("Failed creating directory '{}': {e}", dir.display()))?;
 
-    let target_path = cache_file_path(dir, key);
+    let stem = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("entry");
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        "{}.{}.{}.{}.tmp",
-        sanitize_cache_key(key),
-        pid,
-        nanos,
-        seq
-    );
+    let tmp_name = format!("{stem}.{pid}.{nanos}.{seq}.tmp");
     let tmp_path = dir.join(tmp_name);
 
     let write_res = (|| -> std::io::Result<()> {
@@ -79,20 +79,25 @@ pub fn write_cache_file_atomic(dir: &Path, key: &str, value: &str) -> Result<(),
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
-            "Failed writing temporary cache file '{}': {err}",
+            "Failed writing temporary file '{}': {err}",
             tmp_path.display()
         ));
     }
 
-    if let Err(err) = fs::rename(&tmp_path, &target_path) {
+    if let Err(err) = fs::rename(&tmp_path, target_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
-            "Failed atomically replacing cache file '{}': {err}",
+            "Failed atomically replacing file '{}': {err}",
             target_path.display()
         ));
     }
 
     Ok(())
+}
+
+pub fn write_cache_file_atomic(dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let target_path = cache_file_path(dir, key);
+    write_file_atomic(&target_path, value)
 }
 
 pub fn delete_cache_file(dir: &Path, key: &str) -> Result<(), String> {

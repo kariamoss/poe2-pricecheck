@@ -1,3 +1,5 @@
 !macro NSIS_HOOK_POSTUNINSTALL
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PoE2LocalPricecheck"
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PoE2LocalPricecheck"
+  ${EndIf}
 !macroend

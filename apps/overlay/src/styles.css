@@ -694,7 +694,8 @@ select {
 }
 
 .empty-state kbd,
-.onboarding-text kbd {
+.onboarding-text kbd,
+.home-ready-card kbd {
   display: inline-block;
   padding: 0.08rem 0.42rem;
   border-radius: 2px;
@@ -702,7 +703,149 @@ select {
   background: rgba(200, 168, 88, 0.1);
   color: var(--gold-bright);
   font-family: var(--font-numeric);
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
+.home-ready-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.62rem;
+  padding: 0.78rem 0.84rem;
+  border-radius: 3px;
+  border: 1px solid rgba(168, 138, 78, 0.34);
+  background: rgba(14, 12, 10, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(228, 197, 116, 0.04);
+}
+
+.home-ready-intro {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.home-ready-lead {
+  font-size: 0.88rem;
+  color: var(--text-prop);
+}
+
+.home-ready-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.54rem;
+}
+
+.home-ready-item {
+  display: grid;
+  grid-template-columns: 8.6rem 1fr;
+  align-items: start;
+  gap: 0.6rem;
   font-size: 0.86rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.home-ready-item-subtle {
+  padding-top: 0.36rem;
+  border-top: 1px solid rgba(168, 138, 78, 0.16);
+  font-size: 0.82rem;
+  color: var(--text-prop);
+}
+
+.home-context-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.44rem;
+  border-radius: 2px;
+  border: 1px solid rgba(168, 138, 78, 0.3);
+  background: rgba(168, 138, 78, 0.08);
+  color: var(--text-prop);
+  font-family: var(--font-numeric);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.home-ready-keys {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.22rem;
+  padding-top: 0.06rem;
+}
+
+.home-ready-plus {
+  font-family: var(--font-numeric);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.home-ready-desc strong {
+  color: #f3ede0;
+}
+
+.home-ready-card .kbd-inline {
+  padding: 0.02rem 0.3rem;
+  font-size: 0.76rem;
+}
+
+.home-status-row {
+  display: flex;
+  align-items: center;
+  gap: 0.44rem;
+  font-size: 0.82rem;
+  color: var(--text-prop);
+}
+
+.home-status-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.home-status-active {
+  color: #96ddb0;
+}
+
+.home-status-active .home-status-dot {
+  background: #58c982;
+  box-shadow: 0 0 6px rgba(88, 201, 130, 0.55);
+}
+
+.home-status-waiting {
+  color: var(--text-muted);
+}
+
+.home-status-waiting .home-status-dot {
+  background: #b89858;
+  opacity: 0.75;
+}
+
+.home-ready-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.48rem;
+}
+
+.home-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: 2.08rem;
+  padding: 0 0.82rem;
+  font-size: 0.86rem;
+}
+
+.home-action-secondary {
+  border-color: rgba(168, 138, 78, 0.38);
+  color: var(--text-primary);
 }
 
 /* ---------- First-Run Onboarding Card ---------- */

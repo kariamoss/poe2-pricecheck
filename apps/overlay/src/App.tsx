@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  InvalidPoE2ItemError,
   RateLimitExceededError,
   TradeClientError,
   checkRecombinatorCompatibility,
@@ -70,6 +71,7 @@ import { CurrencyQuickSearch } from './components/CurrencyQuickSearch.js';
 import { EstimateBanner, type SearchPhase } from './components/EstimateBanner.js';
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
 import { HeaderBar } from './components/HeaderBar.js';
+import { HomeReadyCard } from './components/HomeReadyCard.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
@@ -159,6 +161,12 @@ function buildRecombinatorSide(outcome: PricecheckOutcome): RecombinatorItemSide
 }
 
 function formatErrorMessage(err: unknown): { title: string; detail: string } {
+  if (err instanceof InvalidPoE2ItemError) {
+    return {
+      title: 'Contenu non reconnu',
+      detail: err.message,
+    };
+  }
   if (err instanceof RateLimitExceededError) {
     const secs = Math.max(1, Math.ceil(err.retryAfterMs / 1000));
     return {
@@ -207,6 +215,7 @@ export function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('1.6.0');
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
+  const [poe2Running, setPoe2Running] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
@@ -1260,6 +1269,9 @@ export function App() {
     setIsPinned((prev) => {
       const next = !prev;
       void setPinned(next);
+      void pricecheckService.setPinnedPreference(next).then((saved) => {
+        setSettings(saved);
+      });
       return next;
     });
   }, []);
@@ -1288,7 +1300,7 @@ export function App() {
       .catch(() => {
         // Keep onboarding dismissal non-blocking if registry update fails
       });
-    void pricecheckService.markOnboardingCompleted().then((saved) => {
+    void pricecheckService.markOnboardingCompleted(enableAutostart).then((saved) => {
       setSettings(saved);
     });
   }, []);
@@ -2224,7 +2236,9 @@ export function App() {
         unlisteners.push(unlistenCapture);
 
         const unlistenLifecycle = await listen<Poe2LifecycleEvent>('poe2-lifecycle', (event) => {
-          if (!active || !event.payload.running) return;
+          if (!active) return;
+          setPoe2Running(event.payload.running);
+          if (!event.payload.running) return;
           const decision = bootCoordinatorRef.current.onPoe2Active();
           if (decision.runInitialNetworkBoot) {
             void runSync(false);
@@ -2247,6 +2261,23 @@ export function App() {
           }
         });
         unlisteners.push(unlistenLifecycle);
+
+        const unlistenOpenOverlay = await listen('tray-open-overlay', () => {
+          if (!active) return;
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current, { bypassTtl: true });
+          }
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setConverterOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
+          setInspectedGroupKey(null);
+          setInspectedPinned(false);
+          void hideInspectorWindow();
+        });
+        unlisteners.push(unlistenOpenOverlay);
 
         const unlistenOpenSettings = await listen('tray-open-settings', () => {
           if (!active) return;
@@ -2325,7 +2356,11 @@ export function App() {
       appVersionRef.current = ver;
       setAppVersion(ver);
       setSettings(localSettings);
-      setAutostartEnabledState(autostart);
+      const initialPinned = localSettings.isPinned ?? false;
+      setIsPinned(initialPinned);
+      void setPinned(initialPinned);
+      setAutostartEnabledState(localSettings.launchWithWindows ?? autostart);
+      setPoe2Running(startupCtx.poe2Running);
 
       const bootDecision = bootCoordinatorRef.current.onStartupContext(startupCtx);
       if (!bootDecision.runNetworkBootNow) {
@@ -2457,10 +2492,12 @@ export function App() {
   }, [exchangeSnapshot, liveOrderbook]);
 
   const orderbookOpen = Boolean(liveOrderbook) && !exchangeOpen;
+  const isHomeMode =
+    !onboardingOpen && !exchangeOpen && !orderbookOpen && !isPricing && !outcome && !errorBanner;
   const orderbookSubtitle = liveOrderbook
     ? `${liveOrderbook.wantCurrency?.name ?? 'I WANT'} <-> ${liveOrderbook.haveCurrency?.name ?? 'I HAVE'}`
     : undefined;
-  const frameRaritySlug = exchangeOpen || orderbookOpen ? 'currency' : cardRaritySlug;
+  const frameRaritySlug = exchangeOpen || orderbookOpen || isHomeMode ? 'currency' : cardRaritySlug;
   const exchangeTabLabel = 'Compagnon Alva / Ange · Alt+C';
   const exchangeBackLabel = outcome?.item
     ? outcome.item.name || outcome.item.typeLine
@@ -2483,6 +2520,8 @@ export function App() {
             exchangeBackLabel={exchangeBackLabel}
             orderbookOpen={orderbookOpen}
             orderbookSubtitle={orderbookSubtitle}
+            isHomeMode={isHomeMode}
+            appVersion={appVersion}
             recombinatorOpen={recombinatorOpen}
             recombinatorTarget={recombinatorTarget}
             historyCount={history.length}
@@ -2626,15 +2665,35 @@ export function App() {
                 </div>
               )}
 
-              {!onboardingOpen && !exchangeOpen && !orderbookOpen && !isPricing && !outcome && !errorBanner && (
-                <div className="empty-state">
-                  <p className="empty-state-primary">
-                    Survolez un objet en jeu et appuyez sur <kbd>Alt+E</kbd>.
-                  </p>
-                  <p className="empty-state-hint">
-                    Clic gauche sur l'icône de la barre des tâches pour tester depuis le presse-papiers.
-                  </p>
-                </div>
+              {isHomeMode && (
+                <HomeReadyCard
+                  poe2Running={poe2Running}
+                  priceHotkey={settings.priceHotkey ?? 'Alt+E'}
+                  exchangeHotkey={settings.exchangeHotkey ?? 'Alt+C'}
+                  onOpenExchange={() => {
+                    setConverterOpen(false);
+                    setSettingsOpen(false);
+                    setRecombinatorOpen(false);
+                    setLiveOrderbook(null);
+                    setErrorBanner(null);
+                    setExchangeTab('router');
+                    setExchangeCameFromCard(false);
+                    setExchangeHaveId('divine');
+                    setExchangeWantId('exalted');
+                    setExchangeAmount(1);
+                    setExchangeOpen(true);
+                  }}
+                  onOpenSettings={() => {
+                    setConverterOpen(false);
+                    setRecombinatorOpen(false);
+                    setInspectedGroupKey(null);
+                    setInspectedPinned(false);
+                    void hideInspectorWindow();
+                    setSettingsOpenAdvanced(false);
+                    setFocusPoeSessId(false);
+                    setSettingsOpen(true);
+                  }}
+                />
               )}
 
               {!onboardingOpen && orderbookOpen && liveOrderbook && (

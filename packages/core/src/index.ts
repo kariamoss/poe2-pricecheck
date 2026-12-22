@@ -107,7 +107,9 @@ export {
 } from './parser/stat-matcher.js';
 
 export {
+  InvalidPoE2ItemError,
   computeNormalizedProperties,
+  isValidPoE2ItemText,
   normalizeItemCategory,
   parsePoE2Item,
   type AffixCounts,

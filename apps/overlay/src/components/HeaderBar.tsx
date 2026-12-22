@@ -20,6 +20,8 @@ interface HeaderBarProps {
   exchangeBackLabel?: string | undefined;
   orderbookOpen?: boolean;
   orderbookSubtitle?: string | undefined;
+  isHomeMode?: boolean;
+  appVersion?: string | undefined;
   recombinatorOpen: boolean;
   recombinatorTarget?: { displayName: string; partnerCount: number } | null | undefined;
   historyCount: number;
@@ -95,6 +97,8 @@ export function HeaderBar({
   exchangeBackLabel,
   orderbookOpen = false,
   orderbookSubtitle,
+  isHomeMode = false,
+  appVersion,
   recombinatorOpen,
   recombinatorTarget,
   historyCount,
@@ -111,18 +115,21 @@ export function HeaderBar({
   onClose,
 }: HeaderBarProps) {
   const isExchangeMode = exchangeOpen || orderbookOpen;
+  const isNeutralHeader = isExchangeMode || isHomeMode;
   const primaryTitle = orderbookOpen
     ? 'OFFRES LIVE'
     : exchangeOpen
       ? 'CURRENCY EXCHANGE'
-      : item
-        ? item.name || item.typeLine
-        : 'PoE2 Pricecheck';
-  const showBaseInSubtitle = !isExchangeMode && Boolean(item?.name && item.typeLine);
-  const raritySlug = isExchangeMode ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
+      : isHomeMode
+        ? 'POE2 PRICECHECK'
+        : item
+          ? item.name || item.typeLine
+          : 'POE2 PRICECHECK';
+  const showBaseInSubtitle = !isNeutralHeader && Boolean(item?.name && item.typeLine);
+  const raritySlug = isNeutralHeader ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
 
   const subtitleParts: string[] = [];
-  if (!isExchangeMode && item) {
+  if (!isNeutralHeader && item) {
     if (showBaseInSubtitle) {
       subtitleParts.push(item.typeLine);
     }
@@ -133,8 +140,8 @@ export function HeaderBar({
     }
   }
 
-  const badges = !isExchangeMode && item ? getActiveStateBadges(item) : [];
-  const showAffixPill = !isExchangeMode && Boolean(affixBalance && !showDetailedAffixBar);
+  const badges = !isNeutralHeader && item ? getActiveStateBadges(item) : [];
+  const showAffixPill = !isNeutralHeader && Boolean(affixBalance && !showDetailedAffixBar);
   const affixPillTooltip = affixBalance
     ? `Préfixes ${affixBalance.prefixes.totalScore.toFixed(1)} (${affixBalance.prefixes.used}/${affixBalance.prefixes.max}) · Suffixes ${affixBalance.suffixes.totalScore.toFixed(1)} (${affixBalance.suffixes.used}/${affixBalance.suffixes.max}) — ${affixBalance.craftNote}`
     : undefined;
@@ -148,23 +155,33 @@ export function HeaderBar({
         <div className="header-title-row" data-tauri-drag-region>
           <h1
             className={`item-title ${
-              isExchangeMode ? 'rarity-currency' : item ? rarityClassName(item.rarity) : 'rarity-normal'
+              isNeutralHeader ? 'rarity-currency' : item ? rarityClassName(item.rarity) : 'rarity-normal'
             }`}
             title={
               orderbookOpen
                 ? 'Offres live PoE2 (Alt + E)'
                 : exchangeOpen
                   ? 'Compagnon Currency Exchange PoE2'
-                  : item?.name
-                    ? `${item.name} — ${item.typeLine}`
-                    : primaryTitle
+                  : isHomeMode
+                    ? 'PoE2 Pricecheck'
+                    : item?.name
+                      ? `${item.name} — ${item.typeLine}`
+                      : primaryTitle
             }
             data-tauri-drag-region
           >
             {primaryTitle}
           </h1>
         </div>
-        {orderbookOpen ? (
+        {isHomeMode && !isExchangeMode ? (
+          appVersion ? (
+            <div className="header-sub-row" data-tauri-drag-region>
+              <span className="item-subtitle-text mono" data-tauri-drag-region>
+                v{appVersion}
+              </span>
+            </div>
+          ) : null
+        ) : orderbookOpen ? (
           <div className="header-sub-row" data-tauri-drag-region>
             <span className="item-subtitle-text" data-tauri-drag-region>
               {orderbookSubtitle ?? 'Currency Exchange'}
@@ -217,7 +234,7 @@ export function HeaderBar({
       </div>
 
       <div className="header-actions">
-        {!isExchangeMode && historyCount >= 2 && (
+        {!isNeutralHeader && historyCount >= 2 && (
           <div className="history-pager" role="group" aria-label="Historique des objets">
             <button
               type="button"
@@ -260,7 +277,7 @@ export function HeaderBar({
             </button>
           </div>
         )}
-        {!isExchangeMode && recombinatorTarget && (
+        {!isNeutralHeader && recombinatorTarget && (
           <button
             type="button"
             className={`icon-btn icon-btn-recomb ${recombinatorOpen ? 'icon-btn-active' : ''}`}

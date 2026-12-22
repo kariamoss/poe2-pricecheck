@@ -669,7 +669,7 @@ mod imp {
         }
     }
 
-    pub fn get_autostart_enabled() -> Result<bool, String> {
+    pub fn get_autostart_registry_command() -> Result<Option<String>, String> {
         let mut raw_key = HKEY::default();
         let open_err = unsafe {
             RegOpenKeyExW(
@@ -681,7 +681,7 @@ mod imp {
             )
         };
         if open_err == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         if open_err != ERROR_SUCCESS {
             return Err(format!(
@@ -704,7 +704,7 @@ mod imp {
             )
         };
         if size_err == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         if size_err != ERROR_SUCCESS {
             return Err(format!(
@@ -713,7 +713,7 @@ mod imp {
             ));
         }
         if (val_type != REG_SZ && val_type != REG_EXPAND_SZ) || byte_len == 0 {
-            return Ok(false);
+            return Ok(None);
         }
 
         let u16_len = (byte_len as usize).div_ceil(size_of::<u16>());
@@ -730,7 +730,7 @@ mod imp {
             )
         };
         if read_err == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         if read_err != ERROR_SUCCESS {
             return Err(format!(
@@ -743,7 +743,17 @@ mod imp {
         let slice = &buf[..chars_read.min(buf.len())];
         let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
         let value = String::from_utf16_lossy(&slice[..nul_pos]);
-        Ok(is_autostart_registry_value_valid(&value))
+        if value.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(value))
+        }
+    }
+
+    pub fn get_autostart_enabled() -> Result<bool, String> {
+        Ok(get_autostart_registry_command()?
+            .as_deref()
+            .is_some_and(is_autostart_registry_value_valid))
     }
 
     pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
@@ -1682,6 +1692,10 @@ mod imp {
         false
     }
 
+    pub fn get_autostart_registry_command() -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
     pub fn get_autostart_enabled() -> Result<bool, String> {
         Ok(false)
     }
@@ -1693,7 +1707,7 @@ mod imp {
 
 pub use imp::{
     capture_item_text, check_elevation_mismatch, disable_dwm_transitions, find_poe2_window_info,
-    flush_dwm_twice, get_autostart_enabled, get_cursor_pos, get_foreground_hwnd_raw,
+    flush_dwm_twice, get_autostart_enabled, get_autostart_registry_command, get_cursor_pos, get_foreground_hwnd_raw,
     get_foreground_poe_info, get_monitor_work_area, get_monitor_work_area_for_window,
     get_window_rect_raw, hide_window_raw, is_poe2_running, is_window_visible_raw,
     read_clipboard_text, refocus_window, set_autostart_enabled, set_window_bounds_raw,

@@ -339,6 +339,45 @@ const STATE_LINES = new Set([
   'split',
 ]);
 
+const VALID_ITEM_CLASS_HEADER_REGEX = /^Item Class:\s*\S+/i;
+const VALID_RARITY_HEADER_REGEX =
+  /^Rarity:\s*(?:Normal|Magic|Rare|Unique|Currency|Gem|Quest)\s*$/i;
+
+export class InvalidPoE2ItemError extends Error {
+  constructor(
+    message = "Le contenu copié n'est pas un objet Path of Exile 2.",
+  ) {
+    super(message);
+    this.name = 'InvalidPoE2ItemError';
+  }
+}
+
+/**
+ * Checks whether raw clipboard text matches the structural header of a Path of Exile 2 item.
+ * Rejects arbitrary prose/prompts (e.g. "Lis docs/STATE.md...") before any Trade2 query can run.
+ */
+export function isValidPoE2ItemText(rawText: string): boolean {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) {
+    return false;
+  }
+  const firstSection = normalized.split(/\n-{4,}\n/)[0] ?? '';
+  const headerLines = firstSection
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (headerLines.length === 0) {
+    return false;
+  }
+  const hasItemClass = headerLines.some((l) => VALID_ITEM_CLASS_HEADER_REGEX.test(l));
+  const hasRarity = headerLines.some((l) => VALID_RARITY_HEADER_REGEX.test(l));
+  if (!hasItemClass && !hasRarity) {
+    return false;
+  }
+  // Every valid PoE2 item header contains at least the Item Class/Rarity line plus a name/type line.
+  return headerLines.length >= 2;
+}
+
 export function normalizeItemCategory(itemClass: string, rarity: ItemRarity, typeLine: string): string {
   const key = itemClass.trim().toLowerCase();
   const mapped = ITEM_CLASS_TO_CATEGORY[key];
@@ -977,6 +1016,9 @@ function computeAffixCounts(
  */
 export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): ParsedItem {
   const normalizedRaw = rawText.replace(/\r\n/g, '\n').trim();
+  if (!isValidPoE2ItemText(normalizedRaw)) {
+    throw new InvalidPoE2ItemError();
+  }
   const sections = normalizedRaw
     .split(/\n-{4,}\n/)
     .map((sec) =>

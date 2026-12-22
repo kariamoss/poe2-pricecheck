@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import type { CacheEntry, CacheStorage } from '@poe2-pricecheck/core';
 import { BUNDLED_META_WEIGHTS } from '../src/services/meta-weights-bundle.js';
 import {
   DEFAULT_REMOTE_META_WEIGHTS_URL,
   DEFAULT_USER_SETTINGS,
+  loadUserSettings,
+  mergeWithDefaults,
+  migrateLocalStorageSettings,
   parseMetaWeightsJson,
   sanitizeUserSettings,
   validateRemoteMetaWeightsUrl,
+  type StorageLike,
 } from '../src/services/user-settings.js';
 
 describe('user-settings MetaWeights & remote URL validation', () => {
@@ -117,5 +122,82 @@ describe('user-settings MetaWeights & remote URL validation', () => {
         poeSessId: 'POESESSID= ; foo=bar',
       }).poeSessId,
     ).toBeUndefined();
+  });
+
+  it('merges partial legacy v1.5 settings with v1.6 defaults without losing existing values', () => {
+    const legacyPartial = {
+      league: 'Dawn of the Hunt',
+      poeSessId: 'legacy-session-42',
+      exchangeHotkey: 'Ctrl+Alt+C',
+      launchWithWindows: true,
+      defaultFuzzyPct: 0.1,
+    };
+
+    const merged = mergeWithDefaults(legacyPartial);
+    expect(merged.league).toBe('Dawn of the Hunt');
+    expect(merged.poeSessId).toBe('legacy-session-42');
+    expect(merged.exchangeHotkey).toBe('Ctrl+Alt+C');
+    expect(merged.launchWithWindows).toBe(true);
+    expect(merged.defaultFuzzyPct).toBe(0.1);
+    // New v1.6 defaults filled cleanly
+    expect(merged.priceHotkey).toBe('Alt+E');
+    expect(merged.isPinned).toBe(false);
+    expect(merged.defaultStatus).toBe('securable');
+    expect(merged.defaultPriceOption).toBe('any');
+    expect(merged.defaultIndexed).toBe('3days');
+    expect(merged.fontStyle).toBe('poe2');
+  });
+
+  it('migrates missing settings from localStorage once without overwriting canonical JSON keys', async () => {
+    const fakeLocal: StorageLike = {
+      getItem(key: string) {
+        if (key === 'user-settings') {
+          return JSON.stringify({
+            league: 'Old League',
+            poeSessId: 'from-local-storage',
+            launchWithWindows: true,
+          });
+        }
+        return null;
+      },
+    };
+
+    const { mergedRaw, migrated } = migrateLocalStorageSettings(
+      { league: 'New League' },
+      fakeLocal,
+    );
+    expect(migrated).toBe(true);
+    expect(mergedRaw).toEqual({
+      league: 'New League',
+      poeSessId: 'from-local-storage',
+      launchWithWindows: true,
+    });
+
+    const store = new Map<string, CacheEntry<unknown>>();
+    const memCache: CacheStorage = {
+      async get<T>(key: string) {
+        return (store.get(key) as CacheEntry<T> | undefined) ?? null;
+      },
+      async set<T>(key: string, entry: CacheEntry<T>) {
+        store.set(key, entry);
+      },
+      async delete(key: string) {
+        store.delete(key);
+      },
+    };
+    await memCache.set('user-settings', {
+      fetchedAt: Date.now(),
+      data: { league: 'Canonical League' },
+    });
+
+    const loaded = await loadUserSettings(memCache, { localStorage: fakeLocal });
+    expect(loaded.league).toBe('Canonical League');
+    expect(loaded.poeSessId).toBe('from-local-storage');
+    expect(loaded.launchWithWindows).toBe(true);
+    expect(store.get('user-settings')?.data).toMatchObject({
+      league: 'Canonical League',
+      poeSessId: 'from-local-storage',
+      launchWithWindows: true,
+    });
   });
 });

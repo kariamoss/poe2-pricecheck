@@ -253,6 +253,7 @@ export function SettingsDrawer({
       onAutostartChange(autostart);
 
       const next: UserSettings = {
+        ...settings,
         defaultPriceOption,
         defaultStatus,
         defaultIndexed,
@@ -263,20 +264,30 @@ export function SettingsDrawer({
         ritualPatientDevotion,
         showDetailedAffixBar,
         hasCompletedOnboarding: settings.hasCompletedOnboarding,
+        launchWithWindows: autostart,
       };
       if (league.trim()) {
         next.league = league.trim();
+      } else {
+        delete next.league;
       }
       const cleanSess = sanitizePoeSessId(poeSessId);
       if (cleanSess) {
         next.poeSessId = cleanSess;
+      } else {
+        delete next.poeSessId;
       }
       next.remoteMetaWeightsUrl = remoteMetaUrl.trim();
       if (customWeights) {
         next.customMetaWeights = customWeights;
         if (customWeightsLabel) {
           next.customMetaWeightsLabel = customWeightsLabel;
+        } else {
+          delete next.customMetaWeightsLabel;
         }
+      } else {
+        delete next.customMetaWeights;
+        delete next.customMetaWeightsLabel;
       }
       await onSave(next);
       onClose();

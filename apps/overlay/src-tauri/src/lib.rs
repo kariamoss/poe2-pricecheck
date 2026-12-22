@@ -1,5 +1,6 @@
 pub mod http;
 pub mod ritual;
+pub mod settings;
 pub mod storage;
 pub mod well_of_souls;
 pub mod win32;
@@ -199,56 +200,12 @@ fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_re
     }
 }
 
-fn trigger_tray_clipboard_test(app: &AppHandle) {
-    let state = app.state::<OverlayState>();
-    state.is_onboarding.store(false, Ordering::SeqCst);
-    state.is_manual_open.store(true, Ordering::SeqCst);
-    let (cursor_x, cursor_y) = win32::get_cursor_pos();
-    let elevation = win32::check_elevation_mismatch();
-    let capture = match win32::read_clipboard_text() {
-        Ok(Some(text)) if !text.trim().is_empty() => win32::CaptureItemResult {
-            ok: true,
-            raw_text: text,
-            cursor_x,
-            cursor_y,
-            game_rect: None,
-            poe_hwnd: None,
-            error: None,
-        },
-        Ok(_) => win32::CaptureItemResult {
-            ok: false,
-            raw_text: String::new(),
-            cursor_x,
-            cursor_y,
-            game_rect: None,
-            poe_hwnd: None,
-            error: Some(
-                "Le presse-papiers est vide. Copiez un objet PoE2 (Ctrl+C ou Ctrl+Alt+C) puis réessayez."
-                    .to_string(),
-            ),
-        },
-        Err(err) => win32::CaptureItemResult {
-            ok: false,
-            raw_text: String::new(),
-            cursor_x,
-            cursor_y,
-            game_rect: None,
-            poe_hwnd: None,
-            error: Some(err),
-        },
-    };
-
-    show_overlay_near(app, cursor_x, cursor_y, None, None);
-    let _ = app.emit(
-        "item-captured",
-        ItemCapturedEvent {
-            source: "tray".to_string(),
-            capture,
-            elevation,
-            ocr_text: None,
-            ocr_capture: None,
-        },
-    );
+fn open_overlay_from_tray(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_centered_window(&app_handle, false, true);
+        let _ = app_handle.emit("tray-open-overlay", ());
+    });
 }
 
 #[tauri::command]
@@ -1689,6 +1646,8 @@ pub fn run() {
             storage::cache_read,
             storage::cache_write,
             storage::cache_delete,
+            settings::settings_read,
+            settings::settings_write,
             check_elevation_mismatch,
             capture_item_text,
             read_clipboard_text,
@@ -1816,6 +1775,50 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // Load & migrate persistent user-settings.json, then reconcile Windows autostart
+            // so updates or moved executables never silently lose "Lancer avec Windows".
+            let started_with_autostart = app.state::<OverlayState>().started_with_autostart;
+            let mut initial_is_pinned = false;
+            if let Ok(settings_dir) = settings::resolve_settings_dir(app.handle()) {
+                match settings::load_settings_with_migration(&settings_dir) {
+                    Ok((mut persisted, migrated)) => {
+                        initial_is_pinned = persisted.is_pinned;
+                        let reg_cmd = win32::get_autostart_registry_command().ok().flatten();
+                        let current_exe = std::env::current_exe()
+                            .ok()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let action = settings::reconcile_autostart(
+                            &mut persisted,
+                            reg_cmd.as_deref(),
+                            &current_exe,
+                        );
+                        if action.apply_registry_command.is_some() {
+                            if let Err(err) = win32::set_autostart_enabled(true) {
+                                eprintln!(
+                                    "[Settings] Warning: unable to reconcile Windows autostart: {err}"
+                                );
+                            }
+                        }
+                        if action.settings_changed || migrated {
+                            if let Err(err) =
+                                settings::save_settings_atomic(&settings_dir, &persisted)
+                            {
+                                eprintln!(
+                                    "[Settings] Warning: unable to persist reconciled user-settings.json: {err}"
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[Settings] Warning: failed loading user-settings.json: {err}");
+                    }
+                }
+            }
+            app.state::<OverlayState>()
+                .is_pinned
+                .store(initial_is_pinned, Ordering::SeqCst);
+
             // Disable DWM fade/transition animations on both overlay windows so hide/show
             // is instantaneous with zero ghosting.
             for win_label in ["main", "inspector"] {
@@ -1857,8 +1860,8 @@ pub fn run() {
             )?;
             let test_item = MenuItem::with_id(
                 app,
-                "tray_test_clipboard",
-                "Afficher / Tester le presse-papiers",
+                "tray_open_overlay",
+                "Ouvrir l'overlay",
                 true,
                 None::<&str>,
             )?;
@@ -1896,11 +1899,8 @@ pub fn run() {
                 .tooltip(initial_tooltip)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "tray_test_clipboard" => {
-                        let app_handle = app.clone();
-                        std::thread::spawn(move || {
-                            trigger_tray_clipboard_test(&app_handle);
-                        });
+                    "tray_open_overlay" => {
+                        open_overlay_from_tray(app);
                     }
                     "tray_open_settings" => {
                         let app_handle = app.clone();
@@ -1935,10 +1935,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle().clone();
-                        std::thread::spawn(move || {
-                            trigger_tray_clipboard_test(&app);
-                        });
+                        open_overlay_from_tray(tray.app_handle());
                     }
                 });
 
@@ -1969,6 +1966,13 @@ pub fn run() {
                 alt_c_shortcut,
                 initial_poe2_running,
             );
+
+            // Direct launch (Start menu, Windows search, desktop shortcut): show the compact
+            // "Prêt" home screen without ever reading the clipboard automatically.
+            // `--autostart` launches stay completely silent in the system tray.
+            if !started_with_autostart {
+                show_centered_window(app.handle(), false, true);
+            }
 
             // Lightweight 5s background polling loop for PoE2 presence -> standby/active transitions
             let poll_app = app.handle().clone();

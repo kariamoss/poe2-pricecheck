@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import {
   sanitizePoeSessId,
   validateMetaWeights,
@@ -58,8 +59,14 @@ export interface UserSettings {
   hasCompletedOnboarding: boolean;
   /** Release version whose top update banner was dismissed by the user (e.g. "1.4.0") */
   dismissedUpdateVersion?: string;
+  /** Shortcut label for triggering item / orderbook price-check (default: "Alt+E") */
+  priceHotkey?: string;
   /** Shortcut label for opening the Currency Exchange companion panel (default: "Alt+C") */
   exchangeHotkey?: string;
+  /** Explicitly persisted "Lancer avec Windows" preference used to reconcile HKCU Run on boot */
+  launchWithWindows?: boolean;
+  /** Whether the overlay window starts pinned (does not hide on focus loss) */
+  isPinned?: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -74,7 +81,9 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   ritualPatientDevotion: false,
   showDetailedAffixBar: false,
   hasCompletedOnboarding: false,
+  priceHotkey: 'Alt+E',
   exchangeHotkey: 'Alt+C',
+  isPinned: false,
 };
 
 const VALID_PRICE_OPTIONS = new Set<TradePriceOption>([
@@ -166,11 +175,51 @@ export function validateRemoteMetaWeightsUrl(
   }
 }
 
-export function sanitizeUserSettings(raw: unknown): UserSettings {
-  if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_USER_SETTINGS };
+export interface StorageLike {
+  getItem(key: string): string | null;
+  removeItem?(key: string): void;
+}
+
+const LEGACY_LOCAL_STORAGE_KEYS = [
+  USER_SETTINGS_CACHE_KEY,
+  'poe2-user-settings',
+  'poe2-pricecheck-settings',
+] as const;
+
+function hasTauriInternals(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
+  );
+}
+
+function unwrapEnvelopeObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
   }
   const obj = raw as Record<string, unknown>;
+  if (
+    'data' in obj &&
+    'fetchedAt' in obj &&
+    obj['data'] &&
+    typeof obj['data'] === 'object' &&
+    !Array.isArray(obj['data'])
+  ) {
+    return obj['data'] as Record<string, unknown>;
+  }
+  return obj;
+}
+
+/**
+ * Field-by-field merge of arbitrary persisted JSON with `DEFAULT_USER_SETTINGS`.
+ * Unknown or newly added keys never wipe valid existing preferences (`league`, `poeSessId`,
+ * hotkeys, `launchWithWindows`, etc.).
+ */
+export function mergeWithDefaults(raw: unknown): UserSettings {
+  const obj = unwrapEnvelopeObject(raw);
+  if (!obj) {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
 
   const defaultPriceOption =
     typeof obj['defaultPriceOption'] === 'string' &&
@@ -228,6 +277,11 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
       ? obj['hasCompletedOnboarding']
       : DEFAULT_USER_SETTINGS.hasCompletedOnboarding;
 
+  const isPinned =
+    typeof obj['isPinned'] === 'boolean'
+      ? obj['isPinned']
+      : DEFAULT_USER_SETTINGS.isPinned;
+
   const settings: UserSettings = {
     defaultPriceOption,
     defaultStatus,
@@ -239,6 +293,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     ritualPatientDevotion,
     showDetailedAffixBar,
     hasCompletedOnboarding,
+    isPinned: isPinned ?? false,
   };
 
   if (typeof obj['league'] === 'string' && obj['league'].trim().length > 0) {
@@ -273,8 +328,18 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     settings.dismissedUpdateVersion = obj['dismissedUpdateVersion'].trim();
   }
 
-  if (typeof obj['exchangeHotkey'] === 'string' && obj['exchangeHotkey'].trim().length > 0) {
-    settings.exchangeHotkey = obj['exchangeHotkey'].trim();
+  settings.priceHotkey =
+    typeof obj['priceHotkey'] === 'string' && obj['priceHotkey'].trim().length > 0
+      ? obj['priceHotkey'].trim()
+      : DEFAULT_USER_SETTINGS.priceHotkey!;
+
+  settings.exchangeHotkey =
+    typeof obj['exchangeHotkey'] === 'string' && obj['exchangeHotkey'].trim().length > 0
+      ? obj['exchangeHotkey'].trim()
+      : DEFAULT_USER_SETTINGS.exchangeHotkey!;
+
+  if (typeof obj['launchWithWindows'] === 'boolean') {
+    settings.launchWithWindows = obj['launchWithWindows'];
   }
 
   if (obj['customMetaWeights'] !== undefined) {
@@ -294,23 +359,115 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
   return settings;
 }
 
-export async function loadUserSettings(cache: CacheStorage): Promise<UserSettings> {
-  try {
-    const entry = await cache.get<unknown>(USER_SETTINGS_CACHE_KEY);
-    if (entry?.data) {
-      return sanitizeUserSettings(entry.data);
-    }
-  } catch {
-    // Fallback cleanly to defaults
+export function sanitizeUserSettings(raw: unknown): UserSettings {
+  return mergeWithDefaults(raw);
+}
+
+/**
+ * One-shot migration helper: reads legacy settings JSON stored in `localStorage` and
+ * merges ONLY keys that are missing from `fileRaw`, never overriding newer file values.
+ */
+export function migrateLocalStorageSettings(
+  fileRaw: Record<string, unknown> | null,
+  storage?: StorageLike | null,
+): { mergedRaw: Record<string, unknown> | null; migrated: boolean } {
+  const targetStorage =
+    storage !== undefined
+      ? storage
+      : typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+        ? globalThis.localStorage
+        : null;
+  if (!targetStorage) {
+    return { mergedRaw: fileRaw, migrated: false };
   }
-  return { ...DEFAULT_USER_SETTINGS };
+
+  let legacyRaw: Record<string, unknown> | null = null;
+  for (const key of LEGACY_LOCAL_STORAGE_KEYS) {
+    try {
+      const val = targetStorage.getItem(key);
+      if (!val) continue;
+      const parsed: unknown = JSON.parse(val);
+      const unwrapped = unwrapEnvelopeObject(parsed);
+      if (unwrapped && Object.keys(unwrapped).length > 0) {
+        legacyRaw = { ...(legacyRaw ?? {}), ...unwrapped };
+      }
+    } catch {
+      // Ignore invalid legacy entries
+    }
+  }
+
+  if (!legacyRaw) {
+    return { mergedRaw: fileRaw, migrated: false };
+  }
+
+  const base: Record<string, unknown> = fileRaw ? { ...fileRaw } : {};
+  let migrated = false;
+  for (const [key, value] of Object.entries(legacyRaw)) {
+    if (base[key] === undefined && value !== undefined) {
+      base[key] = value;
+      migrated = true;
+    }
+  }
+
+  return { mergedRaw: base, migrated };
+}
+
+export async function loadUserSettings(
+  cache: CacheStorage,
+  options?: { localStorage?: StorageLike | null },
+): Promise<UserSettings> {
+  let rawFromFile: Record<string, unknown> | null = null;
+
+  if (hasTauriInternals()) {
+    try {
+      const rawJson = await invoke<string | null>('settings_read');
+      if (rawJson) {
+        rawFromFile = unwrapEnvelopeObject(JSON.parse(rawJson));
+      }
+    } catch {
+      // Fall back cleanly to cache storage
+    }
+  }
+
+  if (!rawFromFile) {
+    try {
+      const entry = await cache.get<unknown>(USER_SETTINGS_CACHE_KEY);
+      if (entry?.data) {
+        rawFromFile = unwrapEnvelopeObject(entry.data);
+      }
+    } catch {
+      // Fall back cleanly to defaults / localStorage migration
+    }
+  }
+
+  const { mergedRaw, migrated } = migrateLocalStorageSettings(
+    rawFromFile,
+    options?.localStorage,
+  );
+  const merged = mergeWithDefaults(mergedRaw);
+
+  if (migrated) {
+    try {
+      await saveUserSettings(cache, merged);
+    } catch {
+      // Best-effort migration persistence
+    }
+  }
+
+  return merged;
 }
 
 export async function saveUserSettings(
   cache: CacheStorage,
   settings: UserSettings,
 ): Promise<UserSettings> {
-  const clean = sanitizeUserSettings(settings);
+  const clean = mergeWithDefaults(settings);
+  if (hasTauriInternals()) {
+    await invoke<void>('settings_write', {
+      value: JSON.stringify(clean),
+    });
+    return clean;
+  }
   await cache.set<UserSettings>(USER_SETTINGS_CACHE_KEY, {
     data: clean,
     fetchedAt: Date.now(),
