@@ -99,6 +99,11 @@
       footerReleases: 'Releases',
       footerSource: 'Source code',
       footerBug: 'Report a bug',
+      creditsLabel: 'Built with & thanks to',
+      creditNinja: 'economy rates & 7d trends',
+      creditTrade: 'official listings & exchange data',
+      creditTauri: 'lightweight native runtime',
+      creditFontin: 'by Jos Buivenga',
       footerLegal: 'Not affiliated with or endorsed by Grinding Gear Games.',
     },
     fr: {
@@ -193,6 +198,11 @@
       footerReleases: 'Versions',
       footerSource: 'Code source',
       footerBug: 'Signaler un bug',
+      creditsLabel: 'Conçu avec & merci à',
+      creditNinja: 'taux de l’économie & tendances 7j',
+      creditTrade: 'annonces officielles & données d’échange',
+      creditTauri: 'moteur desktop natif léger',
+      creditFontin: 'par Jos Buivenga',
       footerLegal: 'Non affilié à Grinding Gear Games et non approuvé par Grinding Gear Games.',
     },
   };

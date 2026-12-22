@@ -123,3 +123,16 @@ Hold `Alt` over **Market Ratio** and press `E` to read the live *Available / Com
 * **Non-English PoE2 client:** item parsing requires the Path of Exile 2 client language to be set to **English** (the overlay UI itself supports both English and French).
 
 </details>
+
+---
+
+## Acknowledgements
+
+PoE2 Pricecheck builds on great community and open-source work:
+
+* **[poe.ninja](https://poe.ninja)** — currency exchange rates, 7-day trend curves, and economy icons for Path of Exile 2.
+* **[Path of Exile 2 Trade2 API](https://www.pathofexile.com/trade2)** *(Grinding Gear Games)* — official trade listings, item/stat metadata, and Currency Exchange data.
+* **[Tauri](https://tauri.app)** — the lightweight native desktop framework powering the overlay and signed 1-click updates without Overwolf.
+* **[Fontin](https://www.exljbris.com/fontin.html)** by Jos Buivenga *(TrueType conversion by Charles Dye)* — the serif typeface giving the overlay its native PoE2 feel.
+
+*Not affiliated with or endorsed by Grinding Gear Games.*
