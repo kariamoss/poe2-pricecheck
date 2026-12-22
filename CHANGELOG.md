@@ -2,6 +2,22 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.6.1
+
+### Nouveautés
+- **Écran d'accueil « Prêt »** à l'ouverture directe de l'application (hors démarrage silencieux avec Windows) : récapitule les raccourcis actifs, l'état de détection de Path of Exile 2 et donne un accès rapide à **Currency Exchange** et aux **Paramètres**, sans jamais lire le presse-papiers automatiquement.
+
+### Améliorations
+- **Persistance renforcée des réglages** : les préférences (raccourcis, ligue, session, épinglage, démarrage avec Windows) sont sauvegardées de façon fiable et conservées lors des mises à jour, avec réalignement automatique du démarrage Windows si le chemin d'installation change.
+- **Lisibilité accrue dans *The Well of Souls*** : les choix d'affixes longs peuvent s'afficher sur deux lignes, avec des badges de palier propres (`P` / `S` ou `P1` / `S1` sans `?`) accompagnés d'une infobulle explicative lorsque le mod ne comporte pas de paliers multiples.
+- **Évaluation plus pertinente des joyaux *Time-Lost*** : le poids des choix révélés reflète désormais l'effet réel du mod (par exemple, un bonus aux dégâts critiques passe nettement devant un effet utilitaire de flasque de mana ou un mod de niche sur les pièges/hazards).
+- Mise à jour de la présentation et des captures d'écran de la page principale.
+
+### Corrections
+- **Lecture complète des choix sur 2 ou 3 lignes dans *The Well of Souls*** : les premières lignes larges (telles que *Notable Passive Skills in Radius also grant…*) ne sont plus tronquées, ce qui évite les valeurs manquantes, les choix marqués *Non mappé Trade2* et les fausses correspondances vers des mods génériques de pièges ou de flasques.
+- **Protection contre les textes non reconnus** : un contenu copié qui ne correspond pas à un objet Path of Exile 2 est immédiatement écarté avec un message clair, sans lancer de recherche Trade2 inutile.
+- L'ouverture depuis l'icône de la zone de notification ne déclenche plus de lecture du presse-papiers ; celle-ci reste réservée à `Alt + E`.
+
 ## v1.6.0
 
 ### Nouveautés
