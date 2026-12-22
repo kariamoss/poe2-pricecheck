@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "poe2-local-pricecheck-overlay"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",

@@ -172,7 +172,7 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.7.0';
+    return '1.8.0';
   }
 }
 

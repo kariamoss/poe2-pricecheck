@@ -2,6 +2,22 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.8.0
+
+### Nouveautés
+- **Interface bilingue Anglais / Français** : l'overlay s'adapte automatiquement à la langue du système au démarrage, avec un sélecteur **Language / Langue** (`Auto` / `English` / `Français`) tout en haut des réglages permettant de basculer à chaud sans redémarrer (menu de la zone de notification et fenêtre d'aperçu inclus).
+
+### Améliorations
+- **Lisibilité renforcée par défaut** : la nouvelle échelle `100%` reprend l'ancien rendu `115%`, avec une fenêtre principale élargie et les paliers `85%`, `100%`, `115%` et `130%` ajustables dans les réglages (les anciennes préférences d'échelle sont converties automatiquement).
+- **Fiche dédiée à la *Divine Orb*** : affiche un bandeau **REF** *Étalon du marché* avec sa vraie courbe 7 jours face à l'Exalted Orb et son évolution face au *Mirror of Kalandra* (ou *Hinekora's Lock*), au lieu d'un ratio fixe face à elle-même.
+- **Refonte des 3 stratégies d'Offres Live** chez Alva / Ange, classées de la plus rapide à la plus patiente :
+  - **Achat direct** : exécution immédiate au meilleur ratio disponible.
+  - **Offre court terme** : ignore les petites offres négligeables en tête de file pour se placer devant la vraie concurrence.
+  - **Offre long terme** : se place juste devant le principal mur de stock lorsqu'un gain suffisant est disponible plus bas.
+
+### Corrections
+- Meilleure détection des offres entières sur les paliers profonds très serrés dans les Offres Live.
+
 ## v1.7.0
 
 ### Nouveautés
