@@ -9,8 +9,9 @@ import {
   type InspectorUpdatePayload,
 } from './adapters/tauri-win32.js';
 import { ListingInspector } from './components/ListingInspector.js';
+import { I18nProvider } from './i18n/index.js';
 
-const BASE_INSPECTOR_WIDTH = 384;
+const BASE_INSPECTOR_WIDTH = 442;
 
 function measurePartHeight(el: HTMLElement | null): number {
   if (!el) return 0;
@@ -183,20 +184,22 @@ export function InspectorWindowApp() {
         void emitInspectorHover(false);
       }}
     >
-      <ListingInspector
-        group={payload.group}
-        index={index}
-        {...(payload.currentItem ? { currentItem: payload.currentItem } : {})}
-        {...(payload.currentRanking ? { currentRanking: payload.currentRanking } : {})}
-        {...(currentModComparison ? { modComparison: currentModComparison } : {})}
-        {...(payload.staticData ? { staticData: payload.staticData } : {})}
-        standaloneWindow
-        onChangeIndex={setIndex}
-        onCopyPrice={(note) => {
-          void copyTextToClipboard(note);
-        }}
-        onClose={handleClose}
-      />
+      <I18nProvider languageSetting={payload.locale ?? 'auto'}>
+        <ListingInspector
+          group={payload.group}
+          index={index}
+          {...(payload.currentItem ? { currentItem: payload.currentItem } : {})}
+          {...(payload.currentRanking ? { currentRanking: payload.currentRanking } : {})}
+          {...(currentModComparison ? { modComparison: currentModComparison } : {})}
+          {...(payload.staticData ? { staticData: payload.staticData } : {})}
+          standaloneWindow
+          onChangeIndex={setIndex}
+          onCopyPrice={(note) => {
+            void copyTextToClipboard(note);
+          }}
+          onClose={handleClose}
+        />
+      </I18nProvider>
     </div>
   );
 }

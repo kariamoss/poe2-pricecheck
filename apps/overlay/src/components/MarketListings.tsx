@@ -5,6 +5,7 @@ import {
   formatCurrencyAmount,
   type PriceGroup,
 } from '../utils/filter-state.js';
+import { useI18n } from '../i18n/index.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { AlertTriangleIcon, CheckIcon, CopyIcon, EyeIcon } from './Icons.js';
 
@@ -44,6 +45,7 @@ export function MarketListings({
   onLeaveInspectTrigger,
   onCopyPrice,
 }: MarketListingsProps) {
+  const { t, locale } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
@@ -67,30 +69,33 @@ export function MarketListings({
   return (
     <section className="market-section">
       <div className="market-header">
-        <span className="market-title">Marché</span>
+        <span className="market-title">{t('market.title')}</span>
         <span className="market-meta mono">
-          {groups.length > 0 ? `${groups.length} paliers` : '0 offre'} · {totalHits} total
+          {groups.length > 0
+            ? groups.length === 1
+              ? t('market.tierCountOne', { count: groups.length })
+              : t('market.tiersCount', { count: groups.length })
+            : t('market.noOffersCount')}{' '}
+          · {t('market.totalCount', { count: totalHits })}
         </span>
       </div>
       <div className="poe-divider" />
 
       {groups.length === 0 ? (
-        <div className="market-empty">
-          Aucune offre avec ces filtres — essayez -10% ou retirez un affixe.
-        </div>
+        <div className="market-empty">{t('market.empty')}</div>
       ) : (
         <>
           <div className="market-list" role="list">
             {visibleGroups.map((group) => {
-              const ageText = formatAgeRange(group.minAgeHours, group.maxAgeHours);
+              const ageText = formatAgeRange(group.minAgeHours, group.maxAgeHours, locale);
               const isInspected = inspectedGroupKey === group.key;
               const isCopied = copiedKey === group.key;
               const isMedian = medianGroupKey === group.key;
               const volumePct = Math.min(100, Math.round((group.count / totalDisplayedCount) * 100));
               const rowTooltip = group.isUnderpricedAnomaly
-                ? "Offre isolée fortement sous-cotée (> 2h) — vérifiez avec l'aperçu 👁"
+                ? t('market.underpricedTooltip')
                 : isMedian
-                  ? "Palier correspondant à l'estimation médiane"
+                  ? t('market.medianTooltip')
                   : undefined;
 
               return (
@@ -112,9 +117,13 @@ export function MarketListings({
                   <div className="market-row-left">
                     <span
                       className={`group-count mono ${group.count > 1 ? 'group-count-multi' : ''}`}
-                      title={`${group.count} offre${group.count > 1 ? 's' : ''} à ce prix`}
+                      title={
+                        group.count === 1
+                          ? t('market.countTooltipOne', { count: group.count })
+                          : t('market.countTooltip', { count: group.count })
+                      }
                     >
-                      ×{group.count}
+                      x{group.count}
                     </span>
                     <span className="group-price-wrap">
                       <CurrencyIcon
@@ -134,8 +143,8 @@ export function MarketListings({
                     {group.isSingleSellerCluster && (
                       <span
                         className="market-seller-warn"
-                        title="Toutes ces offres viennent du même vendeur (price-fixer potentiel)"
-                        aria-label="Toutes ces offres viennent du même vendeur (price-fixer potentiel)"
+                        title={t('market.sameSellerWarn')}
+                        aria-label={t('market.sameSellerWarn')}
                       >
                         <AlertTriangleIcon size={12} />
                       </span>
@@ -143,7 +152,7 @@ export function MarketListings({
                   </div>
 
                   <div className="market-row-right">
-                    <span className="group-age mono" title={`Âge des offres : ${ageText}`}>
+                    <span className="group-age mono" title={t('market.ageTooltip', { age: ageText })}>
                       <span className={`fresh-dot fresh-${group.freshness}`} />
                       {ageText}
                     </span>
@@ -152,8 +161,8 @@ export function MarketListings({
                       type="button"
                       className={`row-icon-btn ${isCopied ? 'row-icon-btn-ok' : ''}`}
                       onClick={() => handleCopy(group)}
-                      title={`Copier "${group.boNote}" (tag de prix coffre, distinct du whisper)`}
-                      aria-label={`Copier ${group.boNote}`}
+                      title={t('market.copyBoTitle', { note: group.boNote })}
+                      aria-label={t('estimate.copyNoteTitle', { note: group.boNote })}
                     >
                       {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                     </button>
@@ -166,8 +175,12 @@ export function MarketListings({
                         onHoverInspectGroup?.(group, computeRowAnchorOffset(e.currentTarget))
                       }
                       onMouseLeave={() => onLeaveInspectTrigger?.()}
-                      title={`Inspecter ${group.count > 1 ? `les ${group.count} objets` : "l'objet"} en vente`}
-                      aria-label="Inspecter l'objet en vente"
+                      title={
+                        group.count > 1
+                          ? t('market.inspectTitle', { count: group.count })
+                          : t('market.inspectTitleOne')
+                      }
+                      aria-label={t('market.inspectTitleOne')}
                     >
                       <EyeIcon size={14} />
                     </button>
@@ -188,8 +201,8 @@ export function MarketListings({
                     onClick={() => setExpanded((prev) => !prev)}
                   >
                     {expanded
-                      ? 'Réduire'
-                      : `Afficher les ${groups.length} paliers (+${hiddenCount})`}
+                      ? t('market.collapse')
+                      : t('market.expandAll', { total: groups.length, hidden: hiddenCount })}
                   </button>
                 )}
                 {remainingCount > 0 && onLoadMore && (
@@ -198,11 +211,11 @@ export function MarketListings({
                     className="market-expand-btn market-load-more-btn"
                     disabled={isLoadingMore}
                     onClick={onLoadMore}
-                    title="Interroger /api/trade2/fetch pour charger le lot suivant (1 requête fetch)"
+                    title={t('market.loadMoreTitle')}
                   >
                     {isLoadingMore
-                      ? 'Chargement…'
-                      : `Charger +${Math.min(10, remainingCount)} offres`}
+                      ? t('common.loading')
+                      : t('market.loadMore', { count: Math.min(10, remainingCount) })}
                   </button>
                 )}
               </div>

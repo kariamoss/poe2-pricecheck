@@ -50,6 +50,7 @@ import {
   setAutostartEnabled,
   setOnboardingActive,
   setPinned,
+  setTrayLocale,
   setTrayUpdateAvailable,
   showOnboardingCentered,
   type CursorOcrPayload,
@@ -92,7 +93,15 @@ import {
   type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
 import { UpdateService, type UpdateState } from './update-service.js';
-import { DEFAULT_USER_SETTINGS, type UserSettings } from './services/user-settings.js';
+import { DEFAULT_USER_SETTINGS, type LanguageSetting, type UserSettings } from './services/user-settings.js';
+import {
+  I18nProvider,
+  resolveLocale,
+  translate,
+  type Locale,
+  type TranslationKey,
+  type TranslationParams,
+} from './i18n/index.js';
 import {
   applySelectionPreset,
   applyTolerancePreset,
@@ -121,7 +130,7 @@ import {
   type WellOfSoulsUiState,
 } from './utils/item-history.js';
 
-const BASE_OVERLAY_WIDTH = 520;
+const BASE_OVERLAY_WIDTH = 600;
 
 function formatCachedPriceForRecombinator(outcome: PricecheckOutcome): {
   displayPrice: string;
@@ -157,34 +166,34 @@ function buildRecombinatorSide(outcome: PricecheckOutcome): RecombinatorItemSide
   };
 }
 
-function formatErrorMessage(err: unknown): { title: string; detail: string } {
+function formatErrorMessage(err: unknown, locale: Locale): { title: string; detail: string } {
   if (err instanceof InvalidPoE2ItemError) {
     return {
-      title: 'Contenu non reconnu',
+      title: translate(locale, 'error.invalidItemTitle'),
       detail: err.message,
     };
   }
   if (err instanceof RateLimitExceededError) {
     const secs = Math.max(1, Math.ceil(err.retryAfterMs / 1000));
     return {
-      title: 'Limite de requêtes Trade2 (Rate-Limit)',
-      detail: `Patientez ~${secs} s avant une nouvelle recherche (${err.policy}).`,
+      title: translate(locale, 'error.rateLimitTitle'),
+      detail: translate(locale, 'error.rateLimitDetail', { secs, policy: err.policy }),
     };
   }
   if (err instanceof TradeClientError) {
     return {
-      title: `Erreur API Trade2 (HTTP ${err.status ?? '?'})`,
+      title: translate(locale, 'error.apiTitle', { status: err.status ?? '?' }),
       detail: err.message,
     };
   }
   if (err instanceof Error) {
     return {
-      title: 'Erreur lors du pricecheck',
+      title: translate(locale, 'error.pricecheckTitle'),
       detail: err.message,
     };
   }
   return {
-    title: 'Erreur inattendue',
+    title: translate(locale, 'error.unexpectedTitle'),
     detail: String(err),
   };
 }
@@ -192,9 +201,17 @@ function formatErrorMessage(err: unknown): { title: string; detail: string } {
 export function App() {
   const [cacheState, setCacheState] = useState<FooterCacheState>({
     status: 'loading',
-    message: 'Chargement des caches…',
+    message: translate(resolveLocale(DEFAULT_USER_SETTINGS.language), 'footer.loadingCaches'),
   });
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
+  const activeLocale = useMemo<Locale>(
+    () => resolveLocale(settings.language),
+    [settings.language],
+  );
+  const t = useCallback(
+    (key: TranslationKey, params?: TranslationParams) => translate(activeLocale, key, params),
+    [activeLocale],
+  );
   const [activeMetaWeights, setActiveMetaWeights] = useState<MetaWeights>(BUNDLED_META_WEIGHTS);
   const [rateLimit, setRateLimit] = useState<RateLimitSnapshot>({
     searchUtilization: 0,
@@ -237,7 +254,11 @@ export function App() {
   const [wellOfSouls, setWellOfSouls] = useState<WellOfSoulsUiState | null>(null);
   const [ritualState, setRitualState] = useState<RitualUiState | null>(null);
   const [lockedWellRect, setLockedWellRect] = useState<WindowRect | null>(null);
-  const [errorBanner, setErrorBanner] = useState<{ title: string; detail: string } | null>(null);
+  const [errorBanner, setErrorBanner] = useState<{
+    title: string;
+    detail: string;
+    kind?: 'capture-failed';
+  } | null>(null);
   const [history, setHistory] = useState<ItemHistoryEntry[]>([]);
   const [historyIndex, setHistoryIndex] = useState(0);
 
@@ -327,11 +348,33 @@ export function App() {
   const bodyInnerRef = useRef<HTMLDivElement | null>(null);
   const footerWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Apply UI scale and font style theme on root
+  // Apply UI scale, font style theme, and locale synchronization across services & Rust tray
   useEffect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(settings.uiScale));
     document.documentElement.setAttribute('data-font-style', settings.fontStyle);
   }, [settings.fontStyle, settings.uiScale]);
+
+  useEffect(() => {
+    pricecheckService.setLocale(activeLocale);
+    updateServiceRef.current?.setLocale(activeLocale);
+    void setTrayLocale(activeLocale);
+  }, [activeLocale]);
+
+  const handleChangeLanguageSetting = useCallback((next: LanguageSetting) => {
+    const nextLocale = resolveLocale(next);
+    pricecheckService.setLocale(nextLocale);
+    updateServiceRef.current?.setLocale(nextLocale);
+    void setTrayLocale(nextLocale);
+    setSettings((prev) => ({ ...prev, language: next }));
+    void pricecheckService
+      .updateSettings({ ...settingsRef.current, language: next })
+      .then((res) => {
+        setSettings((prev) => ({ ...prev, language: res.settings.language }));
+      })
+      .catch(() => {
+        // Keep optimistic language selection in memory
+      });
+  }, []);
 
   const syncOutcomeToControls = useCallback(
     (
@@ -352,6 +395,7 @@ export function App() {
             result.ranking,
             result.ladder.appliedFilters,
             result.searchParams.fuzzyPct,
+            resolveLocale(settingsRef.current.language),
           ),
       );
       setActiveSelection(selection);
@@ -402,9 +446,10 @@ export function App() {
     if (forceRefresh) {
       setConverterOpen(false);
     }
+    const loc = resolveLocale(settingsRef.current.language);
     setCacheState({
       status: 'loading',
-      message: forceRefresh ? 'Synchronisation…' : 'Chargement…',
+      message: translate(loc, forceRefresh ? 'footer.syncing' : 'footer.loading'),
     });
     try {
       const snapshot = await pricecheckService.initialize(forceRefresh);
@@ -427,7 +472,7 @@ export function App() {
         }
       }
     } catch (err) {
-      const formatted = formatErrorMessage(err);
+      const formatted = formatErrorMessage(err, resolveLocale(settingsRef.current.language));
       setCacheState({ status: 'error', message: formatted.detail });
 
       if (!forceRefresh && !skipOnboardingAutoShow && !initialOnboardingCheckedRef.current) {
@@ -652,6 +697,7 @@ export function App() {
                 info.ranking,
                 info.plannedFilters,
                 info.searchParams.fuzzyPct,
+                resolveLocale(settingsRef.current.language),
               );
               const step1Tolerance = fuzzyPctToTolerancePreset(info.searchParams.fuzzyPct);
               setProvisionalEstimate(info.provisionalEstimate ?? null);
@@ -711,6 +757,7 @@ export function App() {
           result.ranking,
           result.ladder.appliedFilters,
           result.searchParams.fuzzyPct,
+          resolveLocale(settingsRef.current.language),
         );
         const initialTolerance = fuzzyPctToTolerancePreset(result.searchParams.fuzzyPct);
         const initialClipboardRitual: RitualUiState | null = clipboardRitual
@@ -857,7 +904,7 @@ export function App() {
         setSearchReadyInfo(null);
         lockWellAnchor(null);
         setRateLimit(pricecheckService.getRateLimitSnapshot());
-        setErrorBanner(formatErrorMessage(err));
+        setErrorBanner(formatErrorMessage(err, resolveLocale(settingsRef.current.language)));
       } finally {
         if (requestIdRef.current === reqId) {
           setIsPricing(false);
@@ -998,7 +1045,7 @@ export function App() {
         if (isAbortError(err) || requestIdRef.current !== reqId) {
           return;
         }
-        const formatted = formatErrorMessage(err);
+        const formatted = formatErrorMessage(err, resolveLocale(settingsRef.current.language));
         setSearchPhase('idle');
         setProvisionalEstimate(null);
         setSearchReadyInfo(null);
@@ -1074,7 +1121,7 @@ export function App() {
     } catch (err) {
       if (!isAbortError(err) && requestIdRef.current === reqId) {
         setRateLimit(pricecheckService.getRateLimitSnapshot());
-        setErrorBanner(formatErrorMessage(err));
+        setErrorBanner(formatErrorMessage(err, resolveLocale(settingsRef.current.language)));
       }
     } finally {
       if (requestIdRef.current === reqId) {
@@ -1113,14 +1160,18 @@ export function App() {
         return;
       }
       if (!scan.detected) {
+        const loc = resolveLocale(settingsRef.current.language);
         const ocrSummary =
           scan.rawOcrLines.length > 0
-            ? `Lignes OCR (${scan.rawOcrLines.length}) : ${scan.rawOcrLines
-                .slice(0, 6)
-                .map((l) => `[${l.yRatio.toFixed(2)}] ${l.text}`)
-                .join(' · ')}`
-            : 'Aucune ligne OCR détectée dans la zone Well of Souls.';
-        const reasonMsg = scan.reason ?? 'Panneau Well of Souls non détecté à l’écran.';
+            ? translate(loc, 'well.ocrLinesSummary', {
+                count: scan.rawOcrLines.length,
+                lines: scan.rawOcrLines
+                  .slice(0, 6)
+                  .map((l) => `[${l.yRatio.toFixed(2)}] ${l.text}`)
+                  .join(' · '),
+              })
+            : translate(loc, 'well.noLines');
+        const reasonMsg = scan.reason ?? translate(loc, 'well.panelNotDetected');
         const failedState: WellOfSoulsUiState = {
           scanning: false,
           detected: false,
@@ -1499,7 +1550,7 @@ export function App() {
         }
       } catch (err) {
         if (requestIdRef.current === reqId) {
-          setErrorBanner(formatErrorMessage(err));
+          setErrorBanner(formatErrorMessage(err, resolveLocale(settingsRef.current.language)));
         }
       } finally {
         if (requestIdRef.current === reqId) {
@@ -1634,6 +1685,7 @@ export function App() {
           nextRanking,
           initialApplied,
           res.settings.defaultFuzzyPct,
+          resolveLocale(res.settings.language),
         );
         const nextTol = fuzzyPctToTolerancePreset(res.settings.defaultFuzzyPct);
         setOutcome((prev) => (prev ? { ...prev, ranking: nextRanking } : prev));
@@ -1688,6 +1740,7 @@ export function App() {
           nextRanking,
           initialApplied,
           settings.defaultFuzzyPct,
+          resolveLocale(settingsRef.current.language),
         );
         setFilterRows(nextRows);
         setIsDirty(true);
@@ -1798,9 +1851,11 @@ export function App() {
         ...(mainModsTopLogical !== undefined ? { mainModsTopLogical } : {}),
         uiScale: settings.uiScale,
         fontStyle: settings.fontStyle,
+        locale: activeLocale,
       });
     },
     [
+      activeLocale,
       activeMetaWeights,
       activeStaticDataForInspector,
       cancelCloseInspector,
@@ -1875,11 +1930,11 @@ export function App() {
   }, [cancelCloseInspector, scheduleCloseInspector]);
 
   const recombinatorItemA = useMemo<RecombinatorItemSide | null>(() => {
-    if (!outcome || !isRecombinatorItemEligible(outcome.item).eligible) {
+    if (!outcome || !isRecombinatorItemEligible(outcome.item, activeLocale).eligible) {
       return null;
     }
     return buildRecombinatorSide(outcome);
-  }, [outcome]);
+  }, [activeLocale, outcome]);
 
   const recombinatorPartners = useMemo<RecombinatorItemSide[]>(() => {
     if (!outcome || !recombinatorItemA) {
@@ -1898,13 +1953,16 @@ export function App() {
       if (seenFps.has(entryFp)) {
         continue;
       }
-      if (checkRecombinatorCompatibility(outcome.item, entry.outcome.item).compatible) {
+      if (
+        checkRecombinatorCompatibility(outcome.item, entry.outcome.item, undefined, activeLocale)
+          .compatible
+      ) {
         seenFps.add(entryFp);
         list.push(buildRecombinatorSide(entry.outcome));
       }
     }
     return list;
-  }, [history, historyIndex, outcome, recombinatorItemA]);
+  }, [activeLocale, history, historyIndex, outcome, recombinatorItemA]);
 
   const recombinatorTarget = useMemo(() => {
     const firstPartner = recombinatorPartners[0];
@@ -2153,11 +2211,11 @@ export function App() {
               setInspectedPinned(false);
               setFilterRows([]);
               setIsPricing(false);
+              const loc = resolveLocale(settingsRef.current.language);
               setErrorBanner({
-                title: 'Capture impossible',
-                detail:
-                  payload.capture.error ??
-                  "Aucun texte d'item détecté. Recherchez une currency Exchange ci-dessous :",
+                kind: 'capture-failed',
+                title: translate(loc, 'error.captureTitle'),
+                detail: payload.capture.error ?? translate(loc, 'error.captureDetail'),
               });
             };
 
@@ -2413,7 +2471,7 @@ export function App() {
       if (!bootDecision.runNetworkBootNow) {
         setCacheState({
           status: 'loading',
-          message: 'En veille (en attente de PoE2)…',
+          message: translate(resolveLocale(localSettings.language), 'footer.standby'),
         });
         return;
       }
@@ -2498,8 +2556,9 @@ export function App() {
   );
 
   const affixBalance = useMemo(
-    () => (outcome ? computeAffixBalance(outcome.item, outcome.ranking.rankedMods) : null),
-    [outcome],
+    () =>
+      outcome ? computeAffixBalance(outcome.item, outcome.ranking.rankedMods, activeLocale) : null,
+    [activeLocale, outcome],
   );
   const isWellPanelActive = Boolean(wellOfSouls && (wellOfSouls.detected || wellOfSouls.scanning));
   const showDetailedAffixBar = settings.showDetailedAffixBar || isWellPanelActive;
@@ -2547,12 +2606,16 @@ export function App() {
     ? `${liveOrderbook.wantCurrency?.name ?? 'I WANT'} <-> ${liveOrderbook.haveCurrency?.name ?? 'I HAVE'}`
     : undefined;
   const frameRaritySlug = exchangeOpen || orderbookOpen || isHomeMode ? 'currency' : cardRaritySlug;
-  const exchangeTabLabel = 'Compagnon Alva / Ange · Alt+C';
+  const exchangeTabLabel = t('header.exchangeSubtitleDefault');
   const exchangeBackLabel = outcome?.item
     ? outcome.item.name || outcome.item.typeLine
     : undefined;
 
   return (
+    <I18nProvider
+      languageSetting={settings.language}
+      onChangeLanguageSetting={handleChangeLanguageSetting}
+    >
     <div className="overlay-shell" ref={shellRef}>
       <div
         className={`overlay-card poe-frame-${frameRaritySlug} ${isPinned ? 'overlay-card-pinned' : ''}`}
@@ -2630,8 +2693,8 @@ export function App() {
 
               {elevation?.mismatch && (
                 <div className="banner banner-warn">
-                  <div className="banner-title">Avertissement UAC / UIPI</div>
-                  <div>{elevation.message}</div>
+                  <div className="banner-title">{t('error.uacTitle')}</div>
+                  <div>{activeLocale === 'fr' && elevation.message ? elevation.message : t('error.uacDetail')}</div>
                 </div>
               )}
 
@@ -2639,12 +2702,12 @@ export function App() {
                 <div className="banner banner-error">
                   <div className="banner-title">{errorBanner.title}</div>
                   <div>{errorBanner.detail}</div>
-                  {errorBanner.title === 'Capture impossible' && (
+                  {errorBanner.kind === 'capture-failed' && (
                     <div className="error-quick-search-wrap">
                       <CurrencyQuickSearch
                         rates={activeRatesForSearch}
                         staticData={activeStaticData}
-                        placeholder="Rechercher une currency (ex. Exalted, Fracturing, Omen…)"
+                        placeholder={t('error.captureSearchPlaceholder')}
                         onSelect={(entry) => void handleSelectCurrencyQuick(entry)}
                       />
                       {failedOcrDebug && failedOcrDebug.lines.length > 0 && (() => {
@@ -2671,8 +2734,8 @@ export function App() {
                                 aria-expanded={showFailedOcrDebug}
                               >
                                 {showFailedOcrDebug
-                                  ? 'Masquer Details OCR'
-                                  : `Details OCR (${failedOcrDebug.lines.length} segments)`}
+                                  ? t('obc.hideOcrDebug')
+                                  : t('obc.showOcrDebug', { count: failedOcrDebug.lines.length })}
                               </button>
                               {showFailedOcrDebug && (
                                 <button
@@ -2684,7 +2747,7 @@ export function App() {
                                     window.setTimeout(() => setCopiedFailedOcrFlash(false), 1200);
                                   }}
                                 >
-                                  {copiedFailedOcrFlash ? 'Copie' : 'Copier'}
+                                  {copiedFailedOcrFlash ? t('common.copied') : t('common.copy')}
                                 </button>
                               )}
                             </div>
@@ -2710,7 +2773,7 @@ export function App() {
               {!onboardingOpen && !exchangeOpen && !orderbookOpen && isPricing && !outcome && (
                 <div className="loading-panel">
                   <span className="loading-spinner" />
-                  <span>Analyse et interrogation de Trade2…</span>
+                  <span>{t('footer.analyzingTrade2')}</span>
                 </div>
               )}
 
@@ -3020,5 +3083,6 @@ export function App() {
         </div>
       </div>
     </div>
+    </I18nProvider>
   );
 }

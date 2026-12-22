@@ -152,13 +152,13 @@ function formatModExplanationTooltip(
     );
   }
   if (explanation.lowTierCapApplied !== undefined) {
-    parts.push(`Plafond T6+ (${explanation.lowTierCapApplied})`);
+    parts.push(`T6+ cap (${explanation.lowTierCapApplied})`);
   }
   if (explanation.synergyDelta !== undefined && Math.abs(explanation.synergyDelta) >= 0.05) {
     const sign = explanation.synergyDelta >= 0 ? '+' : '';
     const label = explanation.synergyReason
       ? `${explanation.synergyReason} (${sign}${explanation.synergyDelta.toFixed(2)})`
-      : `Synergie ${sign}${explanation.synergyDelta.toFixed(2)}`;
+      : `Synergy ${sign}${explanation.synergyDelta.toFixed(2)}`;
     parts.push(label);
   }
   return parts.join(' · ');
@@ -272,7 +272,9 @@ export function buildInitialFilterRows(
   ranking: ItemRankingResult,
   appliedFilters: Array<{ id: string; candidateId?: string; min?: number; max?: number; option?: string }>,
   fuzzyPct: number,
+  locale: 'en' | 'fr' = 'en',
 ): FilterRow[] {
+  const isFr = locale === 'fr';
   const rows: FilterRow[] = [];
   const appliedById = new Map<string, { min?: number; max?: number; option?: string }>();
   for (const f of appliedFilters) {
@@ -354,7 +356,9 @@ export function buildInitialFilterRows(
     };
     if (ranked) {
       row.score = ranked.score;
-      row.scoreTooltip = `Score ${ranked.score.toFixed(1)} · Propriété agrégée (${displayVal})`;
+      row.scoreTooltip = isFr
+        ? `Score ${ranked.score.toFixed(1)} · Propriété agrégée (${displayVal})`
+        : `Score ${ranked.score.toFixed(1)} · Aggregated property (${displayVal})`;
       row.sourceModIds = ranked.sourceModIds;
     } else if (link) {
       row.sourceModIds = link.sourceModIds;
@@ -370,14 +374,16 @@ export function buildInitialFilterRows(
       id: 'req.lvl',
       group: 'req',
       label: 'Req. Level',
-      displayValue: `≤ ${item.requirements.level}`,
+      displayValue: `<= ${item.requirements.level}`,
       rawValue: item.requirements.level,
       isMaxOnly: true,
       enabled: appliedReq !== undefined,
       selectable: true,
       min: '',
       max: String(appliedReq?.max ?? item.requirements.level),
-      scoreTooltip: 'Filtre sur le niveau requis maximum (utile en leveling)',
+      scoreTooltip: isFr
+        ? 'Filtre sur le niveau requis maximum (utile en leveling)'
+        : 'Maximum required level filter (useful for leveling)',
     });
   }
 
@@ -398,7 +404,9 @@ export function buildInitialFilterRows(
         selectable: true,
         min: '',
         max: '',
-        scoreTooltip: `Filtre Trade2 sur la base exacte (${baseDisplay})`,
+        scoreTooltip: isFr
+          ? `Filtre Trade2 sur la base exacte (${baseDisplay})`
+          : `Trade2 exact base type filter (${baseDisplay})`,
       });
     }
 
@@ -415,7 +423,9 @@ export function buildInitialFilterRows(
         selectable: true,
         min: formatNumInput(appliedIlvl?.min ?? item.itemLevel),
         max: formatNumInput(appliedIlvl?.max),
-        scoreTooltip: "Filtre Trade2 sur l'Item Level minimum (tiers de mods / craft)",
+        scoreTooltip: isFr
+          ? "Filtre Trade2 sur l'Item Level minimum (tiers de mods / craft)"
+          : 'Trade2 minimum Item Level filter (mod tiers / crafting)',
       });
     }
 
@@ -426,14 +436,14 @@ export function buildInitialFilterRows(
       rowKey: 'type:rarity',
       id: 'type.rarity',
       group: 'type',
-      label: 'Rareté',
+      label: isFr ? 'Rareté' : 'Rarity',
       displayValue: currentRarity,
       optionValue: currentRarity,
       enabled: false,
       selectable: false,
       min: '',
       max: '',
-      scoreTooltip: 'Filtre de rareté',
+      scoreTooltip: isFr ? 'Filtre de rareté' : 'Rarity filter',
     });
   }
 
@@ -520,7 +530,9 @@ export function buildInitialFilterRows(
     if (ranked) {
       row.score = ranked.score;
       row.scoreTooltip = !statId
-        ? 'Stat non reconnue par Trade2'
+        ? isFr
+          ? 'Stat non reconnue par Trade2'
+          : 'Stat not recognized by Trade2'
         : formatModExplanationTooltip(ranked.score, ranked.explanation);
       if (ranked.explanation.synergyDelta !== undefined) {
         row.synergyDelta = ranked.explanation.synergyDelta;
@@ -532,9 +544,11 @@ export function buildInitialFilterRows(
         row.synergyKind = ranked.explanation.synergyKind;
       }
     } else if (mod.unrevealed) {
-      row.scoreTooltip = 'Mod Desecrated non révélé';
+      row.scoreTooltip = isFr ? 'Mod Desecrated non révélé' : 'Unrevealed Desecrated mod';
     } else if (!statId) {
-      row.scoreTooltip = 'Stat non reconnue par Trade2';
+      row.scoreTooltip = isFr
+        ? 'Stat non reconnue par Trade2'
+        : 'Stat not recognized by Trade2';
     } else {
       row.scoreTooltip = `${mod.section}`;
     }
@@ -574,8 +588,10 @@ export function buildInitialFilterRows(
         selectable: true,
         min: formatNumInput(appliedEmptyPref?.min ?? n),
         max: formatNumInput(appliedEmptyPref?.max),
-        badge: { text: 'Vide', variant: 'prefix' },
-        scoreTooltip: 'Filtre Trade2 : nombre minimum de préfixes vides (pseudo_number_of_empty_prefix_mods)',
+        badge: { text: isFr ? 'Vide' : 'Empty', variant: 'prefix' },
+        scoreTooltip: isFr
+          ? 'Filtre Trade2 : nombre minimum de préfixes vides (pseudo_number_of_empty_prefix_mods)'
+          : 'Trade2 filter: minimum empty prefixes (pseudo_number_of_empty_prefix_mods)',
       });
     }
     if (item.affixCounts.emptySuffixes > 0) {
@@ -591,8 +607,10 @@ export function buildInitialFilterRows(
         selectable: true,
         min: formatNumInput(appliedEmptySuff?.min ?? n),
         max: formatNumInput(appliedEmptySuff?.max),
-        badge: { text: 'Vide', variant: 'suffix' },
-        scoreTooltip: 'Filtre Trade2 : nombre minimum de suffixes vides (pseudo_number_of_empty_suffix_mods)',
+        badge: { text: isFr ? 'Vide' : 'Empty', variant: 'suffix' },
+        scoreTooltip: isFr
+          ? 'Filtre Trade2 : nombre minimum de suffixes vides (pseudo_number_of_empty_suffix_mods)'
+          : 'Trade2 filter: minimum empty suffixes (pseudo_number_of_empty_suffix_mods)',
       });
     }
   }
@@ -649,29 +667,54 @@ export function fuzzyPctToTolerancePreset(fuzzyPct: number): TolerancePresetKind
   return null;
 }
 
-const PARENT_INCLUDED_BADGE_LABELS: Record<string, string> = {
-  PDPS: '→ pDPS',
-  EDPS: '→ eDPS',
-  DPS: '→ DPS',
-  AttacksPerSecond: '→ APS',
-  CriticalStrikeChance: '→ Crit',
-  Armour: '→ Armour',
-  EvasionRating: '→ Evasion',
-  EnergyShield: '→ ES',
-  Ward: '→ Ward',
-  Spirit: '→ Spirit',
-  'pseudo.pseudo_total_elemental_resistance': '→ Rés.',
-  'pseudo.pseudo_total_chaos_resistance': '→ Chaos',
-  'pseudo.pseudo_total_life': '→ Vie',
-  'pseudo.pseudo_total_mana': '→ Mana',
-  'pseudo.pseudo_total_attributes': '→ Attr.',
-  'pseudo.pseudo_increased_movement_speed': '→ Vit.',
-  'pseudo.pseudo_increased_item_found_rarity': '→ Rareté',
-  'pseudo.pseudo_adds_physical_damage_to_attacks': '→ Dégâts Phys.',
-  'pseudo.pseudo_adds_elemental_damage_to_attacks': '→ Dégâts Élem.',
-  'pseudo.pseudo_adds_damage_to_attacks': '→ Dégâts Att.',
-  'pseudo.pseudo_increased_elemental_spell_damage': '→ Sorts',
-  'pseudo.pseudo_increased_chaos_spell_damage': '→ Sorts Chaos',
+const PARENT_INCLUDED_BADGE_LABELS_FR: Record<string, string> = {
+  PDPS: '-> pDPS',
+  EDPS: '-> eDPS',
+  DPS: '-> DPS',
+  AttacksPerSecond: '-> APS',
+  CriticalStrikeChance: '-> Crit',
+  Armour: '-> Armour',
+  EvasionRating: '-> Evasion',
+  EnergyShield: '-> ES',
+  Ward: '-> Ward',
+  Spirit: '-> Spirit',
+  'pseudo.pseudo_total_elemental_resistance': '-> Rés.',
+  'pseudo.pseudo_total_chaos_resistance': '-> Chaos',
+  'pseudo.pseudo_total_life': '-> Vie',
+  'pseudo.pseudo_total_mana': '-> Mana',
+  'pseudo.pseudo_total_attributes': '-> Attr.',
+  'pseudo.pseudo_increased_movement_speed': '-> Vit.',
+  'pseudo.pseudo_increased_item_found_rarity': '-> Rareté',
+  'pseudo.pseudo_adds_physical_damage_to_attacks': '-> Dégâts Phys.',
+  'pseudo.pseudo_adds_elemental_damage_to_attacks': '-> Dégâts Élem.',
+  'pseudo.pseudo_adds_damage_to_attacks': '-> Dégâts Att.',
+  'pseudo.pseudo_increased_elemental_spell_damage': '-> Sorts',
+  'pseudo.pseudo_increased_chaos_spell_damage': '-> Sorts Chaos',
+};
+
+const PARENT_INCLUDED_BADGE_LABELS_EN: Record<string, string> = {
+  PDPS: '-> pDPS',
+  EDPS: '-> eDPS',
+  DPS: '-> DPS',
+  AttacksPerSecond: '-> APS',
+  CriticalStrikeChance: '-> Crit',
+  Armour: '-> Armour',
+  EvasionRating: '-> Evasion',
+  EnergyShield: '-> ES',
+  Ward: '-> Ward',
+  Spirit: '-> Spirit',
+  'pseudo.pseudo_total_elemental_resistance': '-> Res.',
+  'pseudo.pseudo_total_chaos_resistance': '-> Chaos',
+  'pseudo.pseudo_total_life': '-> Life',
+  'pseudo.pseudo_total_mana': '-> Mana',
+  'pseudo.pseudo_total_attributes': '-> Attr.',
+  'pseudo.pseudo_increased_movement_speed': '-> Move Spd',
+  'pseudo.pseudo_increased_item_found_rarity': '-> Rarity',
+  'pseudo.pseudo_adds_physical_damage_to_attacks': '-> Phys Dmg',
+  'pseudo.pseudo_adds_elemental_damage_to_attacks': '-> Ele Dmg',
+  'pseudo.pseudo_adds_damage_to_attacks': '-> Atk Dmg',
+  'pseudo.pseudo_increased_elemental_spell_damage': '-> Spells',
+  'pseudo.pseudo_increased_chaos_spell_damage': '-> Chaos Spells',
 };
 
 const LOCAL_ATTACK_SPEED_STAT_ID = 'stat_210067635';
@@ -730,7 +773,10 @@ function getParentCoveredModKeys(
  * `property` or `pseudo` filter (e.g. local %Phys / Flat Phys / AS inside active `pDPS`,
  * or elemental resistances / implicit inside active `total Elemental Resistance`).
  */
-export function getIncludedParentLabelsMap(rows: FilterRow[]): Map<string, string[]> {
+export function getIncludedParentLabelsMap(
+  rows: FilterRow[],
+  locale: 'en' | 'fr' = 'en',
+): Map<string, string[]> {
   const result = new Map<string, string[]>();
   const activeParents = rows.filter(
     (r) => r.enabled && (r.group === 'property' || r.group === 'pseudo'),
@@ -739,11 +785,13 @@ export function getIncludedParentLabelsMap(rows: FilterRow[]): Map<string, strin
     return result;
   }
 
+  const labelTable = locale === 'fr' ? PARENT_INCLUDED_BADGE_LABELS_FR : PARENT_INCLUDED_BADGE_LABELS_EN;
+  const fallbackAggregated = locale === 'fr' ? '-> Agrégé' : '-> Aggregated';
   const rowByKey = new Map(rows.map((r) => [r.rowKey, r]));
   for (const parent of activeParents) {
     const badgeLabel =
-      PARENT_INCLUDED_BADGE_LABELS[parent.id] ??
-      (parent.group === 'property' ? `→ ${parent.label}` : '→ Agrégé');
+      labelTable[parent.id] ??
+      (parent.group === 'property' ? `-> ${parent.label}` : fallbackAggregated);
     for (const modKey of getParentCoveredModKeys(parent, rows)) {
       const mr = rowByKey.get(modKey);
       if (!mr || mr.enabled) continue;
@@ -977,14 +1025,14 @@ export function formatBestCurrencyCopyNote(price: BestCurrencyResult): string {
   return formatCopyPriceNote(price.rawAmount ?? price.amount, price.currency);
 }
 
-export function formatAgeShort(ageHours: number): string {
+export function formatAgeShort(ageHours: number, locale: 'en' | 'fr' = 'en'): string {
   if (!Number.isFinite(ageHours) || ageHours < 0) return '?';
   if (ageHours < 1) return `${Math.max(1, Math.round(ageHours * 60))}m`;
   if (ageHours < 48) return `${Math.round(ageHours)}h`;
-  return `${Math.round(ageHours / 24)}j`;
+  return `${Math.round(ageHours / 24)}${locale === 'fr' ? 'j' : 'd'}`;
 }
 
-export function formatAgeExact(ageHours: number): string {
+export function formatAgeExact(ageHours: number, locale: 'en' | 'fr' = 'en'): string {
   if (!Number.isFinite(ageHours) || ageHours < 0) return '?';
   const totalMinutes = Math.round(ageHours * 60);
   if (totalMinutes < 1) return '< 1 min';
@@ -996,12 +1044,17 @@ export function formatAgeExact(ageHours: number): string {
   }
   const days = Math.floor(ageHours / 24);
   const remHours = Math.round(ageHours % 24);
-  return remHours > 0 ? `${days}j ${remHours}h` : `${days}j`;
+  const dUnit = locale === 'fr' ? 'j' : 'd';
+  return remHours > 0 ? `${days}${dUnit} ${remHours}h` : `${days}${dUnit}`;
 }
 
-export function formatAgeRange(minHours: number, maxHours: number): string {
-  const a = formatAgeShort(minHours);
-  const b = formatAgeShort(maxHours);
+export function formatAgeRange(
+  minHours: number,
+  maxHours: number,
+  locale: 'en' | 'fr' = 'en',
+): string {
+  const a = formatAgeShort(minHours, locale);
+  const b = formatAgeShort(maxHours, locale);
   return a === b ? a : `${a} – ${b}`;
 }
 

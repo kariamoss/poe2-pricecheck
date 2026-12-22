@@ -275,6 +275,7 @@ Adds 12(10-14) to 26(25-30) Physical Damage to Attacks
       client,
       queryOptions: { tradeStats: TEST_STATS },
       allowPass2: false,
+      locale: 'fr',
     });
 
     expect(client.getAuthStatus()).toBe('expired');
@@ -358,6 +359,7 @@ Item Level: 82
       league: 'Standard',
       client,
       queryOptions: { tradeStats: TEST_STATS },
+      locale: 'fr',
     });
 
     expect(client.getAuthStatus()).toBe('expired');

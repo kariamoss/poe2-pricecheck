@@ -156,16 +156,20 @@ export function formatDownloadProgressLabel(
   downloadedBytes: number,
   totalBytes: number,
   progressPct: number,
+  locale: 'en' | 'fr' = 'en',
 ): string {
+  const isFr = locale === 'fr';
+  const word = isFr ? 'Téléchargement' : 'Downloading';
+  const unit = isFr ? 'Mo' : 'MB';
   const dlMb = formatMegabytes(downloadedBytes);
   if (totalBytes > 0) {
     const totMb = formatMegabytes(totalBytes);
-    return `Téléchargement... ${progressPct}% · ${dlMb} / ${totMb} Mo`;
+    return `${word}... ${progressPct}% · ${dlMb} / ${totMb} ${unit}`;
   }
   if (downloadedBytes > 0) {
-    return `Téléchargement... ${dlMb} Mo`;
+    return `${word}... ${dlMb} ${unit}`;
   }
-  return 'Téléchargement...';
+  return `${word}...`;
 }
 
 function buildReleaseTagUrl(version: string, configuredMetaUrl?: string): string {
@@ -177,14 +181,19 @@ function buildReleaseTagUrl(version: string, configuredMetaUrl?: string): string
   return DEFAULT_GITHUB_RELEASES_URL;
 }
 
-function formatUpdaterErrorMessage(err: unknown): string {
+function formatUpdaterErrorMessage(err: unknown, locale: 'en' | 'fr' = 'en'): string {
+  const isFr = locale === 'fr';
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const trimmed = raw.trim();
   if (!trimmed) {
-    return 'Impossible de vérifier ou installer la mise à jour.';
+    return isFr
+      ? 'Impossible de vérifier ou installer la mise à jour.'
+      : 'Unable to check or install update.';
   }
   if (/pubkey|signature|public key|base64/i.test(trimmed)) {
-    return 'Vérification de signature indisponible sur cette build.';
+    return isFr
+      ? 'Vérification de signature indisponible sur cette build.'
+      : 'Signature check unavailable on this build.';
   }
   if (trimmed.length > 140) {
     return `${trimmed.slice(0, 139).trimEnd()}…`;
@@ -245,6 +254,7 @@ export class UpdateService {
   private readonly periodicIntervalMs: number;
   private readonly now: () => number;
 
+  private locale: 'en' | 'fr' = 'en';
   private state: UpdateState;
   private pendingHandle: TauriUpdateHandle | null = null;
   private readonly listeners = new Set<(state: UpdateState) => void>();
@@ -274,6 +284,10 @@ export class UpdateService {
       downloadedBytes: 0,
       totalBytes: 0,
     };
+  }
+
+  setLocale(locale: 'en' | 'fr'): void {
+    this.locale = locale;
   }
 
   getState(): UpdateState {
@@ -476,8 +490,10 @@ export class UpdateService {
 
     if (manual) {
       const errorMessage = tauriUpdaterError
-        ? formatUpdaterErrorMessage(tauriUpdaterError)
-        : 'Vérification impossible pour le moment.';
+        ? formatUpdaterErrorMessage(tauriUpdaterError, this.locale)
+        : this.locale === 'fr'
+          ? 'Vérification impossible pour le moment.'
+          : 'Unable to check for updates right now.';
       this.setState({
         status: 'error',
         currentVersion: this.currentVersion,
@@ -628,7 +644,7 @@ export class UpdateService {
         progressPct: computeProgressPct(downloadedBytes, totalBytes),
         downloadedBytes,
         totalBytes,
-        errorMessage: formatUpdaterErrorMessage(err),
+        errorMessage: formatUpdaterErrorMessage(err, this.locale),
       });
       return false;
     }

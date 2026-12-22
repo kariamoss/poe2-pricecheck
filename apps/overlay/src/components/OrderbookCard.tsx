@@ -9,6 +9,7 @@ import {
   type ParsedOrderbookCurrency,
   type TradeStaticCategory,
 } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import { formatGoldCompact } from './CurrencyCard.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CurrencyQuickSearch } from './CurrencyQuickSearch.js';
@@ -47,16 +48,27 @@ function defaultWantQty(orderbook: ParsedExchangeOrderbook): number {
   return 1;
 }
 
+function formatShortCurrencyLabel(currency: ParsedOrderbookCurrency | undefined): string {
+  if (!currency) return 'u';
+  if (currency.id === 'exalted') return 'ex';
+  if (currency.id === 'chaos') return 'chaos';
+  if (currency.id === 'divine') return 'div';
+  return formatShortName(currency.name);
+}
+
 function StrategyTile({
   strategy,
+  wantShort,
   haveShort,
 }: {
   strategy: OrderbookStrategy;
+  wantShort: string;
   haveShort: string;
 }) {
+  const { t } = useI18n();
   const savingsText =
     strategy.kind === 'instant'
-      ? 'Execution immediate'
+      ? t('obc.instantFillLabel')
       : strategy.savingsPct > 0
         ? `-${strategy.savingsPct.toFixed(1)}% (${strategy.savingsHave >= 10 ? Math.round(strategy.savingsHave) : strategy.savingsHave.toFixed(1)} ${haveShort})`
         : '0%';
@@ -70,17 +82,19 @@ function StrategyTile({
     >
       <div className="obc-strat-head">
         <span className="obc-strat-title">{strategy.title}</span>
-        {strategy.isRecommended && <span className="obc-strat-badge">Conseille</span>}
+        {strategy.isRecommended && (
+          <span className="obc-strat-badge">{t('obc.recommended')}</span>
+        )}
       </div>
       <div className="obc-strat-sub">{strategy.subtitle}</div>
       {strategy.available ? (
         <>
           <div className="obc-strat-pair mono">
             <span>
-              Je veux : <strong>{formatStockInt(strategy.wantQty)}</strong>
+              {t('obc.iWant')}: <strong>{formatStockInt(strategy.wantQty)}</strong>
             </span>
             <span>
-              J'ai : <strong>{formatStockInt(strategy.haveQty)}</strong>
+              {t('obc.iHave')}: <strong>{formatStockInt(strategy.haveQty)}</strong>
             </span>
           </div>
           <div className="obc-strat-ratio mono">{strategy.formattedRatio}</div>
@@ -94,10 +108,26 @@ function StrategyTile({
           >
             {savingsText}
           </div>
+          {strategy.skippedDustStock !== undefined && strategy.skippedDustStock > 0 && (
+            <div className="obc-strat-dust mono">
+              {t('obc.skipsDust', {
+                count: formatStockInt(strategy.skippedDustStock),
+                unit: wantShort,
+              })}
+            </div>
+          )}
+          {strategy.queueAheadStock !== undefined && strategy.wallStock !== undefined && (
+            <div className="obc-strat-queue mono">
+              {t('obc.queueContext', {
+                ahead: formatStockInt(strategy.queueAheadStock),
+                wall: formatStockInt(strategy.wallStock),
+              })}
+            </div>
+          )}
           <div className="obc-strat-gold mono" title={strategy.goldNote}>
             Gold ~{formatGoldCompact(strategy.estimatedGold)}
             {strategy.kind !== 'instant' && (
-              <span className="obc-gold-norefund"> (non remb.)</span>
+              <span className="obc-gold-norefund">{t('obc.goldNoRefund')}</span>
             )}
           </div>
           {strategy.slippageWarning && (
@@ -109,7 +139,7 @@ function StrategyTile({
         </>
       ) : (
         <div className="obc-strat-unavail">
-          {strategy.unavailableReason ?? 'Non applicable'}
+          {strategy.unavailableReason ?? t('obc.notApplicable')}
         </div>
       )}
     </div>
@@ -125,6 +155,7 @@ function DepthColumn({
   side: 'ask' | 'bid';
   entries: readonly OrderbookEntry[];
 }) {
+  const { t } = useI18n();
   const maxStock = useMemo(() => {
     const nonTail = entries.filter((e) => !e.isTailBucket);
     const base = nonTail.length > 0 ? nonTail : entries;
@@ -135,11 +166,11 @@ function DepthColumn({
     <div className={`obc-book-col obc-book-${side}`}>
       <div className="obc-book-title">{title}</div>
       <div className="obc-book-subhead">
-        <span>Ratio</span>
-        <span>Stock</span>
+        <span>{t('obc.colRatio')}</span>
+        <span>{t('obc.colStock')}</span>
       </div>
       {entries.length === 0 ? (
-        <div className="obc-book-empty">Aucun palier visible</div>
+        <div className="obc-book-empty">{t('obc.noVisibleLevels')}</div>
       ) : (
         <div className="obc-book-rows">
           {entries.slice(0, 6).map((entry, idx) => {
@@ -154,9 +185,9 @@ function DepthColumn({
                 } ${entry.isTailBucket ? 'obc-book-tail' : ''}`}
                 title={
                   entry.isWall
-                    ? `Mur de liquidite (${entry.stockSharePct?.toFixed(1) ?? '?'}% du stock visible)`
+                    ? t('obc.wallTooltip', { pct: entry.stockSharePct?.toFixed(1) ?? '?' })
                     : entry.isTailBucket
-                      ? 'Palier de queue agrege (exclu des murs)'
+                      ? t('obc.tailTooltip')
                       : undefined
                 }
               >
@@ -167,7 +198,7 @@ function DepthColumn({
                 />
                 <span className="obc-book-ratio mono">
                   {entry.rawRatio}
-                  {entry.isWall && <span className="obc-wall-tag">Mur</span>}
+                  {entry.isWall && <span className="obc-wall-tag">{t('obc.wallTag')}</span>}
                 </span>
                 <span className="obc-book-stock mono">{formatStockInt(entry.stock)}</span>
               </div>
@@ -189,6 +220,7 @@ export function OrderbookCard({
   onOpenRouter,
   onInspectWant,
 }: OrderbookCardProps) {
+  const { t, locale } = useI18n();
   const [wantCurrency, setWantCurrency] = useState<ParsedOrderbookCurrency | undefined>(
     orderbook.wantCurrency,
   );
@@ -247,17 +279,19 @@ export function OrderbookCard({
     return Number.isFinite(n) && n > 0 ? n : 1;
   }, [qtyInput]);
 
+  const wantUnitExalted = useMemo(() => {
+    if (!rates || !wantCurrency) return undefined;
+    if (wantCurrency.id === 'exalted') return 1;
+    if (wantCurrency.id === 'chaos') return rates.chaosInExalted;
+    if (wantCurrency.id === 'divine') return rates.divineInExalted;
+    return (
+      rates.exchangeCatalog?.[wantCurrency.id]?.valueInExalted ??
+      rates.ratesInExalted[wantCurrency.id]
+    );
+  }, [rates, wantCurrency]);
+
   const referenceHavePerWant = useMemo(() => {
-    if (!rates || !wantCurrency || !haveCurrency) return undefined;
-    const wEx =
-      wantCurrency.id === 'exalted'
-        ? 1
-        : wantCurrency.id === 'chaos'
-          ? rates.chaosInExalted
-          : wantCurrency.id === 'divine'
-            ? rates.divineInExalted
-            : rates.exchangeCatalog?.[wantCurrency.id]?.valueInExalted ??
-              rates.ratesInExalted[wantCurrency.id];
+    if (!rates || !haveCurrency || !wantUnitExalted || wantUnitExalted <= 0) return undefined;
     const hEx =
       haveCurrency.id === 'exalted'
         ? 1
@@ -267,11 +301,11 @@ export function OrderbookCard({
             ? rates.divineInExalted
             : rates.exchangeCatalog?.[haveCurrency.id]?.valueInExalted ??
               rates.ratesInExalted[haveCurrency.id];
-    if (wEx && hEx && wEx > 0 && hEx > 0) {
-      return wEx / hEx;
+    if (hEx && hEx > 0) {
+      return wantUnitExalted / hEx;
     }
     return undefined;
-  }, [haveCurrency, rates, wantCurrency]);
+  }, [haveCurrency, rates, wantUnitExalted]);
 
   const analysis = useMemo(
     () =>
@@ -279,8 +313,10 @@ export function OrderbookCard({
         wantQty: parsedWantQty,
         ...(hourlySpreadPct !== undefined ? { hourlySpreadPct } : {}),
         ...(referenceHavePerWant !== undefined ? { referenceHavePerWant } : {}),
+        ...(wantUnitExalted !== undefined ? { wantUnitExalted } : {}),
+        locale,
       }),
-    [effectiveOrderbook, hourlySpreadPct, parsedWantQty, referenceHavePerWant],
+    [effectiveOrderbook, hourlySpreadPct, locale, parsedWantQty, referenceHavePerWant, wantUnitExalted],
   );
 
   const handleSelectSideCurrency = (side: 'want' | 'have', entry: CurrencySearchEntry) => {
@@ -301,15 +337,8 @@ export function OrderbookCard({
     setEditingSide(null);
   };
 
-  const haveShortLabel = haveCurrency
-    ? haveCurrency.id === 'exalted'
-      ? 'ex'
-      : haveCurrency.id === 'chaos'
-        ? 'chaos'
-        : haveCurrency.id === 'divine'
-          ? 'div'
-          : formatShortName(haveCurrency.name)
-    : 'u';
+  const wantShortLabel = formatShortCurrencyLabel(wantCurrency);
+  const haveShortLabel = formatShortCurrencyLabel(haveCurrency);
 
   const spreadBadgeClass =
     analysis.verdictTone === 'instant'
@@ -329,15 +358,15 @@ export function OrderbookCard({
     !haveCurrency;
 
   return (
-    <section className="obc-card" aria-label="Carnet d'ordres live PoE2">
+    <section className="obc-card" aria-label={t('obc.ariaLabel')}>
       <div className="obc-pair-bar">
         <div className="obc-pair-side">
-          <span className="obc-side-label">Je veux</span>
+          <span className="obc-side-label">{t('obc.iWant')}</span>
           <button
             type="button"
             className={`obc-side-btn ${!wantCurrency ? 'obc-side-missing' : ''}`}
             onClick={() => setEditingSide((prev) => (prev === 'want' ? null : 'want'))}
-            title="Cliquer pour choisir ou corriger la currency I WANT"
+            title={t('obc.wantTitle')}
           >
             {wantCurrency ? (
               <>
@@ -345,7 +374,7 @@ export function OrderbookCard({
                 <span className="obc-side-name">{formatShortName(wantCurrency.name)}</span>
               </>
             ) : (
-              <span className="obc-side-placeholder">Choisir...</span>
+              <span className="obc-side-placeholder">{t('obc.choose')}</span>
             )}
           </button>
         </div>
@@ -355,12 +384,12 @@ export function OrderbookCard({
         </div>
 
         <div className="obc-pair-side">
-          <span className="obc-side-label">J'ai</span>
+          <span className="obc-side-label">{t('obc.iHave')}</span>
           <button
             type="button"
             className={`obc-side-btn ${!haveCurrency ? 'obc-side-missing' : ''}`}
             onClick={() => setEditingSide((prev) => (prev === 'have' ? null : 'have'))}
-            title="Cliquer pour choisir ou corriger la currency I HAVE"
+            title={t('obc.haveTitle')}
           >
             {haveCurrency ? (
               <>
@@ -368,7 +397,7 @@ export function OrderbookCard({
                 <span className="obc-side-name">{formatShortName(haveCurrency.name)}</span>
               </>
             ) : (
-              <span className="obc-side-placeholder">Choisir...</span>
+              <span className="obc-side-placeholder">{t('obc.choose')}</span>
             )}
           </button>
         </div>
@@ -381,8 +410,8 @@ export function OrderbookCard({
             staticData={staticData}
             placeholder={
               editingSide === 'want'
-                ? 'Selectionner la currency I WANT...'
-                : 'Selectionner la currency I HAVE...'
+                ? t('obc.pickWantPlaceholder')
+                : t('obc.pickHavePlaceholder')
             }
             onSelect={(entry) => handleSelectSideCurrency(editingSide, entry)}
           />
@@ -391,7 +420,9 @@ export function OrderbookCard({
 
       <div className="obc-verdict-row">
         <span className={`obc-spread-badge mono ${spreadBadgeClass}`}>
-          {analysis.spreadPct !== null ? `Écart ${analysis.spreadPct.toFixed(1)}%` : 'Partiel'}
+          {analysis.spreadPct !== null
+            ? t('obc.gapBadge', { spread: analysis.spreadPct.toFixed(1) })
+            : t('obc.partialBadge')}
         </span>
         <span className="obc-verdict-text">{analysis.verdictLabel}</span>
       </div>
@@ -405,7 +436,7 @@ export function OrderbookCard({
 
       <div className="obc-qty-bar">
         <label className="obc-qty-label" htmlFor="obc-want-qty">
-          Qte voulue
+          {t('obc.wantQtyLabel')}
         </label>
         <input
           id="obc-want-qty"
@@ -432,20 +463,30 @@ export function OrderbookCard({
 
       <div className="obc-strat-grid">
         {analysis.strategies.map((strat) => (
-          <StrategyTile key={strat.kind} strategy={strat} haveShort={haveShortLabel} />
+          <StrategyTile
+            key={strat.kind}
+            strategy={strat}
+            wantShort={wantShortLabel}
+            haveShort={haveShortLabel}
+          />
         ))}
       </div>
 
       <div className="obc-book-grid">
-        <DepthColumn title="AVAILABLE (Achat direct)" side="ask" entries={analysis.orderbook.available} />
-        <DepthColumn title="COMPETING (En attente)" side="bid" entries={analysis.orderbook.competing} />
+        <DepthColumn title={t('obc.colAvailable')} side="ask" entries={analysis.orderbook.available} />
+        <DepthColumn title={t('obc.colCompeting')} side="bid" entries={analysis.orderbook.competing} />
       </div>
 
       {analysis.walls.length > 0 && (
         <div className="obc-walls-note">
-          Murs détectés :{' '}
+          {t('obc.wallsDetected')}{' '}
           <span className="mono">
-            {analysis.walls.map((w) => `${w.side === 'available' ? 'Direct' : 'File'} ${w.label}`).join(' · ')}
+            {analysis.walls
+              .map(
+                (w) =>
+                  `${w.side === 'available' ? t('obc.sideDirect') : t('obc.sideQueue')} ${w.label}`,
+              )
+              .join(' · ')}
           </span>
         </div>
       )}
@@ -459,7 +500,9 @@ export function OrderbookCard({
               onClick={() => setShowOcrDebug((v) => !v)}
               aria-expanded={showOcrDebug}
             >
-              {showOcrDebug ? 'Masquer Details OCR' : `Details OCR (${ocrDebug.lines.length} segments)`}
+              {showOcrDebug
+                ? t('obc.hideOcrDebug')
+                : t('obc.showOcrDebug', { count: ocrDebug.lines.length })}
             </button>
             {showOcrDebug && (
               <button
@@ -470,16 +513,16 @@ export function OrderbookCard({
                   setCopiedOcrFlash(true);
                   window.setTimeout(() => setCopiedOcrFlash(false), 1200);
                 }}
-                title="Copier les segments OCR avec coordonnees et dimensions de capture"
+                title={t('obc.copyOcrTitle')}
               >
                 {copiedOcrFlash ? <CheckIcon size={10} /> : <CopyIcon size={10} />}
-                <span>{copiedOcrFlash ? 'Copie' : 'Copier'}</span>
+                <span>{copiedOcrFlash ? t('common.copied') : t('common.copy')}</span>
               </button>
             )}
           </div>
           {showOcrDebug && (
             <pre className="obc-debug-box mono">
-              {formattedOcrDebugText || '(vide)'}
+              {formattedOcrDebugText || t('common.empty')}
             </pre>
           )}
         </div>
@@ -490,11 +533,7 @@ export function OrderbookCard({
           type="button"
           className="obc-action-btn obc-action-primary"
           disabled={!canOpenRouter}
-          title={
-            canOpenRouter
-              ? 'Vérifier si un échange indirect bat les offres live'
-              : 'Sélectionnez les deux currencies ci-dessus'
-          }
+          title={canOpenRouter ? t('obc.compareInTradesTitle') : t('obc.selectBothTitle')}
           onClick={() => {
             if (!wantCurrency || !haveCurrency) return;
             const qty = instantStrat?.available && instantStrat.haveQty > 0 ? instantStrat.haveQty : parsedWantQty;
@@ -502,16 +541,16 @@ export function OrderbookCard({
           }}
         >
           <SwapIcon size={12} />
-          <span>Comparer dans Échanges</span>
+          <span>{t('obc.compareInTrades')}</span>
         </button>
         {wantCurrency && (
           <button
             type="button"
             className="obc-action-btn"
             onClick={() => onInspectWant(wantCurrency)}
-            title={`Ouvrir la fiche ${wantCurrency.name}`}
+            title={t('obc.openCardTitle', { name: wantCurrency.name })}
           >
-            Fiche {formatShortName(wantCurrency.name)}
+            {t('obc.openCardBtn', { name: formatShortName(wantCurrency.name) })}
           </button>
         )}
       </div>

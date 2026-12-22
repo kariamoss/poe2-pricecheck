@@ -11,6 +11,7 @@ import {
   type ExchangeBudgetFilter,
   type TradeStaticCategory,
 } from '@poe2-pricecheck/core';
+import { useI18n, type TranslationKey } from '../i18n/index.js';
 import { formatGoldCompact } from './CurrencyCard.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { ChevronLeftIcon, SwapIcon, WarningIcon } from './Icons.js';
@@ -35,12 +36,12 @@ interface CurrencyExchangePanelProps {
   onBackToCard?: () => void;
 }
 
-const BUDGET_FILTERS: Array<{ id: ExchangeBudgetFilter; label: string }> = [
-  { id: 'all', label: 'Tous' },
-  { id: 'small', label: '< 1 div' },
-  { id: 'medium', label: '1-15 div' },
-  { id: 'endgame', label: '15+ div' },
-  { id: 'erosion', label: 'A convertir' },
+const BUDGET_FILTERS: Array<{ id: ExchangeBudgetFilter; labelKey: TranslationKey }> = [
+  { id: 'all', labelKey: 'cep.filterAll' },
+  { id: 'small', labelKey: 'cep.filterSmall' },
+  { id: 'medium', labelKey: 'cep.filterMedium' },
+  { id: 'endgame', labelKey: 'cep.filterEndgame' },
+  { id: 'erosion', labelKey: 'cep.filterErosion' },
 ];
 
 const PIVOT_CHIPS: Array<{ id: 'exalted' | 'chaos' | 'divine'; label: string }> = [
@@ -388,6 +389,7 @@ export function CurrencyExchangePanel({
   onInspectCurrency,
   onBackToCard,
 }: CurrencyExchangePanelProps) {
+  const { t, locale } = useI18n();
   const [tab, setTab] = useState<ExchangePanelTab>(initialTab);
   const [haveId, setHaveId] = useState(initialHaveId);
   const [wantId, setWantId] = useState(initialWantId);
@@ -455,8 +457,16 @@ export function CurrencyExchangePanel({
 
   const routes = useMemo(() => {
     if (!rates || tab !== 'router') return [];
-    return findBestExchangeRoutes(haveId, wantId, parsedAmount, rates, exchangeSnapshot ?? undefined);
-  }, [exchangeSnapshot, haveId, parsedAmount, rates, tab, wantId]);
+    return findBestExchangeRoutes(
+      haveId,
+      wantId,
+      parsedAmount,
+      rates,
+      exchangeSnapshot ?? undefined,
+      undefined,
+      locale,
+    );
+  }, [exchangeSnapshot, haveId, locale, parsedAmount, rates, tab, wantId]);
 
   const bestRouteId = useMemo(
     () => routes.find((r) => r.isBest)?.id ?? routes.find((r) => r.feasible)?.id ?? null,
@@ -483,13 +493,13 @@ export function CurrencyExchangePanel({
 
   const reserveRows = useMemo(() => {
     if (!rates || tab !== 'reserves') return [];
-    return rankStoreOfValue(rates, { budget, limit: 15 });
-  }, [budget, rates, tab]);
+    return rankStoreOfValue(rates, { budget, limit: 15, locale });
+  }, [budget, locale, rates, tab]);
 
   const spreadRows = useMemo(() => {
     if (!rates || tab !== 'spreads') return [];
-    return rankSpreadOpportunities(rates, exchangeSnapshot ?? undefined, { limit: 15 });
-  }, [exchangeSnapshot, rates, tab]);
+    return rankSpreadOpportunities(rates, exchangeSnapshot ?? undefined, { limit: 15, locale });
+  }, [exchangeSnapshot, locale, rates, tab]);
 
   const handleInvert = () => {
     setHaveId(wantId);
@@ -531,7 +541,7 @@ export function CurrencyExchangePanel({
   const routerLiveSpread = findLiveSpread(haveId, wantId);
 
   return (
-    <section className="cep-panel" aria-label="Compagnon Currency Exchange">
+    <section className="cep-panel" aria-label={t('cep.ariaLabel')}>
       <div className="cep-header">
         <div className="cep-tabs" role="tablist">
           <button
@@ -541,7 +551,7 @@ export function CurrencyExchangePanel({
             className={`cep-tab ${tab === 'router' ? 'cep-tab-active' : ''}`}
             onClick={() => changeTab('router')}
           >
-            Échanges
+            {t('cep.tabTrades')}
           </button>
           <button
             type="button"
@@ -550,7 +560,7 @@ export function CurrencyExchangePanel({
             className={`cep-tab ${tab === 'reserves' ? 'cep-tab-active' : ''}`}
             onClick={() => changeTab('reserves')}
           >
-            Marché
+            {t('cep.tabMarket')}
           </button>
           <button
             type="button"
@@ -559,7 +569,7 @@ export function CurrencyExchangePanel({
             className={`cep-tab ${tab === 'spreads' ? 'cep-tab-active' : ''}`}
             onClick={() => changeTab('spreads')}
           >
-            Achat / Vente
+            {t('cep.tabSpreads')}
           </button>
         </div>
         {cameFromCard && onBackToCard && (
@@ -567,21 +577,21 @@ export function CurrencyExchangePanel({
             type="button"
             className="cep-back-btn"
             onClick={onBackToCard}
-            title="Retour à la fiche précédente"
+            title={t('cep.backBtnTitle')}
           >
             <ChevronLeftIcon size={12} />
-            <span>Fiche</span>
+            <span>{t('cep.backBtn')}</span>
           </button>
         )}
       </div>
 
       {!rates ? (
-        <div className="cep-empty">Catalogue Exchange en cours de chargement...</div>
+        <div className="cep-empty">{t('cep.loadingCatalog')}</div>
       ) : tab === 'router' ? (
         <div className="cep-body">
           <div className="cep-router-inputs">
             <CurrencyAutocomplete
-              label="J'ai"
+              label={t('cep.iHave')}
               valueId={haveId}
               rates={rates}
               staticData={staticData}
@@ -591,13 +601,13 @@ export function CurrencyExchangePanel({
               type="button"
               className="cep-swap-btn"
               onClick={handleInvert}
-              title="Inverser la paire"
-              aria-label="Inverser la paire"
+              title={t('cep.swapTitle')}
+              aria-label={t('cep.swapTitle')}
             >
               <SwapIcon size={13} />
             </button>
             <CurrencyAutocomplete
-              label="Je veux"
+              label={t('cep.iWant')}
               valueId={wantId}
               rates={rates}
               staticData={staticData}
@@ -607,7 +617,7 @@ export function CurrencyExchangePanel({
 
           <div className="cep-quick-row">
             <div className="cep-qty-wrap">
-              <span className="cep-qty-label">Qté</span>
+              <span className="cep-qty-label">{t('common.qty')}</span>
               <input
                 type="text"
                 inputMode="decimal"
@@ -618,11 +628,11 @@ export function CurrencyExchangePanel({
                   setQtyTouched(true);
                   setAmountInput(e.target.value);
                 }}
-                aria-label="Quantité possédée"
+                aria-label={t('cep.qtyAria')}
               />
             </div>
             <div className="cep-pivot-chips">
-              <span className="cep-target-label">Cible :</span>
+              <span className="cep-target-label">{t('cep.targetLabel')}</span>
               {PIVOT_CHIPS.map((p) => (
                 <button
                   key={p.id}
@@ -638,27 +648,31 @@ export function CurrencyExchangePanel({
 
           {routerLiveSpread && (
             <div className="cep-live-note mono">
-              Offres live : écart {routerLiveSpread.spreadPct.toFixed(1)}% (Direct{' '}
-              {routerLiveSpread.bestAskRaw}
-              {routerLiveSpread.bestBidRaw ? ` / File ${routerLiveSpread.bestBidRaw}` : ''})
+              {t('cep.liveSpreadBanner', {
+                spread: routerLiveSpread.spreadPct.toFixed(1),
+                ask: routerLiveSpread.bestAskRaw,
+                bid: routerLiveSpread.bestBidRaw
+                  ? t('cep.liveSpreadBidPart', { bid: routerLiveSpread.bestBidRaw })
+                  : '',
+              })}
             </div>
           )}
 
           {routes.length === 0 ? (
-            <div className="cep-empty">Sélectionnez deux currencies différentes.</div>
+            <div className="cep-empty">{t('cep.pickTwo')}</div>
           ) : (
             <div className="cep-routes-list">
               {routes.map((route) => {
                 const isEstimatedOnly = route.source === 'poe.ninja';
                 const isSelected = selectedRoute?.id === route.id && route.feasible;
                 const deltaText = !route.feasible
-                  ? 'Indispo'
+                  ? t('cep.routeUnavailable')
                   : route.isDirect
-                    ? 'Réf.'
+                    ? t('cep.routeRef')
                     : route.isUniformNinjaFallback
                       ? '0.0%'
                       : isEstimatedOnly || !directIsGggRoute
-                        ? 'est.'
+                        ? t('cep.routeEst')
                         : `${route.deltaPctVsDirect >= 0 ? '+' : ''}${route.deltaPctVsDirect.toFixed(1)}%`;
                 const wantUnitLabel = shortCurrencyUnitLabel(wantId, rates);
                 const haveUnitLabel = shortCurrencyUnitLabel(haveId, rates);
@@ -682,13 +696,13 @@ export function CurrencyExchangePanel({
                     <div className="cep-route-top">
                       <span className="cep-route-label">
                         {route.label}
-                        {route.isBest && <span className="cep-best-tag">Optimale</span>}
+                        {route.isBest && <span className="cep-best-tag">{t('cep.routeOptimal')}</span>}
                         {hasAnyGggRoute && isEstimatedOnly && route.feasible && (
                           <span
                             className="cep-source-tag cep-source-est"
-                            title="Paire GGG manquante : taux estimé via poe.ninja"
+                            title={t('cep.routeEstTitle')}
                           >
-                            est.
+                            {t('cep.routeEst')}
                           </span>
                         )}
                       </span>
@@ -743,10 +757,10 @@ export function CurrencyExchangePanel({
               })}
               <div className="cep-uniform-note">
                 {allRoutesGgg
-                  ? 'Taux réels GGG (dernière heure).'
+                  ? t('cep.routeNoteAllGgg')
                   : hasAnyGggRoute
-                    ? 'Taux réels GGG (dernière heure) — routes marquées est. : estimation poe.ninja.'
-                    : 'Estimation poe.ninja (paires GGG indisponibles) — seul le coût en Gold diffère.'}
+                    ? t('cep.routeNoteMixed')
+                    : t('cep.routeNoteNinja')}
               </div>
             </div>
           )}
@@ -754,7 +768,7 @@ export function CurrencyExchangePanel({
           {selectedRoute && !selectedRoute.isDirect && selectedRoute.feasible && selectedRoute.steps.length === 2 ? (
             <div className="cep-order-box">
               <div className="cep-order-title">
-                ORDRE PRET A SAISIR · {selectedRoute.label.toUpperCase()}
+                {t('cep.orderTitleRoute', { label: selectedRoute.label.toUpperCase() })}
               </div>
               <div className="cep-order-grid">
                 {selectedRoute.steps.map((step) => (
@@ -768,10 +782,10 @@ export function CurrencyExchangePanel({
                     </div>
                     <div className="cep-order-pair mono">
                       <span>
-                        J'ai : <strong>{step.haveQty}</strong> {step.haveName}
+                        {t('cep.iHave')}: <strong>{step.haveQty}</strong> {step.haveName}
                       </span>
                       <span>
-                        Je veux : <strong>{step.wantQty}</strong> {step.wantName}
+                        {t('cep.iWant')}: <strong>{step.wantQty}</strong> {step.wantName}
                       </span>
                     </div>
                     <div className="cep-order-sub mono">
@@ -782,27 +796,33 @@ export function CurrencyExchangePanel({
               </div>
               {selectedRoute.leftoverHave !== undefined && (
                 <div className="cep-uniform-note">
-                  Reste non converti sur l'étape 1 : ~{selectedRoute.leftoverHave}{' '}
-                  {shortCurrencyUnitLabel(haveId, rates)}
+                  {t('cep.orderLeftover', {
+                    qty: selectedRoute.leftoverHave,
+                    unit: shortCurrencyUnitLabel(haveId, rates),
+                  })}
                 </div>
               )}
             </div>
           ) : (
             cleanOrder && (
               <div className="cep-order-box">
-                <div className="cep-order-title">ORDRE PRET A SAISIR · DIRECT</div>
+                <div className="cep-order-title">{t('cep.orderTitleDirect')}</div>
                 <div className="cep-order-grid">
                   <div className="cep-order-card">
-                    <div className="cep-order-head">Direct</div>
+                    <div className="cep-order-head">{t('cep.orderDirect')}</div>
                     <div className="cep-order-pair mono">
-                      <span>Je veux : <strong>{cleanOrder.direct.wantQty}</strong></span>
-                      <span>J'ai : <strong>{cleanOrder.direct.haveQty}</strong></span>
+                      <span>
+                        {t('cep.iWant')}: <strong>{cleanOrder.direct.wantQty}</strong>
+                      </span>
+                      <span>
+                        {t('cep.iHave')}: <strong>{cleanOrder.direct.haveQty}</strong>
+                      </span>
                     </div>
                     <div className="cep-order-sub mono">{cleanOrder.direct.formattedRatio}</div>
                   </div>
                   <div className="cep-order-card cep-order-card-limit">
                     <div className="cep-order-head">
-                      <span>Ordre limite</span>
+                      <span>{t('cep.orderLimit')}</span>
                       {cleanOrder.limit.gainPctVsDirect > 0 && (
                         <span className="cep-limit-gain mono">
                           +{cleanOrder.limit.gainPctVsDirect.toFixed(1)}%
@@ -810,14 +830,21 @@ export function CurrencyExchangePanel({
                       )}
                     </div>
                     <div className="cep-order-pair mono">
-                      <span>Je veux : <strong>{cleanOrder.limit.wantQty}</strong></span>
-                      <span>J'ai : <strong>{cleanOrder.limit.haveQty}</strong></span>
+                      <span>
+                        {t('cep.iWant')}: <strong>{cleanOrder.limit.wantQty}</strong>
+                      </span>
+                      <span>
+                        {t('cep.iHave')}: <strong>{cleanOrder.limit.haveQty}</strong>
+                      </span>
                     </div>
                     <div className="cep-order-sub mono">
                       {cleanOrder.limit.isConservativeFallback
-                        ? 'Cible +2% (spread GGG absent)'
+                        ? t('cep.orderFallbackLimit')
                         : cleanOrder.limit.spreadPct !== undefined
-                          ? `${cleanOrder.limit.formattedRatio} (spread ${cleanOrder.limit.spreadPct.toFixed(1)}%)`
+                          ? t('cep.orderLimitGap', {
+                              ratio: cleanOrder.limit.formattedRatio,
+                              spread: cleanOrder.limit.spreadPct.toFixed(1),
+                            })
                           : cleanOrder.limit.formattedRatio}
                     </div>
                   </div>
@@ -826,8 +853,10 @@ export function CurrencyExchangePanel({
                   <div className="cep-order-warn">
                     <WarningIcon size={11} />
                     <span>
-                      Qté saisie ({cleanOrder.direct.requestedHaveAmount ?? parsedAmount}) {'<'} 1 unité
-                      (min. {cleanOrder.direct.haveQty}).
+                      {t('cep.orderBelowOne', {
+                        qty: cleanOrder.direct.requestedHaveAmount ?? parsedAmount,
+                        min: cleanOrder.direct.haveQty,
+                      })}
                     </span>
                   </div>
                 )}
@@ -845,20 +874,20 @@ export function CurrencyExchangePanel({
                 className={`cep-chip ${budget === f.id ? 'cep-chip-active' : ''}`}
                 onClick={() => setBudget(f.id)}
               >
-                {f.label}
+                {t(f.labelKey)}
               </button>
             ))}
           </div>
           {reserveRows.length === 0 ? (
-            <div className="cep-empty">Aucune currency liquide pour ce filtre.</div>
+            <div className="cep-empty">{t('cep.marketEmpty')}</div>
           ) : (
             <div className="cep-list-wrap">
               <div className="cep-col-head cep-col-head-reserves">
                 <span />
-                <span>Currency</span>
-                <span className="cep-align-right">Prix</span>
-                <span className="cep-align-right">7j vs Div</span>
-                <span className="cep-align-center" title="H = Haute liquidité · M = Liquidité moyenne">
+                <span>{t('cep.colCurrency')}</span>
+                <span className="cep-align-right">{t('cep.colPrice')}</span>
+                <span className="cep-align-right">{t('cep.col7dVsDiv')}</span>
+                <span className="cep-align-center" title={t('cep.colLiqTitle')}>
                   Liq.
                 </span>
               </div>
@@ -869,14 +898,14 @@ export function CurrencyExchangePanel({
                       ? `${row.delta7dVsDiv >= 0 ? '+' : ''}${row.delta7dVsDiv.toFixed(1)}%`
                       : '-';
                   const liqTitle =
-                    row.liquidity === 'high' ? 'Liquidité Haute' : 'Liquidité Moyenne';
+                    row.liquidity === 'high' ? t('cep.liqHighTitle') : t('cep.liqMedTitle');
                   return (
                     <div key={row.id} className="cep-list-row">
                       <button
                         type="button"
                         className="cep-list-main"
                         onClick={() => onInspectCurrency(row.id, row.name, row.category)}
-                        title={`Ouvrir la fiche de ${row.name}`}
+                        title={t('cep.openCardTitle', { name: row.name })}
                       >
                         <CurrencyIcon currency={row.id} staticData={staticData} size={20} reserveSlot />
                         <span className="cep-row-name">{row.name}</span>
@@ -906,8 +935,8 @@ export function CurrencyExchangePanel({
                       <button
                         type="button"
                         className="cep-row-route-btn"
-                        title={`Envoyer ${row.name} vers Échanges`}
-                        aria-label={`Comparer ${row.name} dans Échanges`}
+                        title={t('cep.sendToTradesTitle', { name: row.name })}
+                        aria-label={t('cep.sendToTradesAria', { name: row.name })}
                         onClick={() => {
                           setWantId(row.id);
                           if (haveId === row.id) {
@@ -931,31 +960,26 @@ export function CurrencyExchangePanel({
         <div className="cep-body">
           {spreadRows.length === 0 ? (
             <div className="cep-empty">
-              {gggLoaded
-                ? 'Aucune opportunité achat / vente liquide détectée.'
-                : 'Digest horaire GGG indisponible pour le moment.'}
+              {gggLoaded ? t('cep.spreadsEmptyGgg') : t('cep.spreadsEmptyNoGgg')}
             </div>
           ) : (
             <div className="cep-list-wrap">
               <div className="cep-col-head cep-col-head-spreads">
                 <span />
-                <span>Currency</span>
-                <span className="cep-align-center">Paire</span>
-                <span className="cep-align-right">Fourchette / Moy. 1h</span>
-                <span
-                  className="cep-align-right"
-                  title="Écart horaire GGG (extrêmes de l'heure). Maintenez Alt sur Market Ratio en jeu pour les offres actuelles"
-                >
-                  Écart 1h
+                <span>{t('cep.colCurrency')}</span>
+                <span className="cep-align-center">{t('cep.colPair')}</span>
+                <span className="cep-align-right">{t('cep.colRangeAvg')}</span>
+                <span className="cep-align-right" title={t('cep.colGap1hTitle')}>
+                  {t('cep.colGap1h')}
                 </span>
-                <span className="cep-align-center" title="H = Haute liquidité · M = Liquidité moyenne">
+                <span className="cep-align-center" title={t('cep.colLiqTitle')}>
                   Liq.
                 </span>
               </div>
               <div className="cep-list">
                 {spreadRows.map((row) => {
                   const liqTitle =
-                    row.liquidity === 'high' ? 'Liquidité Haute' : 'Liquidité Moyenne';
+                    row.liquidity === 'high' ? t('cep.liqHighTitle') : t('cep.liqMedTitle');
                   const vwapText = formatShortRatioBound(row.vwapRatio);
                   const liveForRow = findLiveSpread(row.id, row.quoteCurrency);
                   return (
@@ -966,8 +990,8 @@ export function CurrencyExchangePanel({
                         onClick={() => onInspectCurrency(row.id, nameForId(row.id), row.category)}
                         title={
                           row.isLowballWick
-                            ? `${row.name} (vol ~${row.hourlyValueEx} ex/h) — borne basse < 70% de la moyenne 1h (possible ordre de pêche en fond de carnet)`
-                            : `Ouvrir la fiche de ${row.name} (vol ~${row.hourlyValueEx} ex/h)`
+                            ? t('cep.lowballTooltip', { name: row.name, vol: row.hourlyValueEx })
+                            : t('cep.spreadRowTitle', { name: row.name, vol: row.hourlyValueEx })
                         }
                       >
                         <CurrencyIcon currency={row.id} staticData={staticData} size={20} reserveSlot />
@@ -978,11 +1002,11 @@ export function CurrencyExchangePanel({
                             {formatSpreadRange(row.lowestRatio, row.highestRatio, row.quoteShort)}
                           </span>
                           <span className="cep-spread-vwap">
-                            moy. {vwapText}
+                            {t('cep.avgShort', { val: vwapText })}
                             {row.isLowballWick && (
                               <span
                                 className="cep-lowball-dot"
-                                title="Borne basse < 70% de la moyenne 1h (ordre de pêche probable)"
+                                title={t('cep.lowballDotTitle')}
                               >
                                 !
                               </span>
@@ -993,14 +1017,14 @@ export function CurrencyExchangePanel({
                           className={`cep-spread-pct mono ${row.isLowballWick ? 'cep-spread-pct-warn' : ''}`}
                           title={
                             liveForRow
-                              ? `Offres live : écart ${liveForRow.spreadPct.toFixed(1)}%`
+                              ? t('cep.liveGapTitle', { spread: liveForRow.spreadPct.toFixed(1) })
                               : undefined
                           }
                         >
                           {row.spreadPct.toFixed(1)}%
                           {liveForRow && (
                             <span className="cep-live-pill">
-                              Live {liveForRow.spreadPct.toFixed(1)}%
+                              {t('cep.livePill', { spread: liveForRow.spreadPct.toFixed(1) })}
                             </span>
                           )}
                         </span>
@@ -1011,7 +1035,7 @@ export function CurrencyExchangePanel({
                       <button
                         type="button"
                         className="cep-row-route-btn"
-                        title={`Comparer ${row.name} dans Échanges`}
+                        title={t('cep.sendToTradesTitle', { name: row.name })}
                         onClick={() => {
                           setHaveId(row.id);
                           setWantId(row.quoteCurrency);

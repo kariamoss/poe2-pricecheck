@@ -17,10 +17,10 @@ describe('UpdateService helpers', () => {
     expect(computeProgressPct(3_800_000, 9_100_000)).toBe(42);
     expect(computeProgressPct(10_000_000, 9_000_000)).toBe(100);
 
-    expect(formatDownloadProgressLabel(3.8 * 1024 * 1024, 9.1 * 1024 * 1024, 42)).toBe(
+    expect(formatDownloadProgressLabel(3.8 * 1024 * 1024, 9.1 * 1024 * 1024, 42, 'fr')).toBe(
       'Téléchargement... 42% · 3.8 / 9.1 Mo',
     );
-    expect(formatDownloadProgressLabel(2.5 * 1024 * 1024, 0, 0)).toBe(
+    expect(formatDownloadProgressLabel(2.5 * 1024 * 1024, 0, 0, 'fr')).toBe(
       'Téléchargement... 2.5 Mo',
     );
   });
@@ -223,6 +223,7 @@ describe('UpdateService state machine', () => {
       relaunch: vi.fn(async () => {}),
     });
 
+    service.setLocale('fr');
     await service.checkForUpdates({ manual: true });
     const ok = await service.installAndRelaunch();
     expect(ok).toBe(false);

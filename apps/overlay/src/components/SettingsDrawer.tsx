@@ -8,6 +8,7 @@ import {
   type TradePriceOption,
   type TradeSearchStatus,
 } from '@poe2-pricecheck/core';
+import { useI18n, type LanguageSetting, type TranslationKey } from '../i18n/index.js';
 import { getAutostartEnabled, setAutostartEnabled } from '../adapters/tauri-win32.js';
 import { BUNDLED_META_WEIGHTS } from '../services/meta-weights-bundle.js';
 import {
@@ -54,7 +55,7 @@ interface SettingsDrawerProps {
   onClose: () => void;
 }
 
-const UI_SCALES: UiScalePreset[] = [0.9, 1, 1.15, 1.3];
+const UI_SCALES: UiScalePreset[] = [0.85, 1, 1.15, 1.3];
 
 const MARGIN_PRESETS: Array<{ pct: FuzzyPresetPct; label: string }> = [
   { pct: 0, label: 'Exact' },
@@ -63,24 +64,30 @@ const MARGIN_PRESETS: Array<{ pct: FuzzyPresetPct; label: string }> = [
   { pct: 0.15, label: '-15%' },
 ];
 
-function formatGeneratedAt(iso: string): string {
+function formatGeneratedAt(iso: string, locale: 'en' | 'fr', builtInLabel: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms) || ms <= 0) {
-    return 'intégré';
+    return builtInLabel;
   }
-  return new Date(ms).toLocaleDateString('fr-FR', {
+  return new Date(ms).toLocaleDateString(locale === 'fr' ? 'fr-FR' : 'en-US', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
   });
 }
 
-const AUTH_BADGE_LABELS: Record<TradeAuthStatus, string> = {
-  connected: 'Connectée',
-  expired: 'Expirée',
-  configured: 'En attente',
-  none: 'Mode invité',
+const AUTH_BADGE_KEYS: Record<TradeAuthStatus, TranslationKey> = {
+  connected: 'settings.authConnected',
+  expired: 'settings.authExpired',
+  configured: 'settings.authConfigured',
+  none: 'settings.authNone',
 };
+
+const LANGUAGE_OPTIONS: Array<{ value: LanguageSetting; labelKey: TranslationKey }> = [
+  { value: 'auto', labelKey: 'settings.languageAuto' },
+  { value: 'en', labelKey: 'settings.languageEn' },
+  { value: 'fr', labelKey: 'settings.languageFr' },
+];
 
 export function SettingsDrawer({
   settings,
@@ -103,6 +110,7 @@ export function SettingsDrawer({
   onSave,
   onClose,
 }: SettingsDrawerProps) {
+  const { t, locale, languageSetting, setLanguageSetting } = useI18n();
   const [league, setLeague] = useState<string>(settings.league ?? '');
   const [defaultPriceOption, setDefaultPriceOption] = useState<TradePriceOption>(
     settings.defaultPriceOption,
@@ -189,7 +197,7 @@ export function SettingsDrawer({
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      const parsed = parseMetaWeightsJson(content);
+      const parsed = parseMetaWeightsJson(content, locale);
       if (!parsed.ok) {
         setWeightsFeedback({ tone: 'err', message: parsed.error });
         return;
@@ -199,11 +207,15 @@ export function SettingsDrawer({
       setPreviewMetaWeights(parsed.weights);
       setWeightsFeedback({
         tone: 'ok',
-        message: `Importé : ${file.name} (v${parsed.weights.version} · ${parsed.weights.league})`,
+        message: t('settings.weightsImported', {
+          name: file.name,
+          ver: parsed.weights.version,
+          league: parsed.weights.league,
+        }),
       });
     };
     reader.onerror = () => {
-      setWeightsFeedback({ tone: 'err', message: 'Impossible de lire ce fichier.' });
+      setWeightsFeedback({ tone: 'err', message: t('settings.weightsReadError') });
     };
     reader.readAsText(file);
   };
@@ -212,7 +224,7 @@ export function SettingsDrawer({
     setCustomWeights(undefined);
     setCustomWeightsLabel(undefined);
     setPreviewMetaWeights(BUNDLED_META_WEIGHTS);
-    setWeightsFeedback({ tone: 'ok', message: 'Classement méta intégré restauré.' });
+    setWeightsFeedback({ tone: 'ok', message: t('settings.weightsResetOk') });
   };
 
   const handleUpdateRemoteWeights = async () => {
@@ -233,7 +245,14 @@ export function SettingsDrawer({
       setPreviewMetaWeights(res.weights);
       setWeightsFeedback({
         tone: 'ok',
-        message: `Synchronisé (${res.weights.league} · ${formatGeneratedAt(res.weights.generatedAt)})`,
+        message: t('settings.weightsSyncOk', {
+          league: res.weights.league,
+          date: formatGeneratedAt(
+            res.weights.generatedAt,
+            locale,
+            t('settings.weightsBuiltInDate'),
+          ),
+        }),
       });
     } finally {
       setUpdatingRemote(false);
@@ -243,6 +262,7 @@ export function SettingsDrawer({
   const buildDraftSettings = (): UserSettings => {
     const next: UserSettings = {
       ...settings,
+      language: languageSetting,
       defaultPriceOption,
       defaultStatus,
       defaultIndexed,
@@ -339,13 +359,13 @@ export function SettingsDrawer({
     <aside className="drawer-backdrop" onClick={onClose}>
       <div className="settings-panel" onClick={(e) => e.stopPropagation()}>
         <div className="settings-header">
-          <h2 className="settings-title">Réglages</h2>
+          <h2 className="settings-title">{t('settings.title')}</h2>
           <button
             type="button"
             className="icon-btn"
             onClick={onClose}
-            title="Fermer les réglages"
-            aria-label="Fermer les réglages"
+            title={t('settings.closeTitle')}
+            aria-label={t('settings.closeAria')}
           >
             <CloseIcon size={15} />
           </button>
@@ -355,13 +375,34 @@ export function SettingsDrawer({
           <div className="settings-body-content">
             <section className="settings-section" aria-labelledby="settings-sec-general">
               <h3 id="settings-sec-general" className="settings-section-title">
-                Général
+                {t('settings.secGeneral')}
               </h3>
+
+              <div className="setting-field">
+                <span className="setting-label">{t('settings.languageLabel')}</span>
+                <div
+                  className="segmented-control segmented-3"
+                  role="group"
+                  aria-label={t('settings.languageLabel')}
+                >
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={languageSetting === opt.value}
+                      className={`seg-btn ${languageSetting === opt.value ? 'seg-btn-active' : ''}`}
+                      onClick={() => setLanguageSetting(opt.value)}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div className="setting-grid-2">
                 <div className="setting-field">
                   <label className="setting-label" htmlFor="set-league">
-                    Ligue active
+                    {t('settings.leagueLabel')}
                   </label>
                   <select
                     id="set-league"
@@ -369,7 +410,7 @@ export function SettingsDrawer({
                     value={league}
                     onChange={(e) => setLeague(e.target.value)}
                   >
-                    <option value="">Auto ({activeLeague})</option>
+                    <option value="">{t('settings.leagueAuto', { league: activeLeague })}</option>
                     {leagues.map((lg) => (
                       <option key={lg.id} value={lg.id}>
                         {lg.text || lg.id}
@@ -379,11 +420,11 @@ export function SettingsDrawer({
                 </div>
 
                 <div className="setting-field">
-                  <span className="setting-label">Taille de l'interface</span>
+                  <span className="setting-label">{t('settings.uiScaleLabel')}</span>
                   <div
                     className="segmented-control segmented-4"
                     role="group"
-                    aria-label="Taille de l'interface"
+                    aria-label={t('settings.uiScaleLabel')}
                   >
                     {UI_SCALES.map((scaleVal) => (
                       <button
@@ -401,11 +442,11 @@ export function SettingsDrawer({
               </div>
 
               <div className="setting-field">
-                <span className="setting-label">Police d'affichage</span>
+                <span className="setting-label">{t('settings.fontLabel')}</span>
                 <div
                   className="segmented-control segmented-2"
                   role="group"
-                  aria-label="Police d'affichage"
+                  aria-label={t('settings.fontLabel')}
                 >
                   <button
                     type="button"
@@ -413,7 +454,7 @@ export function SettingsDrawer({
                     className={`seg-btn ${fontStyle === 'poe2' ? 'seg-btn-active' : ''}`}
                     onClick={() => setFontStyle('poe2')}
                   >
-                    Style PoE2 (Fontin)
+                    {t('settings.fontPoe2')}
                   </button>
                   <button
                     type="button"
@@ -421,7 +462,7 @@ export function SettingsDrawer({
                     className={`seg-btn ${fontStyle === 'modern' ? 'seg-btn-active' : ''}`}
                     onClick={() => setFontStyle('modern')}
                   >
-                    Style Moderne
+                    {t('settings.fontModern')}
                   </button>
                 </div>
               </div>
@@ -434,12 +475,9 @@ export function SettingsDrawer({
                     checked={autostart}
                     onChange={(e) => setAutostart(e.target.checked)}
                   />
-                  <span>Démarrer avec Windows (veille hors PoE2)</span>
+                  <span>{t('settings.autostartLabel')}</span>
                 </label>
-                <div className="setting-hint">
-                  Démarre discrètement dans la zone de notification. Tant que PoE2 est fermé, Alt+E
-                  reste inactif et aucune requête n'est envoyée.
-                </div>
+                <div className="setting-hint">{t('settings.autostartHint')}</div>
                 {autostartError && (
                   <div className="weights-feedback feedback-err">{autostartError}</div>
                 )}
@@ -448,13 +486,13 @@ export function SettingsDrawer({
 
             <section className="settings-section" aria-labelledby="settings-sec-pricing">
               <h3 id="settings-sec-pricing" className="settings-section-title">
-                Recherche de prix
+                {t('settings.secPricing')}
               </h3>
 
               <div className="setting-grid-2">
                 <div className="setting-field">
                   <label className="setting-label" htmlFor="set-status">
-                    Type d'offres
+                    {t('settings.statusLabel')}
                   </label>
                   <select
                     id="set-status"
@@ -462,15 +500,15 @@ export function SettingsDrawer({
                     value={defaultStatus}
                     onChange={(e) => setDefaultStatus(e.target.value as TradeSearchStatus)}
                   >
-                    <option value="securable">Achat immédiat (Buyout)</option>
-                    <option value="online">Vendeurs en ligne</option>
-                    <option value="any">Toutes les offres</option>
+                    <option value="securable">{t('settings.statusSecurable')}</option>
+                    <option value="online">{t('settings.statusOnline')}</option>
+                    <option value="any">{t('settings.statusAny')}</option>
                   </select>
                 </div>
 
                 <div className="setting-field">
                   <label className="setting-label" htmlFor="set-indexed">
-                    Ancienneté des offres
+                    {t('settings.indexedLabel')}
                   </label>
                   <select
                     id="set-indexed"
@@ -478,17 +516,17 @@ export function SettingsDrawer({
                     value={defaultIndexed}
                     onChange={(e) => setDefaultIndexed(e.target.value as TradeIndexedOption)}
                   >
-                    <option value="1day">1 jour</option>
-                    <option value="3days">3 jours</option>
-                    <option value="1week">1 semaine</option>
-                    <option value="any">Sans limite</option>
+                    <option value="1day">{t('settings.indexed1d')}</option>
+                    <option value="3days">{t('settings.indexed3d')}</option>
+                    <option value="1week">{t('settings.indexed1w')}</option>
+                    <option value="any">{t('settings.indexedAny')}</option>
                   </select>
                 </div>
               </div>
 
               <div className="setting-field">
                 <label className="setting-label" htmlFor="set-currency">
-                  Devise des offres
+                  {t('settings.currencyLabel')}
                 </label>
                 <select
                   id="set-currency"
@@ -496,20 +534,20 @@ export function SettingsDrawer({
                   value={defaultPriceOption}
                   onChange={(e) => setDefaultPriceOption(e.target.value as TradePriceOption)}
                 >
-                  <option value="any">Toutes les devises (défaut)</option>
-                  <option value="exalted_divine">Exalted / Divine</option>
-                  <option value="exalted">Exalted uniquement</option>
-                  <option value="divine">Divine uniquement</option>
-                  <option value="chaos">Chaos uniquement</option>
+                  <option value="any">{t('settings.currencyAny')}</option>
+                  <option value="exalted_divine">{t('settings.currencyExDiv')}</option>
+                  <option value="exalted">{t('settings.currencyEx')}</option>
+                  <option value="divine">{t('settings.currencyDiv')}</option>
+                  <option value="chaos">{t('settings.currencyChaos')}</option>
                 </select>
               </div>
 
               <div className="setting-field">
-                <span className="setting-label">Marge sur les valeurs</span>
+                <span className="setting-label">{t('settings.marginLabel')}</span>
                 <div
                   className="segmented-control segmented-4"
                   role="group"
-                  aria-label="Marge sur les valeurs"
+                  aria-label={t('settings.marginLabel')}
                 >
                   {MARGIN_PRESETS.map((preset) => (
                     <button
@@ -519,20 +557,17 @@ export function SettingsDrawer({
                       className={`seg-btn ${defaultFuzzyPct === preset.pct ? 'seg-btn-active' : ''}`}
                       onClick={() => setDefaultFuzzyPct(preset.pct)}
                     >
-                      {preset.label}
+                      {preset.pct === 0 ? t('filter.presetExact') : preset.label}
                     </button>
                   ))}
                 </div>
-                <div className="setting-hint">
-                  Assouplit les valeurs minimales des affixes pour trouver plus d'offres
-                  comparables.
-                </div>
+                <div className="setting-hint">{t('settings.marginHint')}</div>
               </div>
             </section>
 
             <section className="settings-section" aria-labelledby="settings-sec-ingame">
               <h3 id="settings-sec-ingame" className="settings-section-title">
-                Aides en jeu
+                {t('settings.secIngame')}
               </h3>
 
               <div className="setting-field">
@@ -543,12 +578,9 @@ export function SettingsDrawer({
                     checked={autoEstimateWellChoice1}
                     onChange={(e) => setAutoEstimateWellChoice1(e.target.checked)}
                   />
-                  <span>Estimer automatiquement les bons choix du Well of Souls</span>
+                  <span>{t('settings.autoWellLabel')}</span>
                 </label>
-                <div className="setting-hint">
-                  Estime automatiquement le prix des meilleurs affixes détectés quand le quota API
-                  est confortable. Les autres choix gardent le bouton « Estimer ».
-                </div>
+                <div className="setting-hint">{t('settings.autoWellHint')}</div>
               </div>
 
               <div className="setting-field">
@@ -559,12 +591,9 @@ export function SettingsDrawer({
                     checked={showDetailedAffixBar}
                     onChange={(e) => setShowDetailedAffixBar(e.target.checked)}
                   />
-                  <span>Afficher le détail Préfixes / Suffixes</span>
+                  <span>{t('settings.detailedAffixLabel')}</span>
                 </label>
-                <div className="setting-hint">
-                  Affiche les scores de craft Préfixes et Suffixes au-dessus des affixes (sinon
-                  résumés en pastille dans l'en-tête).
-                </div>
+                <div className="setting-hint">{t('settings.detailedAffixHint')}</div>
               </div>
 
               <div className="setting-field">
@@ -575,16 +604,13 @@ export function SettingsDrawer({
                     checked={ritualPatientDevotion}
                     onChange={(e) => setRitualPatientDevotion(e.target.checked)}
                   />
-                  <span>Ritual : Patient Devotion (-50 % sur le report)</span>
+                  <span>{t('settings.ritualPatientLabel')}</span>
                 </label>
-                <div className="setting-hint">
-                  À activer si vous avez ce nœud sur votre arbre Atlas : divise par deux le coût de
-                  report (Defer) estimé.
-                </div>
+                <div className="setting-hint">{t('settings.ritualPatientHint')}</div>
               </div>
             </section>
 
-            <section className="settings-advanced" aria-label="Options avancées">
+            <section className="settings-advanced" aria-label={t('settings.advancedToggle')}>
               <button
                 type="button"
                 className="settings-advanced-toggle"
@@ -596,7 +622,7 @@ export function SettingsDrawer({
                   size={13}
                   className={`advanced-chevron ${advancedOpen ? 'advanced-chevron-open' : ''}`}
                 />
-                <span>Options avancées</span>
+                <span>{t('settings.advancedToggle')}</span>
               </button>
 
               {advancedOpen && (
@@ -604,12 +630,12 @@ export function SettingsDrawer({
                   <div className="setting-field">
                     <div className="setting-label-row">
                       <label className="setting-label" htmlFor="set-poesessid">
-                        Session Trade2 (POESESSID — optionnel)
+                        {t('settings.sessionLabel')}
                       </label>
                       <span
                         className={`session-status-badge session-badge-${displayedAuthStatus}`}
                       >
-                        {AUTH_BADGE_LABELS[displayedAuthStatus]}
+                        {t(AUTH_BADGE_KEYS[displayedAuthStatus])}
                       </span>
                     </div>
                     <div className="setting-input-row">
@@ -621,48 +647,49 @@ export function SettingsDrawer({
                         spellCheck={false}
                         className="setting-input mono"
                         value={poeSessId}
-                        placeholder="Optionnel — collé depuis votre navigateur"
+                        placeholder={t('settings.sessionPlaceholder')}
                         onChange={(e) => setPoeSessId(e.target.value)}
                       />
                       {poeSessId && (
                         <button type="button" className="mini-btn" onClick={() => setPoeSessId('')}>
-                          Effacer
+                          {t('settings.clearBtn')}
                         </button>
                       )}
                     </div>
-                    <div className="setting-hint">
-                      Optionnel : permet des recherches multi-affixes plus précises sur le site
-                      Trade2. Stocké uniquement sur votre PC.
-                    </div>
+                    <div className="setting-hint">{t('settings.sessionHint')}</div>
                   </div>
 
                   <div className="setting-field">
-                    <span className="setting-label">Données de classement méta</span>
-                    <div className="setting-hint">
-                      Synchronisées automatiquement pour la ligue active afin d'identifier les
-                      affixes les plus recherchés.
-                    </div>
+                    <span className="setting-label">{t('settings.metaWeightsLabel')}</span>
+                    <div className="setting-hint">{t('settings.metaWeightsHint')}</div>
                     <div className="weights-box">
                       <div className="weights-status-col">
                         <div className="weights-status">
                           {customWeights ? (
                             <span className="weights-active">
-                              Fichier local :{' '}
+                              {t('settings.weightsLocal')}
                               <strong>{customWeightsLabel ?? `v${customWeights.version}`}</strong>
                             </span>
                           ) : isBundledFallback ? (
                             <span className="weights-default">
-                              Table intégrée ({displayedWeights.league})
+                              {t('settings.weightsBundled', { league: displayedWeights.league })}
                             </span>
                           ) : (
                             <span className="weights-active">
-                              Données synchronisées (<strong>{displayedWeights.league}</strong>)
+                              {t('settings.weightsSynced')}
+                              <strong>{displayedWeights.league}</strong>)
                             </span>
                           )}
                         </div>
                         <div className="weights-meta-line">
-                          Ligue : <span>{displayedWeights.league}</span> · Mise à jour :{' '}
-                          <span>{formatGeneratedAt(displayedWeights.generatedAt)}</span>
+                          {t('settings.weightsMetaLine', {
+                            league: displayedWeights.league,
+                            date: formatGeneratedAt(
+                              displayedWeights.generatedAt,
+                              locale,
+                              t('settings.weightsBuiltInDate'),
+                            ),
+                          })}
                         </div>
                       </div>
                       <div className="weights-actions">
@@ -685,11 +712,11 @@ export function SettingsDrawer({
                           onClick={() => fileInputRef.current?.click()}
                         >
                           <UploadIcon size={12} />
-                          <span>Importer un JSON</span>
+                          <span>{t('settings.importJson')}</span>
                         </button>
                         {customWeights && (
                           <button type="button" className="mini-btn" onClick={handleResetWeights}>
-                            Réinitialiser
+                            {t('settings.resetWeights')}
                           </button>
                         )}
                       </div>
@@ -697,7 +724,7 @@ export function SettingsDrawer({
 
                     <div className="remote-weights-row">
                       <label className="setting-sublabel" htmlFor="set-remote-meta-url">
-                        Source de synchronisation (URL)
+                        {t('settings.remoteUrlLabel')}
                       </label>
                       <div className="setting-input-row">
                         <input
@@ -717,7 +744,7 @@ export function SettingsDrawer({
                           onClick={() => void handleUpdateRemoteWeights()}
                         >
                           <RefreshIcon size={12} />
-                          <span>{updatingRemote ? 'Sync…' : 'Mettre à jour'}</span>
+                          <span>{updatingRemote ? 'Sync...' : t('settings.updateBtn')}</span>
                         </button>
                       </div>
                     </div>
@@ -743,7 +770,7 @@ export function SettingsDrawer({
             >
               <div className="settings-update-header">
                 <h3 id="settings-sec-update" className="settings-section-title">
-                  Mise à jour
+                  {t('settings.secUpdate')}
                 </h3>
                 <button
                   type="button"
@@ -754,25 +781,30 @@ export function SettingsDrawer({
                     updateState.status === 'installing'
                   }
                   onClick={() => void handleManualCheckUpdates()}
-                  title="Vérifier maintenant les mises à jour disponibles"
+                  title={t('settings.checkTitle')}
                 >
                   <RefreshIcon size={11} />
-                  <span>{updateState.status === 'checking' ? 'Vérif…' : 'Vérifier'}</span>
+                  <span>
+                    {updateState.status === 'checking'
+                      ? t('settings.checkingShort')
+                      : t('settings.checkBtn')}
+                  </span>
                 </button>
               </div>
 
               <div className="settings-update-status-line">
                 <span className="settings-version-pill mono">v{appVersion}</span>
                 {updateState.status === 'checking' && (
-                  <span className="settings-uptodate-text">Vérification en cours…</span>
+                  <span className="settings-uptodate-text">{t('settings.checkingStatus')}</span>
                 )}
                 {(updateState.status === 'idle' || updateState.status === 'up_to_date') && (
-                  <span className="settings-uptodate-text">À jour</span>
+                  <span className="settings-uptodate-text">{t('settings.upToDate')}</span>
                 )}
                 {updateState.status === 'available' && updateState.latestVersion && (
                   <span className="settings-update-text">
-                    Nouvelle version <strong className="mono">v{updateState.latestVersion}</strong>{' '}
-                    disponible
+                    {t('settings.newVersionAvailable')}
+                    <strong className="mono">v{updateState.latestVersion}</strong>
+                    {t('settings.newVersionSuffix')}
                   </span>
                 )}
                 {updateState.status === 'downloading' && (
@@ -781,15 +813,16 @@ export function SettingsDrawer({
                       updateState.downloadedBytes,
                       updateState.totalBytes,
                       updateState.progressPct,
+                      locale,
                     )}
                   </span>
                 )}
                 {updateState.status === 'installing' && (
-                  <span className="settings-update-text">Installation et redémarrage…</span>
+                  <span className="settings-update-text">{t('settings.installingRestart')}</span>
                 )}
                 {updateState.status === 'error' && (
                   <span className="weights-feedback feedback-err">
-                    {updateState.errorMessage ?? 'Vérification impossible'}
+                    {updateState.errorMessage ?? t('settings.checkFailed')}
                   </span>
                 )}
               </div>
@@ -825,8 +858,8 @@ export function SettingsDrawer({
                       onClick={() => void handleStartInAppUpdate()}
                     >
                       {updateState.status === 'error'
-                        ? 'Réessayer la mise à jour'
-                        : 'Mettre à jour et relancer'}
+                        ? t('settings.retryUpdate')
+                        : t('settings.installRestart')}
                     </button>
                   )}
                   <button
@@ -839,9 +872,9 @@ export function SettingsDrawer({
                           DEFAULT_GITHUB_RELEASES_URL,
                       )
                     }
-                    title="Télécharger l'installeur depuis GitHub Releases"
+                    title={t('settings.manualDlTitle')}
                   >
-                    <span>Télécharger manuellement</span>
+                    <span>{t('settings.manualDl')}</span>
                     <ExternalLinkIcon size={11} />
                   </button>
                 </div>
@@ -855,7 +888,7 @@ export function SettingsDrawer({
                 className="settings-guide-link"
                 onClick={onReopenOnboarding}
               >
-                Guide rapide
+                {t('settings.quickGuide')}
               </button>
             </div>
           </div>
@@ -863,7 +896,7 @@ export function SettingsDrawer({
 
         <div className="settings-footer">
           <button type="button" className="mini-btn" onClick={onClose}>
-            Annuler
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -871,7 +904,7 @@ export function SettingsDrawer({
             disabled={saving}
             onClick={() => void handleSave()}
           >
-            {saving ? 'Enregistrement…' : 'Enregistrer'}
+            {saving ? t('common.saving') : t('common.save')}
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import {
   computeNormalizedProperties,
   type AffixCounts,
@@ -1077,7 +1078,9 @@ function buildStatDeltas(
   before: WellOfSoulsAggregatedStats,
   after: WellOfSoulsAggregatedStats,
   statMatch: StatMatch | null,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): WellOfSoulsStatDelta[] {
+  const isFr = locale === 'fr';
   const specs: Array<{
     key: keyof WellOfSoulsAggregatedStats;
     label: string;
@@ -1091,18 +1094,18 @@ function buildStatDeltas(
       label: 'DPS',
       suppressIf: Math.abs(after.pDPS - before.pDPS) > 0.05 || Math.abs(after.eDPS - before.eDPS) > 0.05,
     },
-    { key: 'totalLife', label: 'Vie' },
-    { key: 'totalEleRes', label: 'Rés. Élem.', unit: '%' },
-    { key: 'totalChaosRes', label: 'Rés. Chaos', unit: '%' },
-    { key: 'armour', label: 'Armure' },
+    { key: 'totalLife', label: isFr ? 'Vie' : 'Life' },
+    { key: 'totalEleRes', label: isFr ? 'Rés. Élem.' : 'Ele Res', unit: '%' },
+    { key: 'totalChaosRes', label: isFr ? 'Rés. Chaos' : 'Chaos Res', unit: '%' },
+    { key: 'armour', label: isFr ? 'Armure' : 'Armour' },
     { key: 'evasion', label: 'Evasion' },
     { key: 'energyShield', label: 'ES' },
     { key: 'spirit', label: 'Spirit' },
-    { key: 'movementSpeed', label: 'Vit. Dépl.', unit: '%' },
-    { key: 'rarity', label: 'Rareté', unit: '%' },
-    { key: 'attackEleDmg', label: 'Dégâts Élem.' },
-    { key: 'attackPhysDmg', label: 'Dégâts Phys.' },
-    { key: 'attackChaosDmg', label: 'Dégâts Chaos' },
+    { key: 'movementSpeed', label: isFr ? 'Vit. Dépl.' : 'Move Spd', unit: '%' },
+    { key: 'rarity', label: isFr ? 'Rareté' : 'Rarity', unit: '%' },
+    { key: 'attackEleDmg', label: isFr ? 'Dégâts Élem.' : 'Ele Dmg' },
+    { key: 'attackPhysDmg', label: isFr ? 'Dégâts Phys.' : 'Phys Dmg' },
+    { key: 'attackChaosDmg', label: isFr ? 'Dégâts Chaos' : 'Chaos Dmg' },
     { key: 'totalMana', label: 'Mana' },
   ];
 
@@ -1177,7 +1180,9 @@ export function evaluateWellOfSoulsOptions(
   rawLines: string[],
   statMatcher: StatMatcher,
   metaWeights: MetaWeights = DEFAULT_META_WEIGHTS,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): WellOfSoulsEvaluation {
+  const isFr = locale === 'fr';
   const cleanedLines = rawLines.map((raw) => ({
     raw,
     cleaned: cleanOcrModLine(raw),
@@ -1314,7 +1319,7 @@ export function evaluateWellOfSoulsOptions(
     applyModEffectToProperties(simulatedItem, candidateMod, replaced);
 
     const afterStats = computeAggregatedStats(simulatedItem);
-    const statDeltas = buildStatDeltas(beforeStats, afterStats, statMatch);
+    const statDeltas = buildStatDeltas(beforeStats, afterStats, statMatch, locale);
     const simulatedRanking = rankItemMods(simulatedItem, { metaWeights });
 
     let synergyDelta = 0;
@@ -1369,11 +1374,15 @@ export function evaluateWellOfSoulsOptions(
     const tierLabel = tier ? `${prefixChar}${tier.current}` : prefixChar;
     const tierTooltip = tier
       ? tier.count === 1
-        ? `${sideLabel} ${prefixChar}${tier.current} (palier unique)`
+        ? `${sideLabel} ${prefixChar}${tier.current} (${isFr ? 'palier unique' : 'single tier'})`
         : `${sideLabel} ${prefixChar}${tier.current}${tier.count ? `/${tier.count}` : ''}`
       : isTimeLost || item.category === 'jewel'
-        ? `${sideLabel} — palier unique / non applicable (${item.typeLine || 'Jewel'})`
-        : `${sideLabel} — palier exact non disponible pour ce mod`;
+        ? isFr
+          ? `${sideLabel} — palier unique / non applicable (${item.typeLine || 'Jewel'})`
+          : `${sideLabel} — single tier / not applicable (${item.typeLine || 'Jewel'})`
+        : isFr
+          ? `${sideLabel} — palier exact non disponible pour ce mod`
+          : `${sideLabel} — exact tier unavailable for this mod`;
 
     return {
       index: idx,

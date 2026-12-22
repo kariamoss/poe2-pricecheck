@@ -35,6 +35,10 @@ fn default_font_style() -> String {
     "poe2".to_string()
 }
 
+fn default_language() -> String {
+    "auto".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -65,8 +69,12 @@ pub struct PersistedUserSettings {
     pub default_fuzzy_pct: f64,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_scale_version: Option<u32>,
     #[serde(default = "default_font_style")]
     pub font_style: String,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poe_sess_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,7 +111,9 @@ impl Default for PersistedUserSettings {
             default_indexed: default_indexed(),
             default_fuzzy_pct: default_fuzzy_pct(),
             ui_scale: default_ui_scale(),
+            ui_scale_version: None,
             font_style: default_font_style(),
+            language: default_language(),
             poe_sess_id: None,
             custom_meta_weights: None,
             custom_meta_weights_label: None,
@@ -342,6 +352,7 @@ mod tests {
         assert_eq!(merged.default_indexed, "3days");
         assert_eq!(merged.ui_scale, 1.0);
         assert_eq!(merged.font_style, "poe2");
+        assert_eq!(merged.language, "auto");
         assert!(merged.auto_estimate_well_choice1);
         assert!(!merged.is_pinned);
         assert_eq!(

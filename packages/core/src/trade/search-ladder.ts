@@ -3,6 +3,7 @@ import {
   throwIfAborted,
   type HttpAbortSignal,
 } from '../net/http-transport.js';
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import type { ParsedItem } from '../parser/item-parser.js';
 import type { ItemRankingResult } from '../scoring/mod-ranking.js';
 import {
@@ -44,6 +45,8 @@ export interface SearchLadderOptions {
   pass2FuzzyPct?: number;
   /** Optional abort signal cancelling in-flight search/fetch calls cleanly */
   signal?: HttpAbortSignal;
+  /** Output locale for relaxation/auth messages (default: `'en'`) */
+  locale?: CoreLocale;
   /** Fired immediately after `/api/trade2/search` resolves (before `/api/trade2/fetch`) */
   onSearchReady?: (info: TradeSearchReadyInfo) => void;
 }
@@ -190,7 +193,12 @@ export async function runSearchLadder(
       throw err;
     }
 
-    const authPrefix = hadSessionCookie ? 'Session Trade2 expirée — ' : '';
+    const isFr = (options.locale ?? DEFAULT_CORE_LOCALE) === 'fr';
+    const authPrefix = hadSessionCookie
+      ? isFr
+        ? 'Session Trade2 expirée — '
+        : 'Trade2 session expired — '
+      : '';
     let fallbackReason =
       w2Filters.length > 0
         ? `${authPrefix}Simplified weight2 group(s) due to Trade2 complexity limit: ${w2Filters.map((f) => f.label).join(', ')}`

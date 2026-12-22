@@ -23,10 +23,15 @@ export function migrateLegacyRepoUrl(url: string): string {
 }
 
 export type FuzzyPresetPct = 0 | 0.05 | 0.1 | 0.15;
-export type UiScalePreset = 0.9 | 1 | 1.15 | 1.3;
+export type UiScalePreset = 0.85 | 1 | 1.15 | 1.3;
 export type FontStylePreset = 'poe2' | 'modern';
+export type LanguageSetting = 'auto' | 'en' | 'fr';
+
+export const CURRENT_UI_SCALE_VERSION = 2;
 
 export interface UserSettings {
+  /** UI & core analysis language (`auto` follows system locale: `fr*` -> French, else English) */
+  language: LanguageSetting;
   /** Explicitly chosen league ID (omit/empty to auto-detect active challenge league) */
   league?: string;
   /** Default price currency filter (`any` includes all listings including alch/chaos) */
@@ -37,8 +42,10 @@ export interface UserSettings {
   defaultIndexed: TradeIndexedOption;
   /** Default fuzzy lower-bound percentage (0 = Exact / 100%) */
   defaultFuzzyPct: FuzzyPresetPct;
-  /** UI zoom scale factor (default: 1 = 100%) */
+  /** UI zoom scale factor (default: 1 = 100%, equivalent to previous 115%) */
   uiScale: UiScalePreset;
+  /** Schema version for one-shot UI scale migration (v2 promotes old 115% to 100%) */
+  uiScaleVersion?: number;
   /** Typography theme: authentic PoE2 Fontin serif vs neutral modern sans-serif */
   fontStyle: FontStylePreset;
   /** Optional PoE session cookie value (never logged) */
@@ -70,11 +77,13 @@ export interface UserSettings {
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
+  language: 'auto',
   defaultPriceOption: 'any',
   defaultStatus: 'securable',
   defaultIndexed: '3days',
   defaultFuzzyPct: 0,
   uiScale: 1,
+  uiScaleVersion: CURRENT_UI_SCALE_VERSION,
   fontStyle: 'poe2',
   remoteMetaWeightsUrl: DEFAULT_REMOTE_META_WEIGHTS_URL,
   autoEstimateWellChoice1: true,
@@ -108,8 +117,9 @@ const VALID_INDEXED_OPTIONS = new Set<TradeIndexedOption>([
 ]);
 
 const VALID_FUZZY_OPTIONS = new Set<FuzzyPresetPct>([0, 0.05, 0.1, 0.15]);
-const VALID_UI_SCALE_OPTIONS = new Set<UiScalePreset>([0.9, 1, 1.15, 1.3]);
+const VALID_UI_SCALE_OPTIONS = new Set<UiScalePreset>([0.85, 1, 1.15, 1.3]);
 const VALID_FONT_STYLES = new Set<FontStylePreset>(['poe2', 'modern']);
+const VALID_LANGUAGE_OPTIONS = new Set<LanguageSetting>(['auto', 'en', 'fr']);
 
 /**
  * Migrate pre-Jalon-4 cached user settings (`categoryTagWeights` + string `version`)
@@ -145,33 +155,50 @@ export function validateMetaWeightsPayload(
 
 export function parseMetaWeightsJson(
   rawJson: string,
+  locale: 'en' | 'fr' = 'en',
 ): { ok: true; weights: MetaWeights } | { ok: false; error: string } {
   try {
     const parsed: unknown = JSON.parse(rawJson);
     return validateMetaWeightsPayload(parsed);
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      error: `JSON invalide : ${err instanceof Error ? err.message : String(err)}`,
+      error: locale === 'fr' ? `JSON invalide : ${msg}` : `Invalid JSON: ${msg}`,
     };
   }
 }
 
 export function validateRemoteMetaWeightsUrl(
   rawUrl: string,
+  locale: 'en' | 'fr' = 'en',
 ): { ok: true; url: string } | { ok: false; error: string } {
+  const isFr = locale === 'fr';
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    return { ok: false, error: 'Veuillez saisir une URL distante valide.' };
+    return {
+      ok: false,
+      error: isFr
+        ? 'Veuillez saisir une URL distante valide.'
+        : 'Please enter a valid remote URL.',
+    };
   }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return { ok: false, error: 'L’URL doit utiliser le protocole http:// ou https://.' };
+      return {
+        ok: false,
+        error: isFr
+          ? 'L’URL doit utiliser le protocole http:// ou https://.'
+          : 'URL must use http:// or https://.',
+      };
     }
     return { ok: true, url: parsed.toString() };
   } catch {
-    return { ok: false, error: 'Format d’URL invalide.' };
+    return {
+      ok: false,
+      error: isFr ? 'Format d’URL invalide.' : 'Invalid URL format.',
+    };
   }
 }
 
@@ -245,11 +272,35 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
       ? (obj['defaultFuzzyPct'] as FuzzyPresetPct)
       : DEFAULT_USER_SETTINGS.defaultFuzzyPct;
 
-  const uiScale =
-    typeof obj['uiScale'] === 'number' &&
-    VALID_UI_SCALE_OPTIONS.has(obj['uiScale'] as UiScalePreset)
-      ? (obj['uiScale'] as UiScalePreset)
-      : DEFAULT_USER_SETTINGS.uiScale;
+  const rawUiScaleVersion =
+    typeof obj['uiScaleVersion'] === 'number' && Number.isFinite(obj['uiScaleVersion'])
+      ? obj['uiScaleVersion']
+      : 0;
+  let uiScale: UiScalePreset;
+  if (rawUiScaleVersion < CURRENT_UI_SCALE_VERSION) {
+    const rawScale = obj['uiScale'];
+    if (rawScale === 1.15) {
+      uiScale = 1;
+    } else if (rawScale === 1.3) {
+      uiScale = 1.15;
+    } else if (rawScale === 0.9) {
+      uiScale = 0.85;
+    } else if (rawScale === 0.85 || rawScale === 1) {
+      uiScale = rawScale;
+    } else {
+      uiScale = DEFAULT_USER_SETTINGS.uiScale;
+    }
+  } else {
+    uiScale =
+      typeof obj['uiScale'] === 'number' &&
+      VALID_UI_SCALE_OPTIONS.has(obj['uiScale'] as UiScalePreset)
+        ? (obj['uiScale'] as UiScalePreset)
+        : DEFAULT_USER_SETTINGS.uiScale;
+  }
+  const uiScaleVersion =
+    rawUiScaleVersion >= CURRENT_UI_SCALE_VERSION
+      ? rawUiScaleVersion
+      : CURRENT_UI_SCALE_VERSION;
 
   const fontStyle =
     typeof obj['fontStyle'] === 'string' &&
@@ -282,12 +333,20 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
       ? obj['isPinned']
       : DEFAULT_USER_SETTINGS.isPinned;
 
+  const language =
+    typeof obj['language'] === 'string' &&
+    VALID_LANGUAGE_OPTIONS.has(obj['language'] as LanguageSetting)
+      ? (obj['language'] as LanguageSetting)
+      : DEFAULT_USER_SETTINGS.language;
+
   const settings: UserSettings = {
+    language,
     defaultPriceOption,
     defaultStatus,
     defaultIndexed,
     defaultFuzzyPct,
     uiScale,
+    uiScaleVersion,
     fontStyle,
     autoEstimateWellChoice1,
     ritualPatientDevotion,
@@ -444,9 +503,14 @@ export async function loadUserSettings(
     rawFromFile,
     options?.localStorage,
   );
+  const unwrappedForScale = unwrapEnvelopeObject(mergedRaw);
+  const needsUiScaleMigration =
+    unwrappedForScale !== null &&
+    (typeof unwrappedForScale['uiScaleVersion'] !== 'number' ||
+      unwrappedForScale['uiScaleVersion'] < CURRENT_UI_SCALE_VERSION);
   const merged = mergeWithDefaults(mergedRaw);
 
-  if (migrated) {
+  if (migrated || needsUiScaleMigration) {
     try {
       await saveUserSettings(cache, merged);
     } catch {

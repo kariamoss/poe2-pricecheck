@@ -964,7 +964,7 @@ export function buildTradeQuery(
             {
               id: 'type.rarity',
               kind: 'misc' as const,
-              label: `Rareté: ${effectiveUniqueRarity}`,
+              label: `Rarity: ${effectiveUniqueRarity}`,
               score: 0,
               option: effectiveUniqueRarity,
             },
@@ -1448,7 +1448,7 @@ export function buildTradeQuery(
     appliedFilters.push({
       id: 'type.rarity',
       kind: 'misc',
-      label: `Rareté: ${effectiveRarity}`,
+      label: `Rarity: ${effectiveRarity}`,
       score: 0,
       option: effectiveRarity,
     });

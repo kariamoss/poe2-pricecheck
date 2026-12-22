@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { evaluateRitualFavour, type RitualVerdict } from '@poe2-pricecheck/core';
+import { useI18n, type TranslationKey } from '../i18n/index.js';
 import type { RitualUiState } from '../utils/item-history.js';
 import { EditPencilIcon, RitualAltarIcon } from './Icons.js';
 
@@ -36,16 +37,16 @@ function formatExPer1k(val: number): string {
   return val.toFixed(1);
 }
 
-function verdictBadgeLabel(verdict: RitualVerdict): string {
+function verdictBadgeKey(verdict: RitualVerdict): TranslationKey {
   switch (verdict) {
     case 'jackpot':
-      return 'Jackpot';
+      return 'ritual.jackpot';
     case 'profitable':
-      return 'Rentable';
+      return 'ritual.profitable';
     case 'marginal':
-      return 'Moyen';
+      return 'ritual.marginal';
     case 'skip':
-      return 'Skip';
+      return 'ritual.skip';
   }
 }
 
@@ -58,6 +59,7 @@ export function RitualFavourBanner({
   isPricing,
   onUpdateTributeCost,
 }: RitualFavourBannerProps) {
+  const { t, locale } = useI18n();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -106,6 +108,7 @@ export function RitualFavourBanner({
             ? { availableTribute: ritualState.availableTribute }
             : {}),
           deferCostMultiplier: patientDevotion ? 0.5 : 1.0,
+          locale,
         })
       : null;
 
@@ -116,7 +119,7 @@ export function RitualFavourBanner({
       <div className="ritual-header-row">
         <span className="ritual-title">
           <RitualAltarIcon size={13} />
-          <span>FAVEUR RITUAL</span>
+          <span>{t('ritual.title')}</span>
         </span>
 
         {evaluation ? (
@@ -125,12 +128,12 @@ export function RitualFavourBanner({
               {formatExPer1k(evaluation.exPer1kTribute)} ex / 1k
             </span>
             <span className={`ritual-verdict-badge ritual-badge-${evaluation.verdict}`}>
-              {verdictBadgeLabel(evaluation.verdict)}
+              {t(verdictBadgeKey(evaluation.verdict))}
             </span>
           </div>
         ) : hasCost ? (
           <span className="ritual-scanning-hint">
-            {isPricing ? 'Calcul du prix…' : 'Prix indisponible'}
+            {isPricing ? t('ritual.calculating') : t('ritual.priceUnavailable')}
           </span>
         ) : null}
       </div>
@@ -144,7 +147,7 @@ export function RitualFavourBanner({
               setDraft(String(tributeCost));
               setEditing(true);
             }}
-            title="Cliquer pour modifier le coût Tribute"
+            title={t('ritual.editCostTitle')}
           >
             <span>{formatTributeInt(tributeCost)} Tribute</span>
             <EditPencilIcon size={11} />
@@ -152,7 +155,7 @@ export function RitualFavourBanner({
         ) : (
           <form className="ritual-cost-form" onSubmit={handleSubmit}>
             <label className="ritual-cost-label" htmlFor="ritual-tribute-input">
-              Tribute :
+              {t('ritual.tributeLabel')}
             </label>
             <input
               id="ritual-tribute-input"
@@ -160,7 +163,7 @@ export function RitualFavourBanner({
               type="text"
               inputMode="numeric"
               className="ritual-cost-input mono"
-              placeholder="ex. 2450"
+              placeholder={t('ritual.tributePlaceholder')}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onBlur={() => {
@@ -184,7 +187,7 @@ export function RitualFavourBanner({
 
         {stackSize > 1 && unitPriceEx !== null && (
           <span className="ritual-stack-calc mono">
-            {stackSize} × {formatExAmount(unitPriceEx)} ex ={' '}
+            {stackSize} x {formatExAmount(unitPriceEx)} ex ={' '}
             {formatExAmount(unitPriceEx * stackSize)} ex
           </span>
         )}
@@ -194,10 +197,10 @@ export function RitualFavourBanner({
             className="ritual-defer-chip mono"
             title={
               evaluation.deferCostSource === 'exact'
-                ? 'Coût de Deferral lu depuis le jeu'
+                ? t('ritual.deferExactTitle')
                 : patientDevotion
-                  ? 'Estimation Defer (-50% Patient Devotion actif)'
-                  : 'Estimation Defer (~15% du coût Tribute)'
+                  ? t('ritual.deferPatientTitle')
+                  : t('ritual.deferEstTitle')
             }
           >
             Defer {evaluation.deferCostSource === 'exact' ? '' : '~'}
@@ -206,8 +209,8 @@ export function RitualFavourBanner({
         )}
 
         {ritualState.availableTribute !== undefined && (
-          <span className="ritual-balance-chip mono" title="Solde Tribute détecté à l'écran">
-            Solde {formatTributeInt(ritualState.availableTribute)}
+          <span className="ritual-balance-chip mono" title={t('ritual.balanceTitle')}>
+            {t('ritual.balanceLabel', { val: formatTributeInt(ritualState.availableTribute) })}
           </span>
         )}
       </div>

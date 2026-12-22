@@ -1,4 +1,5 @@
 import type { WellOfSoulsOption } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import type { WellOfSoulsUiState } from '../utils/item-history.js';
 import { AlertTriangleIcon, EstimateCoinIcon, WellOrbIcon } from './Icons.js';
 
@@ -26,11 +27,12 @@ export function WellOfSoulsPanel({
   onEstimateOption,
   onOpenTrade,
 }: WellOfSoulsPanelProps) {
+  const { t } = useI18n();
   if (state.scanning) {
     return (
       <div className="well-panel well-panel-loading">
         <span className="loading-spinner" />
-        <span>Scan OCR Well of Souls en cours…</span>
+        <span>{t('well.scanning')}</span>
       </div>
     );
   }
@@ -55,11 +57,11 @@ export function WellOfSoulsPanel({
   const count = options.length;
   const titleText =
     count === 3
-      ? 'Well of Souls — 3 choix détectés'
-      : `Well of Souls — ${count} choix détecté${count > 1 ? 's' : ''}`;
+      ? t('well.title3')
+      : t('well.titleCount', { count });
 
   return (
-    <div className="well-panel" role="region" aria-label="Analyseur Well of Souls">
+    <div className="well-panel" role="region" aria-label={t('well.ariaLabel')}>
       <div className="well-panel-header">
         <span className="well-panel-title">
           <WellOrbIcon size={13} />
@@ -72,7 +74,7 @@ export function WellOfSoulsPanel({
 
       {options.length === 0 ? (
         <div className="well-panel-empty">
-          {state.notice ?? 'Aucun mod détecté dans les boutons Well of Souls.'}
+          {state.notice ?? t('well.emptyMods')}
         </div>
       ) : (
         <div className="well-choices-list">
@@ -102,8 +104,8 @@ export function WellOfSoulsPanel({
                       }`}
                       title={
                         opt.isRecommended
-                          ? 'Meilleur choix recommandé selon les poids méta'
-                          : `Rang #${opt.rank}`
+                          ? t('well.bestTitle')
+                          : t('well.rankTitle', { rank: opt.rank })
                       }
                     >
                       {opt.isRecommended ? `★ #${opt.rank}` : `#${opt.rank}`}
@@ -130,7 +132,7 @@ export function WellOfSoulsPanel({
                     {priceInfo?.status === 'loading' ? (
                       <span className="well-price-loading">
                         <span className="loading-spinner well-spinner" />
-                        <span>Estimation…</span>
+                        <span>{t('well.estimating')}</span>
                       </span>
                     ) : priceInfo?.status === 'done' && !priceInfo.stale ? (
                       (() => {
@@ -143,11 +145,21 @@ export function WellOfSoulsPanel({
                           (confidenceScore !== undefined && confidenceScore < 45);
                         const hitsLabel =
                           totalHits !== undefined
-                            ? `${totalHits} offre${totalHits > 1 ? 's' : ''}`
+                            ? totalHits === 1
+                              ? t('estimate.offerCountOne', { count: totalHits })
+                              : t('estimate.offersCount', { count: totalHits })
                             : undefined;
+                        const confSuffix =
+                          confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : '';
                         const reliabilityTitle = isLowReliability
-                          ? `Fiabilité faible (${hitsLabel ?? 'peu de comparables'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''}) — prix potentiellement gonflé`
-                          : `Estimation Trade2 (${hitsLabel ?? 'comparables'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''})`;
+                          ? t('well.lowReliability', {
+                              hits: hitsLabel ?? t('well.fewComparables'),
+                              conf: confSuffix,
+                            })
+                          : t('well.reliableTitle', {
+                              hits: hitsLabel ?? '',
+                              conf: confSuffix,
+                            });
 
                         return (
                           <div className="well-price-group">
@@ -166,7 +178,7 @@ export function WellOfSoulsPanel({
                               {isLowReliability ? (
                                 <span className="well-price-hits well-price-hits-warn">
                                   <AlertTriangleIcon size={11} />
-                                  <span>{hitsLabel ?? 'faible'}</span>
+                                  <span>{hitsLabel ?? t('well.lowLabel')}</span>
                                 </span>
                               ) : (
                                 hitsLabel && (
@@ -178,8 +190,8 @@ export function WellOfSoulsPanel({
                               <button
                                 type="button"
                                 className="well-trade-link-btn"
-                                title="Ouvrir cette recherche Trade2 dans le navigateur"
-                                aria-label="Ouvrir sur Trade2"
+                                title={t('well.openTradeTitle')}
+                                aria-label={t('well.openTradeAria')}
                                 onClick={() => {
                                   if (onOpenTrade && priceInfo.tradeUrl) {
                                     onOpenTrade(priceInfo.tradeUrl);
@@ -200,21 +212,23 @@ export function WellOfSoulsPanel({
                         }`}
                         title={
                           priceInfo?.stale
-                            ? `Filtres modifiés — cliquer pour ré-estimer${priceInfo.displayPrice ? ` (précédent : ${priceInfo.displayPrice})` : ''}`
+                            ? t('well.staleTitle', {
+                                prev: priceInfo.displayPrice ? ` (${priceInfo.displayPrice})` : '',
+                              })
                             : priceInfo?.status === 'error' && priceInfo.error
-                              ? `${priceInfo.error} — Cliquer pour réessayer`
-                              : 'Lancer une estimation Trade2 pour ce choix'
+                              ? t('well.errorRetryTitle', { error: priceInfo.error })
+                              : t('well.estimateTitle')
                         }
                         onClick={() => onEstimateOption(opt)}
                       >
                         {priceInfo?.stale ? (
-                          '↻ Ré-estimer'
+                          t('well.reestimate')
                         ) : priceInfo?.status === 'error' ? (
-                          '↻ Réessayer'
+                          t('common.retry')
                         ) : (
                           <>
                             <EstimateCoinIcon size={12} />
-                            <span>Estimer</span>
+                            <span>{t('well.estimateBtn')}</span>
                           </>
                         )}
                       </button>
@@ -229,11 +243,11 @@ export function WellOfSoulsPanel({
                         className={`well-synergy-badge ${
                           opt.synergyKind === 'conflict' ? 'well-synergy-neg' : 'well-synergy-pos'
                         }`}
-                        title={`${opt.synergyReason || (opt.synergyKind === 'conflict' ? 'Hors-build' : 'Synergie')} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`}
+                        title={`${opt.synergyReason || (opt.synergyKind === 'conflict' ? t('filter.offBuild') : t('filter.synergy'))} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`}
                       >
                         {opt.synergyKind === 'conflict'
-                          ? `Hors-build ${opt.synergyDelta.toFixed(1)}`
-                          : `Synergie +${opt.synergyDelta.toFixed(1)}`}
+                          ? `${t('filter.offBuild')} ${opt.synergyDelta.toFixed(1)}`
+                          : `${t('filter.synergy')} +${opt.synergyDelta.toFixed(1)}`}
                       </span>
                     )}
                     {opt.statDeltas.slice(0, 3).map((d) => (
@@ -242,16 +256,23 @@ export function WellOfSoulsPanel({
                       </span>
                     ))}
                     {!opt.resolved && (
-                      <span className="well-unmatched-chip">Non mappé Trade2</span>
+                      <span className="well-unmatched-chip">{t('well.unmapped')}</span>
                     )}
                   </div>
 
                   <div
                     className="well-weight-box"
-                    title={`Poids méta ${opt.metaScore.toFixed(1)}${Math.abs(opt.synergyDelta) >= 0.05 ? ` · ${opt.synergyReason || 'Synergie'} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})` : ''} · Tags : ${opt.tags.join(', ') || 'aucun'}`}
+                    title={t('well.weightTooltip', {
+                      score: opt.metaScore.toFixed(1),
+                      syn:
+                        Math.abs(opt.synergyDelta) >= 0.05
+                          ? ` · ${opt.synergyReason || t('filter.synergy')} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`
+                          : '',
+                      tags: opt.tags.join(', ') || t('common.none'),
+                    })}
                   >
                     <span className={`well-weight-badge well-weight-${tone} mono`}>
-                      Poids {opt.metaScore.toFixed(1)}
+                      {t('well.weightBadge', { score: opt.metaScore.toFixed(1) })}
                     </span>
                     <span className="well-weight-bar" aria-hidden="true">
                       <span

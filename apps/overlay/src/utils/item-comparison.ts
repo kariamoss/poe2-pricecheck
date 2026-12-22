@@ -244,7 +244,9 @@ export function computeListingComparison(
   currentItem: ParsedItem,
   listing: TradeListing,
   currentRanking?: ItemRankingResult,
+  locale: 'en' | 'fr' = 'en',
 ): ListingComparisonResult {
+  const isFr = locale === 'fr';
   const isWeapon = currentItem.category.startsWith('weapon.');
   const np = currentItem.normalizedProperties;
   const extended = listing.item?.extended;
@@ -312,10 +314,10 @@ export function computeListingComparison(
     const listRunes =
       listing.itemDetails?.runeSockets ?? listing.itemDetails?.runeMods.length ?? 0;
 
-    const lifeDiff = buildIntStatDiff('life', 'Vie', curLife, listLife);
+    const lifeDiff = buildIntStatDiff('life', isFr ? 'Vie' : 'Life', curLife, listLife);
     const resDiff = buildIntStatDiff('ele_res', 'Ele Res', curEleRes, listEleRes, '%');
     const arDiff = buildIntStatDiff('ar', 'Armour', curAr, listAr);
-    const evDiff = buildIntStatDiff('ev', 'Évasion', curEv, listEv);
+    const evDiff = buildIntStatDiff('ev', isFr ? 'Évasion' : 'Evasion', curEv, listEv);
     const esDiff = buildIntStatDiff('es', 'ES', curEs, listEs);
     const spiritDiff = buildIntStatDiff('spirit', 'Spirit', curSpirit, listSpirit);
     const runesDiff = buildIntStatDiff('runes', 'Runes', curRunes, listRunes);
@@ -344,13 +346,17 @@ export function computeListingComparison(
             key: 'corrupted',
             text: 'Corrupted',
             tone: 'warn',
-            tooltip: "L'offre est Corrupted (non craftable), contrairement à votre objet",
+            tooltip: isFr
+              ? "L'offre est Corrupted (non craftable), contrairement à votre objet"
+              : 'Listing is Corrupted (not craftable), unlike your item',
           }
         : {
             key: 'corrupted',
             text: 'Non-Corrupted',
             tone: 'pos',
-            tooltip: "L'offre est Non-Corrupted (craftable), contrairement à votre objet",
+            tooltip: isFr
+              ? "L'offre est Non-Corrupted (craftable), contrairement à votre objet"
+              : 'Listing is Non-Corrupted (craftable), unlike your item',
           },
     );
   }
@@ -365,7 +371,9 @@ export function computeListingComparison(
       key: 'open_slots',
       text: `Slots ${listedOpen} (${delta > 0 ? `+${delta}` : delta})`,
       tone: delta > 0 ? 'pos' : 'neg',
-      tooltip: `Slots d'affixes ouverts : ${listedOpen} sur l'offre vs ${currentOpen} sur votre objet`,
+      tooltip: isFr
+        ? `Slots d'affixes ouverts : ${listedOpen} sur l'offre vs ${currentOpen} sur votre objet`
+        : `Open affix slots: ${listedOpen} on listing vs ${currentOpen} on your item`,
     });
   }
 
@@ -380,7 +388,9 @@ export function computeListingComparison(
       key: 'ilvl',
       text: `iLvl ${listedIlvl} (${delta > 0 ? `+${delta}` : delta})`,
       tone: delta > 0 ? 'pos' : 'neg',
-      tooltip: `Item Level : ${listedIlvl} sur l'offre vs ${currentItem.itemLevel} sur votre objet`,
+      tooltip: isFr
+        ? `Item Level : ${listedIlvl} sur l'offre vs ${currentItem.itemLevel} sur votre objet`
+        : `Item Level: ${listedIlvl} on listing vs ${currentItem.itemLevel} on your item`,
     });
   }
 

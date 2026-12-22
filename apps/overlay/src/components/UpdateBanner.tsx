@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n/index.js';
 import type { UpdateState } from '../update-service.js';
 import { CloseIcon } from './Icons.js';
 
@@ -16,6 +17,7 @@ export function UpdateBanner({
   onOpenNotes,
   onDismiss,
 }: UpdateBannerProps) {
+  const { t } = useI18n();
   const version = updateState.latestVersion;
   if (!version) {
     return null;
@@ -32,17 +34,15 @@ export function UpdateBanner({
       <span className="update-banner-text">
         {isDownloading ? (
           <>
-            Téléchargement <strong className="mono">v{version}</strong> ({updateState.progressPct}
-            %)
+            {t('update.downloading')} <strong className="mono">v{version}</strong> (
+            {updateState.progressPct}%)
           </>
         ) : isInstalling ? (
           <>
-            Installation de <strong className="mono">v{version}</strong>…
+            {t('update.installing')} <strong className="mono">v{version}</strong>...
           </>
         ) : (
-          <>
-            Mise à jour <strong className="mono">v{version}</strong> disponible
-          </>
+          <>{t('update.available', { version: `v${version}` })}</>
         )}
       </span>
       <div className="update-banner-actions">
@@ -51,18 +51,18 @@ export function UpdateBanner({
             type="button"
             className="update-banner-dl-btn"
             onClick={onOpenUpdateSettings}
-            title="Ouvrir la section Mise à jour dans Réglages"
+            title={t('footer.updateBadgeTitle')}
           >
-            {isDownloading || isInstalling ? 'Suivre' : 'Mettre à jour'}
+            {isDownloading || isInstalling ? t('update.followBtn') : t('update.updateBtn')}
           </button>
         ) : manualUrl ? (
           <button
             type="button"
             className="update-banner-dl-btn"
             onClick={() => onDownloadManual(manualUrl)}
-            title={`Télécharger l'installeur v${version} dans le navigateur`}
+            title={t('update.manualTitle', { version: `v${version}` })}
           >
-            Télécharger
+            {t('update.downloadBtn')}
           </button>
         ) : null}
         {showNotesLink && notesUrl && !isDownloading && !isInstalling && (
@@ -70,9 +70,9 @@ export function UpdateBanner({
             type="button"
             className="update-banner-notes-btn"
             onClick={() => onOpenNotes(notesUrl)}
-            title="Voir les notes de version sur GitHub"
+            title={t('update.notesTitle')}
           >
-            Notes
+            {t('update.notesBtn')}
           </button>
         )}
         {!isDownloading && !isInstalling && (
@@ -80,8 +80,8 @@ export function UpdateBanner({
             type="button"
             className="icon-btn update-banner-close-btn"
             onClick={onDismiss}
-            title="Plus tard"
-            aria-label="Plus tard — masquer ce bandeau de mise à jour"
+            title={t('update.laterTitle')}
+            aria-label={t('update.laterAria')}
           >
             <CloseIcon size={12} />
           </button>

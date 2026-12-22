@@ -7,6 +7,7 @@ import {
   type CurrencySearchEntry,
   type TradeStaticCategory,
 } from '@poe2-pricecheck/core';
+import { useI18n, type TranslationKey } from '../i18n/index.js';
 import { formatAmountNumber, formatCopyPriceNote } from '../utils/filter-state.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CurrencyQuickSearch } from './CurrencyQuickSearch.js';
@@ -23,22 +24,22 @@ interface CurrencyCardProps {
   onOpenExchange?: (haveId: string, stackSize: number) => void;
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  Currency: 'Devises',
-  Fragments: 'Fragments',
-  Abyss: 'Abyss',
-  UncutGems: 'Gemmes brutes',
-  LineageSupportGems: 'Lineage Gems',
-  Essences: 'Essences',
-  SoulCores: 'Soul Cores',
-  Idols: 'Idols',
-  Runes: 'Runes',
-  Ritual: 'Omens',
-  Expedition: 'Expedition',
-  Delirium: 'Emotions',
-  Breach: 'Catalysts',
-  Verisium: 'Verisium',
-  Forgemarks: 'Forgemarks',
+const CATEGORY_KEYS: Record<string, TranslationKey> = {
+  Currency: 'cc.catCurrency',
+  Fragments: 'cc.catFragments',
+  Abyss: 'cc.catAbyss',
+  UncutGems: 'cc.catUncutGems',
+  LineageSupportGems: 'cc.catLineageGems',
+  Essences: 'cc.catEssences',
+  SoulCores: 'cc.catSoulCores',
+  Idols: 'cc.catIdols',
+  Runes: 'cc.catRunes',
+  Ritual: 'cc.catRitual',
+  Expedition: 'cc.catExpedition',
+  Delirium: 'cc.catDelirium',
+  Breach: 'cc.catBreach',
+  Verisium: 'cc.catVerisium',
+  Forgemarks: 'cc.catForgemarks',
 };
 
 function formatIntSpaces(val: number): string {
@@ -151,19 +152,20 @@ function RelativeSparklineSvg({
 function renderDeltaCell(
   comp: CurrencyPairComparison,
   hasRealMarketComparison: boolean,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
 ): { text: string; className: string } {
   if (!comp.isLiquid) {
-    return { text: 'Illiquide', className: 'cc-delta-illiquid' };
+    return { text: t('cc.deltaIlliquid'), className: 'cc-delta-illiquid' };
   }
   if (!comp.stackReachable) {
     const minStr = comp.minUnitsForOne ? formatIntSpaces(comp.minUnitsForOne) : '?';
-    return { text: `Min. ~${minStr} u`, className: 'cc-delta-unreachable' };
+    return { text: t('cc.deltaMinUnits', { count: minStr }), className: 'cc-delta-unreachable' };
   }
   if (!hasRealMarketComparison) {
-    return { text: 'Equiv.', className: 'cc-delta-equiv' };
+    return { text: t('cc.deltaEquiv'), className: 'cc-delta-equiv' };
   }
   if (comp.isBest) {
-    return { text: 'Meilleure', className: 'cc-delta-best' };
+    return { text: t('cc.deltaBest'), className: 'cc-delta-best' };
   }
   const rounded = Math.round(comp.deltaNetPct * 10) / 10;
   if (rounded >= 0) {
@@ -185,6 +187,7 @@ export function CurrencyCard({
   onSelectCurrency,
   onOpenExchange,
 }: CurrencyCardProps) {
+  const { t } = useI18n();
   const [qtyInput, setQtyInput] = useState(String(advice.stackSize));
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -206,17 +209,33 @@ export function CurrencyCard({
     [advice, parsedQty],
   );
 
-  const categoryLabel = CATEGORY_LABELS[advice.category] ?? advice.category;
+  const catKey = CATEGORY_KEYS[advice.category];
+  const categoryLabel = catKey ? t(catKey) : advice.category;
   const liquidityTone = advice.spreadAdvice.liquidity;
 
-  const hasRelativeSpark = advice.relativeTrend.relativeSeries.length >= 2;
-  const sparkSeries = hasRelativeSpark
-    ? advice.relativeTrend.relativeSeries
-    : advice.relativeTrend.rawSparkline?.data ?? [];
-  const sparkDelta = hasRelativeSpark
-    ? (advice.relativeTrend.delta7dVsDiv ?? 0)
-    : (advice.relativeTrend.rawSparkline?.totalChange ?? null);
-  const sparkCaption = hasRelativeSpark ? '7j vs Div' : '7j poe.ninja';
+  const isDivineBenchmark =
+    advice.id === 'divine' || advice.relativeTrend.isDivineBenchmark === true;
+  const hasRelativeSpark = !isDivineBenchmark && advice.relativeTrend.relativeSeries.length >= 2;
+  const sparkSeries = isDivineBenchmark
+    ? (advice.relativeTrend.rawSparkline?.data ?? [])
+    : hasRelativeSpark
+      ? advice.relativeTrend.relativeSeries
+      : (advice.relativeTrend.rawSparkline?.data ?? []);
+  const sparkDelta = isDivineBenchmark
+    ? (advice.relativeTrend.delta7dVsEx ?? advice.relativeTrend.rawSparkline?.totalChange ?? null)
+    : hasRelativeSpark
+      ? (advice.relativeTrend.delta7dVsDiv ?? 0)
+      : (advice.relativeTrend.rawSparkline?.totalChange ?? null);
+  const sparkCaption = isDivineBenchmark
+    ? t('cc.sparkCaptionEx')
+    : hasRelativeSpark
+      ? t('cc.sparkCaptionDiv')
+      : t('cc.sparkCaptionRaw');
+  const sparkTitle = isDivineBenchmark
+    ? t('cc.sparkTitleEx')
+    : hasRelativeSpark
+      ? t('cc.sparkTitleDiv', { count: advice.relativeTrend.validPointsCount })
+      : t('cc.sparkTitleRaw');
 
   const primaryUnitIsDivine = advice.unit.divine >= 1;
   const primaryUnitText = primaryUnitIsDivine
@@ -264,14 +283,14 @@ export function CurrencyCard({
   const sourceHint = advice.sources.gggCdn
     ? `poe.ninja + GGG Exchange${advice.sources.digestId ? ` (#${advice.sources.digestId})` : ''}`
     : gggDigestLoaded
-      ? 'Aucun échange GGG sur la dernière heure'
+      ? t('cc.srcNoGggHour')
       : advice.sources.gggReason
-        ? `poe.ninja seul (${advice.sources.gggReason})`
-        : 'poe.ninja seul (spread GGG indisponible)';
+        ? t('cc.srcNinjaOnly', { reason: advice.sources.gggReason })
+        : t('cc.srcNinjaNoSpread');
 
   return (
-    <section className="currency-card" aria-label="Analyse Currency Exchange">
-      {/* 1. Barre meta compacte (sans répéter le nom déjà affiché dans HeaderBar) */}
+    <section className="currency-card" aria-label={t('cc.ariaLabel')}>
+      {/* 1. Compact meta bar */}
       <div className="cc-meta-bar">
         <div className="cc-meta-left">
           <CurrencyIcon currency={advice.id} staticData={staticData} size={18} />
@@ -280,11 +299,14 @@ export function CurrencyCard({
             className={`cc-liq-badge cc-liq-${liquidityTone}`}
             title={
               advice.volumePrimaryValue !== undefined
-                ? `Volume poe.ninja : ${advice.volumePrimaryValue.toFixed(1)} div · ${sourceHint}`
+                ? t('cc.volTitle', {
+                    vol: advice.volumePrimaryValue.toFixed(1),
+                    source: sourceHint,
+                  })
                 : sourceHint
             }
           >
-            Liq. {advice.spreadAdvice.liquidityLabel}
+            {t('cc.liqPrefix', { label: advice.spreadAdvice.liquidityLabel })}
           </span>
         </div>
         {onSelectCurrency && (
@@ -292,10 +314,10 @@ export function CurrencyCard({
             type="button"
             className={`cc-search-toggle ${searchOpen ? 'cc-search-toggle-active' : ''}`}
             onClick={() => setSearchOpen((prev) => !prev)}
-            title="Rechercher une autre currency Exchange"
+            title={t('cc.searchToggleTitle')}
           >
             <SearchIcon size={12} />
-            <span>Chercher</span>
+            <span>{t('cc.searchToggle')}</span>
           </button>
         )}
       </div>
@@ -322,7 +344,9 @@ export function CurrencyCard({
             <span className="cc-unit-alt mono">{secondaryUnitText}</span>
           </div>
           <div className="cc-stack-total-row">
-            <span className="cc-stack-total-label">Stack (x{advice.stackSize})</span>
+            <span className="cc-stack-total-label">
+              {t('cc.stackLabel', { count: advice.stackSize })}
+            </span>
             <span className="cc-stack-total-val mono">
               {formatCurrencyInline(stackPrimaryValue, stackPrimaryUnit)}
               <CurrencyIcon currency={stackPrimaryUnit} staticData={staticData} size={15} />
@@ -331,14 +355,7 @@ export function CurrencyCard({
         </div>
 
         {sparkSeries.length >= 2 && sparkDelta !== null && (
-          <div
-            className="cc-spark-box"
-            title={
-              hasRelativeSpark
-                ? `Tendance 7 jours relative à la Divine (${advice.relativeTrend.validPointsCount} pts)`
-                : 'Tendance 7 jours brute poe.ninja (base Divine absente)'
-            }
-          >
+          <div className="cc-spark-box" title={sparkTitle}>
             <RelativeSparklineSvg
               series={sparkSeries}
               deltaPct={sparkDelta}
@@ -362,18 +379,21 @@ export function CurrencyCard({
         </div>
       ) : (
         <div
-          className={`cc-reserve-box cc-reserve-${advice.reserveVerdict.tone}`}
+          className={`cc-reserve-box cc-reserve-${advice.reserveVerdict.tone} ${
+            isDivineBenchmark ? 'cc-reserve-ref' : ''
+          }`}
           title={advice.reserveVerdict.priorTooltip}
         >
           <div className="cc-reserve-badge-row">
             {advice.reserveVerdict.diverging && <WarningIcon size={13} className="cc-warn-icon" />}
             <span className="cc-reserve-title">{reserveLabel}</span>
-            <span className="cc-reserve-stage">
-              {advice.reserveVerdict.stage === 'confirmed'
-                ? 'Ligue'
-                : advice.reserveVerdict.stage === 'diverging'
-                  ? 'Alerte'
-                  : 'Prior'}
+            <span className={`cc-reserve-stage ${advice.reserveVerdict.badgeLabel ? 'cc-reserve-stage-ref' : ''}`}>
+              {advice.reserveVerdict.badgeLabel ??
+                (advice.reserveVerdict.stage === 'confirmed'
+                  ? t('cc.stageLeague')
+                  : advice.reserveVerdict.stage === 'diverging'
+                    ? t('cc.stageAlert')
+                    : t('cc.stagePrior'))}
             </span>
           </div>
           <div className="cc-reserve-desc">{advice.reserveVerdict.explanation}</div>
@@ -384,20 +404,28 @@ export function CurrencyCard({
       {advice.comparisons.length > 0 && (
         <div className="cc-compare-wrap">
           <div className="cc-compare-head">
-            <span>DEVISE</span>
-            <span>RATIO</span>
-            <span>{advice.hasRealMarketComparison ? 'VS MEILL.' : 'STACK'}</span>
-            <span>GOLD EST.</span>
+            <span>{t('cc.colCurrency')}</span>
+            <span>{t('cc.colRatio')}</span>
+            <span>{advice.hasRealMarketComparison ? t('cc.colVsBest') : t('cc.colStack')}</span>
+            <span>{t('cc.colGoldEst')}</span>
           </div>
           {advice.comparisons.slice(0, 3).map((comp) => {
-            const delta = renderDeltaCell(comp, advice.hasRealMarketComparison);
+            const delta = renderDeltaCell(comp, advice.hasRealMarketComparison, t);
             const rowTitle =
               comp.illiquidReason ??
               (!comp.stackReachable && comp.minUnitsForOne
-                ? `Stack insuffisant (${advice.stackSize} u) — minimum ~${formatIntSpaces(comp.minUnitsForOne)} u pour obtenir 1 ${comp.displayName}`
+                ? t('cc.rowStackTooSmall', {
+                    stack: advice.stackSize,
+                    min: formatIntSpaces(comp.minUnitsForOne),
+                    curr: comp.displayName,
+                  })
                 : comp.source === 'ggg-cdn' && comp.spreadPct !== undefined
-                  ? `GGG CDN · spread ${comp.spreadPct.toFixed(1)}% · vol ${Math.round(comp.quoteVolume ?? 0)} ${comp.shortLabel}/h`
-                  : 'Équivalent calculé via poe.ninja (pas de paire directe GGG)');
+                  ? t('cc.rowGggTooltip', {
+                      spread: comp.spreadPct.toFixed(1),
+                      vol: Math.round(comp.quoteVolume ?? 0),
+                      unit: comp.shortLabel,
+                    })
+                  : t('cc.rowNinjaTooltip'));
             return (
               <div
                 key={comp.currency}
@@ -430,9 +458,7 @@ export function CurrencyCard({
           )}
           {!advice.sources.gggCdn && (
             <div className="cc-inline-source" title={sourceHint}>
-              {gggDigestLoaded
-                ? 'Aucun échange GGG sur la dernière heure · équivalents poe.ninja'
-                : 'Equivalents poe.ninja · frais Gold estimés sur unités entières'}
+              {gggDigestLoaded ? t('cc.inlineNoGgg') : t('cc.inlineNinja')}
             </div>
           )}
         </div>
@@ -441,7 +467,7 @@ export function CurrencyCard({
       {/* 5. Calculateur rapide de quantité */}
       <div className="cc-calc-row">
         <label className="cc-calc-label" htmlFor="cc-qty-input">
-          Qté
+          {t('common.qty')}
         </label>
         <input
           id="cc-qty-input"
@@ -450,7 +476,7 @@ export function CurrencyCard({
           inputMode="numeric"
           value={qtyInput}
           onChange={(e) => setQtyInput(e.target.value)}
-          aria-label="Quantité à convertir"
+          aria-label={t('cc.qtyAria')}
         />
         <div className="cc-calc-outputs mono">
           <span>{formatCurrencyInline(yieldCalc.exalted, 'exalted')}</span>
@@ -463,7 +489,7 @@ export function CurrencyCard({
               <span className="cc-calc-sep">·</span>
               <span
                 className={yieldCalc.accumulateWarning ? 'cc-gold-warn' : 'cc-gold-ok'}
-                title={`Gold estimé sur la paire ${yieldCalc.recommendedCurrency}`}
+                title={t('cc.goldPairTitle', { curr: yieldCalc.recommendedCurrency ?? '' })}
               >
                 ~{formatGold(yieldCalc.recommendedGold)}
               </span>
@@ -489,27 +515,27 @@ export function CurrencyCard({
               type="button"
               className="cc-action-btn"
               onClick={() => onOpenExchange(advice.id, advice.stackSize)}
-              title="Comparer dans Échanges (Alt+C)"
+              title={t('cc.openExchangeTitle')}
             >
               <BalanceIcon size={12} />
-              <span>Exchange</span>
+              <span>{t('cc.openExchangeBtn')}</span>
             </button>
           )}
           <button
             type="button"
             className={`cc-action-btn ${copiedFlash ? 'cc-action-ok' : ''}`}
             onClick={handleCopy}
-            title={`Copier "${copyNote}"`}
+            title={t('cc.copyTitle', { note: copyNote })}
           >
             {copiedFlash ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copiedFlash ? 'Copié' : '~price'}</span>
+            <span>{copiedFlash ? t('common.copied') : '~price'}</span>
           </button>
           <button
             type="button"
             className="cc-action-btn cc-action-trade"
             disabled={isPricing}
             onClick={onForceTradeSearch}
-            title="Lancer une recherche classique sur Trade2"
+            title={t('cc.trade2Title')}
           >
             <span>Trade2</span>
             <ExternalLinkIcon size={11} />

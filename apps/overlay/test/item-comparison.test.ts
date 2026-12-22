@@ -164,7 +164,7 @@ Item Level: 78
       },
     };
 
-    const diff = computeListingComparison(currentItem, listedChest, currentRanking);
+    const diff = computeListingComparison(currentItem, listedChest, currentRanking, 'fr');
     expect(diff.isWeapon).toBe(false);
 
     expect(diff.statDiffs.find((s) => s.key === 'life')).toEqual({

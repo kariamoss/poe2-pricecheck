@@ -13,6 +13,7 @@ import {
   type TolerancePresetKind,
 } from '../utils/filter-state.js';
 import type { WellOfSoulsUiState } from '../utils/item-history.js';
+import { useI18n, type TranslationKey } from '../i18n/index.js';
 import { AlertTriangleIcon, SearchIcon, WellOrbIcon } from './Icons.js';
 import { WellOfSoulsPanel } from './WellOfSoulsPanel.js';
 
@@ -38,29 +39,38 @@ interface ItemFilterCardProps {
   onSearch: () => void;
 }
 
-const RARITY_OPTIONS: Array<{ value: TradeRarityOption; label: string }> = [
-  { value: 'nonunique', label: 'Non-Unique' },
-  { value: 'any', label: 'Toutes' },
-  { value: 'normal', label: 'Normal' },
-  { value: 'magic', label: 'Magic' },
-  { value: 'rare', label: 'Rare' },
-  { value: 'unique', label: 'Unique' },
-  { value: 'uniquefoil', label: 'Foil' },
+const RARITY_OPTIONS: Array<{ value: TradeRarityOption; labelKey: TranslationKey }> = [
+  { value: 'nonunique', labelKey: 'filter.rarityNonUnique' },
+  { value: 'any', labelKey: 'filter.rarityAny' },
+  { value: 'normal', labelKey: 'filter.rarityNormal' },
+  { value: 'magic', labelKey: 'filter.rarityMagic' },
+  { value: 'rare', labelKey: 'filter.rarityRare' },
+  { value: 'unique', labelKey: 'filter.rarityUnique' },
+  { value: 'uniquefoil', labelKey: 'filter.rarityFoil' },
 ];
 
-const SELECTION_PRESETS: Array<{ id: SelectionPresetKind; label: string; title: string }> = [
+const SELECTION_PRESETS: Array<{
+  id: SelectionPresetKind;
+  labelKey: TranslationKey;
+  titleKey: TranslationKey;
+}> = [
   {
     id: 'auto',
-    label: '↺ Auto',
-    title: 'Réinitialiser les cases cochées selon la sélection automatique (modRanking)',
+    labelKey: 'filter.presetAuto',
+    titleKey: 'filter.presetAutoTitle',
   },
 ];
 
-const TOLERANCE_PRESETS: Array<{ id: TolerancePresetKind; label: string; title: string }> = [
-  { id: 'exact', label: 'Exact', title: '100 % des valeurs — recalcule et lance la recherche' },
-  { id: 'fuzzy5', label: '-5%', title: '95 % des valeurs — recalcule et lance la recherche' },
-  { id: 'fuzzy10', label: '-10%', title: '90 % des valeurs — recalcule et lance la recherche' },
-  { id: 'fuzzy15', label: '-15%', title: '85 % des valeurs — recalcule et lance la recherche' },
+const TOLERANCE_PRESETS: Array<{
+  id: TolerancePresetKind;
+  label?: string;
+  labelKey?: TranslationKey;
+  titleKey: TranslationKey;
+}> = [
+  { id: 'exact', labelKey: 'filter.presetExact', titleKey: 'filter.presetExactTitle' },
+  { id: 'fuzzy5', label: '-5%', titleKey: 'filter.presetFuzzy5Title' },
+  { id: 'fuzzy10', label: '-10%', titleKey: 'filter.presetFuzzy10Title' },
+  { id: 'fuzzy15', label: '-15%', titleKey: 'filter.presetFuzzy15Title' },
 ];
 
 export function ItemFilterCard({
@@ -84,13 +94,14 @@ export function ItemFilterCard({
   onApplyTolerance,
   onSearch,
 }: ItemFilterCardProps) {
+  const { t, locale } = useI18n();
   const propRows = rows.filter(
     (r) => r.group === 'property' || r.group === 'req' || r.group === 'type',
   );
   const pseudoRows = rows.filter((r) => r.group === 'pseudo');
   const modRows = rows.filter((r) => r.group === 'mod');
   const affixRows = rows.filter((r) => r.group === 'affix');
-  const includedMap = getIncludedParentLabelsMap(rows);
+  const includedMap = getIncludedParentLabelsMap(rows, locale);
   const isUnrevealedDesecratedRow = (r: FilterRow): boolean =>
     r.unrevealed === true ||
     /^(?:unrevealed\s+)?desecrated\s+(?:prefix|suffix|modifier)$/i.test(r.label.trim());
@@ -103,7 +114,7 @@ export function ItemFilterCard({
     affixBalanceProp !== undefined
       ? affixBalanceProp
       : ranking
-        ? computeAffixBalance(item, ranking.rankedMods)
+        ? computeAffixBalance(item, ranking.rankedMods, locale)
         : null;
   const isWellPanelActive = Boolean(wellOfSouls && (wellOfSouls.detected || wellOfSouls.scanning));
   const displayDetailedAffixBar = Boolean(
@@ -128,17 +139,17 @@ export function ItemFilterCard({
                     className={`prop-chip prop-chip-rarity ${
                       rarityVal !== 'any' ? 'prop-chip-rarity-filtered' : 'prop-chip-idle'
                     }`}
-                    title={row.scoreTooltip ?? 'Filtre de rareté'}
+                    title={row.scoreTooltip ?? t('filter.rarityAria')}
                   >
                     <select
                       className="prop-rarity-select"
                       value={rarityVal}
-                      aria-label="Filtre de rareté"
+                      aria-label={t('filter.rarityAria')}
                       onChange={(e) => onChangeRarity(e.target.value as TradeRarityOption)}
                     >
                       {RARITY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
-                          {opt.label}
+                          {t(opt.labelKey)}
                         </option>
                       ))}
                     </select>
@@ -164,7 +175,7 @@ export function ItemFilterCard({
                     <div className="prop-chip-inputs" onClick={(e) => e.stopPropagation()}>
                       {row.isMaxOnly ? (
                         <>
-                          <span className="bound-op">≤</span>
+                          <span className="bound-op">&lt;=</span>
                           <input
                             type="text"
                             inputMode="decimal"
@@ -224,7 +235,7 @@ export function ItemFilterCard({
                       affixBalance.dominant === 'prefix' ? 'affix-balance-dominant' : ''
                     }`}
                   >
-                    Préfixes{' '}
+                    {t('filter.prefixes')}{' '}
                     <span className="mono">{affixBalance.prefixes.totalScore.toFixed(1)}</span>{' '}
                     <span className="affix-balance-count">
                       ({affixBalance.prefixes.used}/{affixBalance.prefixes.max})
@@ -238,7 +249,7 @@ export function ItemFilterCard({
                       affixBalance.dominant === 'suffix' ? 'affix-balance-dominant' : ''
                     }`}
                   >
-                    Suffixes{' '}
+                    {t('filter.suffixes')}{' '}
                     <span className="mono">{affixBalance.suffixes.totalScore.toFixed(1)}</span>{' '}
                     <span className="affix-balance-count">
                       ({affixBalance.suffixes.used}/{affixBalance.suffixes.max})
@@ -317,34 +328,34 @@ export function ItemFilterCard({
           <div className="poe-divider" />
           <div className="filter-toolbar">
             <div className="filter-toolbar-groups">
-              <div className="preset-group" role="group" aria-label="Sélection des filtres">
+              <div className="preset-group" role="group" aria-label={t('filter.selectionGroupAria')}>
                 {SELECTION_PRESETS.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     className={`preset-btn ${activeSelection === p.id ? 'preset-btn-active' : ''}`}
-                    title={p.title}
+                    title={t(p.titleKey)}
                     disabled={isPricing}
                     onClick={() => onApplySelection(p.id)}
                   >
-                    {p.label}
+                    {t(p.labelKey)}
                   </button>
                 ))}
               </div>
 
               <span className="toolbar-sep" aria-hidden="true" />
 
-              <div className="preset-group" role="group" aria-label="Tolérance des bornes">
+              <div className="preset-group" role="group" aria-label={t('filter.toleranceGroupAria')}>
                 {TOLERANCE_PRESETS.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     className={`preset-btn ${activeTolerance === p.id ? 'preset-btn-tolerance-active' : ''}`}
-                    title={p.title}
+                    title={t(p.titleKey)}
                     disabled={isPricing}
                     onClick={() => onApplyTolerance(p.id)}
                   >
-                    {p.label}
+                    {p.labelKey ? t(p.labelKey) : p.label}
                   </button>
                 ))}
               </div>
@@ -355,10 +366,10 @@ export function ItemFilterCard({
               className={`search-trigger-btn ${isDirty ? 'search-trigger-dirty' : ''}`}
               disabled={isPricing}
               onClick={onSearch}
-              title="Relancer la recherche Trade2 (Entrée)"
+              title={t('estimate.searchBtnTitle')}
             >
               <SearchIcon size={12} />
-              <span>↵ Rechercher</span>
+              <span>{t('estimate.searchBtn')}</span>
             </button>
           </div>
         </>
@@ -386,24 +397,28 @@ function ModFilterRow({
   onToggle,
   onChangeBound,
 }: ModFilterRowProps) {
+  const { t } = useI18n();
   const showInputs = row.enabled && row.selectable && row.rawValue !== undefined;
   const isIncluded = !row.enabled && Boolean(includedBadges && includedBadges.length > 0);
   const includedTooltip = isIncluded
-    ? `Déjà inclus dans : ${includedBadges!.map((b) => b.replace(/^→\s*/, '')).join(', ')} (pris en compte dans la recherche)`
+    ? t('filter.includedTooltip', {
+        parents: includedBadges!.map((b) => b.replace(/^(?:->|→)\s*/, '')).join(', '),
+      })
     : undefined;
   const showStrongConflict =
     row.synergyKind === 'conflict' &&
     row.synergyDelta !== undefined &&
     row.synergyDelta <= -0.35;
   const conflictTooltip = showStrongConflict
-    ? `${row.synergyReason || 'Hors-build'} (${row.synergyDelta!.toFixed(2)})`
+    ? `${row.synergyReason || t('filter.offBuild')} (${row.synergyDelta!.toFixed(2)})`
     : undefined;
 
   const isUnmappedStat =
     !row.selectable &&
     row.group === 'mod' &&
     !row.unrevealed &&
-    row.scoreTooltip === 'Stat non reconnue par Trade2';
+    (row.scoreTooltip === 'Stat non reconnue par Trade2' ||
+      row.scoreTooltip === 'Stat not recognized by Trade2');
 
   return (
     <div
@@ -418,7 +433,7 @@ function ModFilterRow({
       } ${isUnmappedStat ? 'mod-row-unmapped' : ''} ${row.section === 'fractured' ? 'mod-row-fractured' : ''} ${
         row.section === 'desecrated' ? 'mod-row-desecrated' : ''
       } ${row.section === 'implicit' || row.section === 'enchant' ? 'mod-row-implicit' : ''}`}
-      title={isUnmappedStat ? 'Stat non reconnue par Trade2' : undefined}
+      title={isUnmappedStat ? t('filter.unmappedStat') : undefined}
       onClick={() => {
         if (row.selectable) onToggle(row.rowKey);
       }}
@@ -478,18 +493,18 @@ function ModFilterRow({
           type="button"
           className="well-scan-btn"
           disabled={wellScanning}
-          title="Scanner les 3 choix du panneau Well of Souls (force_scan)"
+          title={t('filter.wellScanBtnTitle')}
           onClick={(e) => {
             e.stopPropagation();
             onScanWellOfSouls();
           }}
         >
           {wellScanning ? (
-            'Scan…'
+            t('filter.wellScanning')
           ) : (
             <>
               <WellOrbIcon size={12} />
-              <span>Scanner Well of Souls</span>
+              <span>{t('filter.wellScanBtn')}</span>
             </>
           )}
         </button>
@@ -503,7 +518,7 @@ function ModFilterRow({
             className="bound-input"
             value={row.min}
             placeholder="min"
-            aria-label={`Minimum pour ${row.label}`}
+            aria-label={t('filter.minFor', { label: row.label })}
             onChange={(e) => onChangeBound(row.rowKey, 'min', e.target.value)}
           />
           <input
@@ -512,7 +527,7 @@ function ModFilterRow({
             className="bound-input bound-input-max"
             value={row.max}
             placeholder="max"
-            aria-label={`Maximum pour ${row.label}`}
+            aria-label={t('filter.maxFor', { label: row.label })}
             onChange={(e) => onChangeBound(row.rowKey, 'max', e.target.value)}
           />
         </div>

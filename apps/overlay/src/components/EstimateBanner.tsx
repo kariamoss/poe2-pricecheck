@@ -17,6 +17,7 @@ import {
   formatCurrencyAmount,
   formatShortCurrency,
 } from '../utils/filter-state.js';
+import { useI18n, type TranslationKey } from '../i18n/index.js';
 import type { ProvisionalNinjaEstimate, SearchErrorInfo } from '../services/pricecheck-service.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CheckIcon, CopyIcon, ExternalLinkIcon, SearchIcon } from './Icons.js';
@@ -54,24 +55,24 @@ function confidenceTone(label: ConfidenceLabel): 'high' | 'mid' | 'low' {
   return 'low';
 }
 
-function priceOptionBadgeLabel(opt: TradePriceOption): string {
+function priceOptionBadgeKey(opt: TradePriceOption): TranslationKey | null {
   switch (opt) {
     case 'exalted_divine':
-      return 'Ex / Div';
+      return 'estimate.priceOptExDiv';
     case 'exalted':
-      return 'Ex uniquement';
+      return 'estimate.priceOptEx';
     case 'divine':
-      return 'Div uniquement';
+      return 'estimate.priceOptDiv';
     case 'chaos':
-      return 'Chaos';
+      return 'estimate.priceOptChaos';
     case 'any':
-      return 'Toutes devises';
+      return 'estimate.priceOptAny';
     default:
-      return '';
+      return null;
   }
 }
 
-function SparklineSvg({ sparkline }: { sparkline: CurrencySparkline }) {
+function SparklineSvg({ sparkline, ariaLabel }: { sparkline: CurrencySparkline; ariaLabel: string }) {
   const pts = sparkline.data;
   if (pts.length < 2) {
     return null;
@@ -100,7 +101,7 @@ function SparklineSvg({ sparkline }: { sparkline: CurrencySparkline }) {
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      aria-label={`Tendance 7 jours : ${sparkline.totalChange >= 0 ? '+' : ''}${sparkline.totalChange.toFixed(1)}%`}
+      aria-label={ariaLabel}
     >
       <polygon points={areaPoints} fill={fill} />
       <polyline
@@ -139,6 +140,7 @@ export function EstimateBanner({
   onForceTradeSearch,
   onRetry,
 }: EstimateBannerProps) {
+  const { t } = useI18n();
   const [reasonsOpen, setReasonsOpen] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
 
@@ -176,10 +178,10 @@ export function EstimateBanner({
                     size={18}
                   />
                 </span>
-                <span className="price-unit-hint">/ unité</span>
+                <span className="price-unit-hint">{t('estimate.perUnit')}</span>
                 {directEstimate.stackSize > 1 && directEstimate.stackFormatted && (
                   <span className="stack-total-pill mono">
-                    ×{directEstimate.stackSize} ={' '}
+                    x{directEstimate.stackSize} ={' '}
                     {formatAmountNumber(
                       directEstimate.stackFormatted.rawAmount,
                       directEstimate.stackFormatted.currency,
@@ -196,19 +198,24 @@ export function EstimateBanner({
               {directEstimate.unitExalted !== undefined &&
                 directEstimate.unitFormatted.currency !== 'exalted' && (
                   <div className="price-meta-line mono">
-                    {formatAmountNumber(directEstimate.unitExalted, 'exalted')} ex / u · poe.ninja
+                    {t('estimate.perUnitEx', {
+                      val: formatAmountNumber(directEstimate.unitExalted, 'exalted'),
+                    })}
                   </div>
                 )}
             </div>
 
             {spark && (
-              <div className="sparkline-box" title="Variation sur 7 jours (poe.ninja)">
-                <SparklineSvg sparkline={spark} />
+              <div className="sparkline-box" title={t('estimate.spark7dTitle')}>
+                <SparklineSvg
+                  sparkline={spark}
+                  ariaLabel={t('estimate.spark7dAria', { delta: deltaText ?? '' })}
+                />
                 {deltaText && (
                   <span
                     className={`delta-badge mono ${spark.totalChange >= 0 ? 'delta-up' : 'delta-down'}`}
                   >
-                    {deltaText} 7j
+                    {t('estimate.spark7dTag', { delta: deltaText })}
                   </span>
                 )}
               </div>
@@ -224,10 +231,10 @@ export function EstimateBanner({
               type="button"
               className={`action-pill ${copiedFlash ? 'action-pill-ok' : ''}`}
               onClick={() => triggerCopy(formatBestCurrencyCopyNote(directEstimate.unitFormatted!))}
-              title="Copier la note ~price pour le coffre"
+              title={t('estimate.copyPriceTitle')}
             >
               {copiedFlash ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-              <span>{copiedFlash ? 'Copié' : 'Copier ~price'}</span>
+              <span>{copiedFlash ? t('estimate.copied') : t('estimate.copyPriceBtn')}</span>
             </button>
           )}
           <button
@@ -235,10 +242,10 @@ export function EstimateBanner({
             className="action-pill action-pill-accent"
             disabled={isPricing}
             onClick={onForceTradeSearch}
-            title="Interroger l'API Trade2 directement pour cette devise"
+            title={t('estimate.searchTrade2Title')}
           >
             <SearchIcon size={13} />
-            <span>Chercher sur Trade2</span>
+            <span>{t('estimate.searchTrade2Btn')}</span>
           </button>
         </div>
       </section>
@@ -305,8 +312,8 @@ export function EstimateBanner({
         : null;
   const conf = estimate?.confidence;
   const confTone = conf ? confidenceTone(conf.label) : 'low';
-  const nonDefaultCurrencyLabel =
-    priceOption !== 'any' ? priceOptionBadgeLabel(priceOption) : '';
+  const priceOptKey = priceOption !== 'any' ? priceOptionBadgeKey(priceOption) : null;
+  const nonDefaultCurrencyLabel = priceOptKey ? t(priceOptKey) : '';
 
   const effectiveTradeUrl = searchReadyInfo?.tradeUrl ?? ladder.tradeUrl;
   const isProgressLoading = searchPhase === 'searching' || searchPhase === 'fetching';
@@ -325,10 +332,10 @@ export function EstimateBanner({
               className="action-pill action-pill-accent"
               disabled={isPricing}
               onClick={onRetry}
-              title="Relancer la recherche Trade2"
+              title={t('estimate.retryTitle')}
             >
               <SearchIcon size={13} />
-              <span>Réessayer</span>
+              <span>{t('common.retry')}</span>
             </button>
           )}
         </div>
@@ -342,19 +349,21 @@ export function EstimateBanner({
                   <span className="price-primary mono">{provisionalEstimate.displayPrice}</span>
                   <span className="price-loading-hint">
                     {searchPhase === 'fetching' && searchReadyInfo
-                      ? `poe.ninja · ${searchReadyInfo.totalHits} offres — chargement Trade2…`
-                      : 'poe.ninja — vérification Trade2…'}
+                      ? t('estimate.ninjaFetching', { count: searchReadyInfo.totalHits })
+                      : t('estimate.ninjaChecking')}
                   </span>
                 </>
               ) : searchPhase === 'fetching' && searchReadyInfo ? (
                 <>
                   <span className="hits-subtle hits-strong mono">
-                    {searchReadyInfo.totalHits} offre{searchReadyInfo.totalHits > 1 ? 's' : ''}
+                    {searchReadyInfo.totalHits === 1
+                      ? t('estimate.offerCountOne', { count: searchReadyInfo.totalHits })
+                      : t('estimate.offersCount', { count: searchReadyInfo.totalHits })}
                   </span>
-                  <span className="price-loading-hint">Chargement des prix…</span>
+                  <span className="price-loading-hint">{t('estimate.loadingPrices')}</span>
                 </>
               ) : (
-                <span className="price-loading-hint">Recherche Trade2…</span>
+                <span className="price-loading-hint">{t('estimate.searchingTrade2')}</span>
               )}
             </div>
           </div>
@@ -374,10 +383,12 @@ export function EstimateBanner({
                     size={18}
                   />
                 </span>
-                <span className="price-median-chip mono" title="Équivalent en Exalted Orbs">
+                <span className="price-median-chip mono" title={t('estimate.exEqTitle')}>
                   ({formatCurrencyAmount(estimate.estimatedExalted, 'exalted')})
                 </span>
-                <span className="hits-subtle mono">{ladder.totalHits} offres</span>
+                <span className="hits-subtle mono">
+                  {t('estimate.offersCount', { count: ladder.totalHits })}
+                </span>
               </div>
             ) : priceBlock ? (
               priceBlock.mode === 'single' ? (
@@ -390,7 +401,9 @@ export function EstimateBanner({
                       size={18}
                     />
                   </span>
-                  <span className="hits-subtle mono">{ladder.totalHits} offres</span>
+                  <span className="hits-subtle mono">
+                    {t('estimate.offersCount', { count: ladder.totalHits })}
+                  </span>
                 </div>
               ) : (
                 <div className="price-headline">
@@ -402,16 +415,20 @@ export function EstimateBanner({
                       size={18}
                     />
                   </span>
-                  <span className="price-median-chip mono" title="Prix médian pondéré par fraîcheur">
-                    méd. {priceBlock.median}
+                  <span className="price-median-chip mono" title={t('estimate.medianTitle')}>
+                    {t('estimate.medianShort', { val: priceBlock.median })}
                   </span>
-                  <span className="hits-subtle mono">{ladder.totalHits} offres</span>
+                  <span className="hits-subtle mono">
+                    {t('estimate.offersCount', { count: ladder.totalHits })}
+                  </span>
                 </div>
               )
             ) : (
               <div className="price-headline">
-                <span className="price-unavailable">Aucun comparable</span>
-                <span className="hits-subtle mono">{ladder.totalHits} offres</span>
+                <span className="price-unavailable">{t('estimate.noComparable')}</span>
+                <span className="hits-subtle mono">
+                  {t('estimate.offersCount', { count: ladder.totalHits })}
+                </span>
               </div>
             )}
 
@@ -420,9 +437,9 @@ export function EstimateBanner({
                 {ladder.fromCache && (
                   <span
                     className="subtle-meta-pill mono"
-                    title="Résultat servi depuis le cache local (TTL 5 min, 0 requête Trade2)"
+                    title={t('estimate.cacheTitle')}
                   >
-                    cache
+                    {t('estimate.cacheBadge')}
                   </span>
                 )}
                 {nonDefaultCurrencyLabel && (
@@ -430,7 +447,7 @@ export function EstimateBanner({
                     type="button"
                     className="subtle-meta-pill subtle-meta-pill-btn"
                     onClick={onOpenSettings}
-                    title="Filtre devise actif (modifiable dans Réglages ⚙)"
+                    title={t('estimate.currencyFilterTitle')}
                   >
                     {nonDefaultCurrencyLabel}
                   </button>
@@ -450,7 +467,7 @@ export function EstimateBanner({
                 className={`conf-pill conf-${confTone}`}
                 onClick={() => setReasonsOpen((prev) => !prev)}
                 aria-expanded={reasonsOpen}
-                title="Détails de l'indice de confiance"
+                title={t('estimate.confTitle')}
               >
                 <span className="conf-dot" />
                 <span className="mono">{conf.score}%</span>
@@ -461,12 +478,16 @@ export function EstimateBanner({
                 <div className="conf-popover" role="tooltip">
                   <div className="conf-popover-head">
                     <strong>
-                      Confiance {conf.score}/100 · {conf.label}
+                      {t('estimate.confHeader', { score: conf.score, label: conf.label })}
                     </strong>
-                    <span className="pass-tag-inline">Passe {ladder.ladderStep}</span>
+                    <span className="pass-tag-inline">
+                      {t('estimate.passLabel', { step: ladder.ladderStep })}
+                    </span>
                   </div>
                   {ladder.relaxationReason && (
-                    <div className="conf-popover-relax">Relâchement : {ladder.relaxationReason}</div>
+                    <div className="conf-popover-relax">
+                      {t('estimate.relaxLabel', { reason: ladder.relaxationReason })}
+                    </div>
                   )}
                   <ul className="conf-popover-list">
                     {conf.reasons.map((r, i) => (
@@ -486,25 +507,25 @@ export function EstimateBanner({
             className="compact-select"
             value={status}
             onChange={(e) => onChangeStatus(e.target.value as TradeSearchStatus)}
-            title="Statut des offres Trade2"
-            aria-label="Statut"
+            title={t('estimate.statusTitle')}
+            aria-label={t('estimate.statusAria')}
           >
-            <option value="securable">Buyout</option>
-            <option value="online">Online</option>
-            <option value="any">All</option>
+            <option value="securable">{t('estimate.statusBuyout')}</option>
+            <option value="online">{t('estimate.statusOnline')}</option>
+            <option value="any">{t('estimate.statusAny')}</option>
           </select>
 
           <select
             className="compact-select"
             value={indexed}
             onChange={(e) => onChangeIndexed(e.target.value as TradeIndexedOption)}
-            title="Âge maximum des offres"
-            aria-label="Âge"
+            title={t('estimate.ageTitle')}
+            aria-label={t('estimate.ageAria')}
           >
-            <option value="1day">1j</option>
-            <option value="3days">3j</option>
-            <option value="1week">7j</option>
-            <option value="any">Tous</option>
+            <option value="1day">{t('estimate.age1d')}</option>
+            <option value="3days">{t('estimate.age3d')}</option>
+            <option value="1week">{t('estimate.age7d')}</option>
+            <option value="any">{t('estimate.ageAny')}</option>
           </select>
         </div>
 
@@ -515,10 +536,10 @@ export function EstimateBanner({
               className="search-trigger-btn search-trigger-dirty"
               disabled={isPricing}
               onClick={onSearch}
-              title="Relancer la recherche Trade2 (Entrée)"
+              title={t('estimate.searchBtnTitle')}
             >
               <SearchIcon size={13} />
-              <span>↵ Rechercher</span>
+              <span>{t('estimate.searchBtn')}</span>
             </button>
           )}
           {copyNote && (
@@ -526,10 +547,10 @@ export function EstimateBanner({
               type="button"
               className={`action-pill ${copiedFlash ? 'action-pill-ok' : ''}`}
               onClick={() => triggerCopy(copyNote)}
-              title={`Copier "${copyNote}"`}
+              title={t('estimate.copyNoteTitle', { note: copyNote })}
             >
               {copiedFlash ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-              <span>{copiedFlash ? 'Copié' : '~price'}</span>
+              <span>{copiedFlash ? t('estimate.copied') : '~price'}</span>
             </button>
           )}
           {effectiveTradeUrl && (
@@ -537,9 +558,9 @@ export function EstimateBanner({
               type="button"
               className="action-pill"
               onClick={() => onOpenTrade(effectiveTradeUrl)}
-              title="Ouvrir cette recherche sur pathofexile.com/trade2"
+              title={t('estimate.tradeBtnTitle')}
             >
-              <span>Trade</span>
+              <span>{t('estimate.tradeBtn')}</span>
               <ExternalLinkIcon size={12} />
             </button>
           )}

@@ -125,22 +125,26 @@ export function computeDecayedRateLimit(
   };
 }
 
-function getPolicyLabel(policy: string): string {
-  if (policy.includes('search')) return 'Recherches';
-  if (policy.includes('fetch')) return 'Détails';
+function getPolicyLabel(policy: string, locale: 'en' | 'fr'): string {
+  const isFr = locale === 'fr';
+  if (policy.includes('search')) return isFr ? 'Recherches' : 'Search';
+  if (policy.includes('fetch')) return isFr ? 'Détails' : 'Fetch';
   return policy;
 }
 
 function getPolicyOrder(label: string): number {
-  if (label === 'Recherches') return 0;
-  if (label === 'Détails') return 1;
+  if (label === 'Recherches' || label === 'Search') return 0;
+  if (label === 'Détails' || label === 'Fetch') return 1;
   return 2;
 }
 
-function deduplicateTiersForDisplay(tiers: RateLimitTierSummary[]): RateLimitTierSummary[] {
+function deduplicateTiersForDisplay(
+  tiers: RateLimitTierSummary[],
+  locale: 'en' | 'fr',
+): RateLimitTierSummary[] {
   const byKey = new Map<string, RateLimitTierSummary>();
   for (const t of tiers) {
-    const key = `${getPolicyLabel(t.policy)}:${t.periodSeconds}`;
+    const key = `${getPolicyLabel(t.policy, locale)}:${t.periodSeconds}`;
     const existing = byKey.get(key);
     if (
       !existing ||
@@ -151,7 +155,9 @@ function deduplicateTiersForDisplay(tiers: RateLimitTierSummary[]): RateLimitTie
     }
   }
   return Array.from(byKey.values()).sort((a, b) => {
-    const orderDiff = getPolicyOrder(getPolicyLabel(a.policy)) - getPolicyOrder(getPolicyLabel(b.policy));
+    const orderDiff =
+      getPolicyOrder(getPolicyLabel(a.policy, locale)) -
+      getPolicyOrder(getPolicyLabel(b.policy, locale));
     if (orderDiff !== 0) return orderDiff;
     return a.periodSeconds - b.periodSeconds;
   });
@@ -191,7 +197,9 @@ export function buildRateLimitPresentation(
   nowMs: number,
   fallbackRefMs?: number,
   authStatus?: TradeAuthStatus,
+  locale: 'en' | 'fr' = 'en',
 ): RateLimitPresentation {
+  const isFr = locale === 'fr';
   const decayed = computeDecayedRateLimit(snapshot, nowMs, fallbackRefMs);
   const cooldownSecs = decayed.cooldownMs > 0 ? Math.ceil(decayed.cooldownMs / 1000) : 0;
   const pct = Math.min(100, Math.max(0, Math.round(decayed.maxUtilization * 100)));
@@ -199,7 +207,7 @@ export function buildRateLimitPresentation(
   const level: RateLimitLevel =
     cooldownSecs > 0 || pct >= 80 ? 'crit' : pct >= 50 ? 'warn' : 'ok';
 
-  const displayTiers = deduplicateTiersForDisplay(decayed.tiers);
+  const displayTiers = deduplicateTiersForDisplay(decayed.tiers, locale);
   const bottleneckTier = pickBottleneckTier(displayTiers);
   const summaryTier = pickSummaryTier(displayTiers);
 
@@ -209,7 +217,7 @@ export function buildRateLimitPresentation(
   } else if (level === 'warn') {
     displayText = `${pct}%`;
   } else if (cooldownSecs > 0) {
-    displayText = `Pause ${cooldownSecs}s`;
+    displayText = isFr ? `Pause ${cooldownSecs}s` : `Wait ${cooldownSecs}s`;
   } else if (bottleneckTier) {
     displayText = `${bottleneckTier.hits}/${bottleneckTier.maxHits}`;
   } else {
@@ -219,46 +227,60 @@ export function buildRateLimitPresentation(
   const barWidthPct =
     cooldownSecs > 0 ? 100 : pct > 0 ? Math.max(pct, 14) : 0;
 
-  // Build French human-readable tooltip
   let summaryLine: string;
   if (cooldownSecs > 0) {
-    summaryLine = `Quota presque atteint — attendre ${cooldownSecs} s`;
+    summaryLine = isFr
+      ? `Quota presque atteint — attendre ${cooldownSecs} s`
+      : `Quota nearly full — wait ${cooldownSecs}s`;
   } else if (level === 'crit') {
     const waitMs = bottleneckTier
       ? Math.max(1000, bottleneckTier.periodSeconds * 1000 - decayed.elapsedSinceHttpMs)
       : 1000;
     const waitSecs = Math.max(1, Math.ceil(waitMs / 1000));
-    summaryLine = `Quota presque atteint — attendre ${waitSecs} s`;
+    summaryLine = isFr
+      ? `Quota presque atteint — attendre ${waitSecs} s`
+      : `Quota nearly full — wait ${waitSecs}s`;
   } else if (summaryTier) {
     const remaining = Math.max(0, summaryTier.maxHits - summaryTier.hits);
     const isSearch = summaryTier.policy.includes('search');
-    const noun = isSearch
-      ? remaining > 1
-        ? 'recherches restantes'
-        : 'recherche restante'
-      : remaining > 1
-        ? 'requêtes restantes'
-        : 'requête restante';
-    summaryLine = `API Trade2 disponible (${remaining}/${summaryTier.maxHits} ${noun} sur ${formatRateLimitPeriod(summaryTier.periodSeconds)})`;
+    if (isFr) {
+      const noun = isSearch
+        ? remaining > 1
+          ? 'recherches restantes'
+          : 'recherche restante'
+        : remaining > 1
+          ? 'requêtes restantes'
+          : 'requête restante';
+      summaryLine = `API Trade2 disponible (${remaining}/${summaryTier.maxHits} ${noun} sur ${formatRateLimitPeriod(summaryTier.periodSeconds)})`;
+    } else {
+      const noun = isSearch
+        ? remaining === 1
+          ? 'search left'
+          : 'searches left'
+        : remaining === 1
+          ? 'request left'
+          : 'requests left';
+      summaryLine = `Trade2 API ready (${remaining}/${summaryTier.maxHits} ${noun} per ${formatRateLimitPeriod(summaryTier.periodSeconds)})`;
+    }
   } else {
-    summaryLine = 'API Trade2 disponible';
+    summaryLine = isFr ? 'API Trade2 disponible' : 'Trade2 API ready';
   }
 
   const lines: string[] = [summaryLine];
   const effectiveAuthStatus = authStatus ?? snapshot.authStatus;
   if (effectiveAuthStatus === 'none') {
-    lines.push('Mode invité');
+    lines.push(isFr ? 'Mode invité' : 'Guest mode');
   }
   if (displayTiers.length > 0) {
     const byLabel = new Map<string, string[]>();
     for (const t of displayTiers) {
-      const label = getPolicyLabel(t.policy);
+      const label = getPolicyLabel(t.policy, locale);
       const list = byLabel.get(label) ?? [];
       list.push(`${t.hits}/${t.maxHits} (${formatRateLimitPeriod(t.periodSeconds)})`);
       byLabel.set(label, list);
     }
     for (const [label, entries] of byLabel.entries()) {
-      lines.push(`${label} : ${entries.join(' · ')}`);
+      lines.push(isFr ? `${label} : ${entries.join(' · ')}` : `${label}: ${entries.join(' · ')}`);
     }
   }
 

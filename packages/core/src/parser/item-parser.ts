@@ -345,7 +345,7 @@ const VALID_RARITY_HEADER_REGEX =
 
 export class InvalidPoE2ItemError extends Error {
   constructor(
-    message = "Le contenu copié n'est pas un objet Path of Exile 2.",
+    message = 'Copied content is not a valid Path of Exile 2 item.',
   ) {
     super(message);
     this.name = 'InvalidPoE2ItemError';

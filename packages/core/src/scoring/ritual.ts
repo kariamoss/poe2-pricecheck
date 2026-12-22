@@ -1,3 +1,5 @@
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
+
 export type RitualAffordability = 'buy' | 'defer_only' | 'cannot_afford' | 'unknown';
 
 export type RitualVerdict = 'jackpot' | 'profitable' | 'marginal' | 'skip';
@@ -16,6 +18,8 @@ export interface RitualEvaluationInput {
   availableTribute?: number;
   /** Multiplier applied when estimating defer cost (default 1.0; e.g. 0.5 with Patient Devotion) */
   deferCostMultiplier?: number;
+  /** Output locale for recommendation message (default: `'en'`) */
+  locale?: CoreLocale;
 }
 
 export interface RitualEvaluationResult {
@@ -149,36 +153,56 @@ function buildRecommendation(
   verdict: RitualVerdict,
   affordability: RitualAffordability,
   estimatedDeferCost: number,
+  locale: CoreLocale,
 ): string {
+  const isFr = locale === 'fr';
   if (verdict === 'skip') {
-    return 'Skip — préférer Reroll / Offrir au King';
+    return isFr
+      ? 'Skip — préférer Reroll / Offrir au King'
+      : 'Skip — prefer Reroll / King offering';
   }
 
   if (affordability === 'cannot_afford') {
-    return verdict === 'marginal'
-      ? `Hors budget (defer ~${estimatedDeferCost} Tribute)`
-      : `Hors budget — defer ~${estimatedDeferCost} Tribute`;
+    return isFr
+      ? verdict === 'marginal'
+        ? `Hors budget (defer ~${estimatedDeferCost} Tribute)`
+        : `Hors budget — defer ~${estimatedDeferCost} Tribute`
+      : verdict === 'marginal'
+        ? `Too expensive (defer ~${estimatedDeferCost} Tribute)`
+        : `Too expensive — defer ~${estimatedDeferCost} Tribute`;
   }
 
   if (affordability === 'defer_only') {
-    return verdict === 'marginal'
-      ? `Defer optionnel (~${estimatedDeferCost} Tribute)`
-      : `Defer obligatoire (~${estimatedDeferCost} Tribute)`;
+    return isFr
+      ? verdict === 'marginal'
+        ? `Defer optionnel (~${estimatedDeferCost} Tribute)`
+        : `Defer obligatoire (~${estimatedDeferCost} Tribute)`
+      : verdict === 'marginal'
+        ? `Optional defer (~${estimatedDeferCost} Tribute)`
+        : `Must defer (~${estimatedDeferCost} Tribute)`;
   }
 
   if (verdict === 'jackpot') {
-    return 'Prendre immédiatement';
+    return isFr ? 'Prendre immédiatement' : 'Take immediately';
   }
 
   if (verdict === 'profitable') {
-    return affordability === 'buy'
-      ? 'Prendre — très rentable'
-      : 'Rentable — prendre ou garder pour reroll';
+    return isFr
+      ? affordability === 'buy'
+        ? 'Prendre — très rentable'
+        : 'Rentable — prendre ou garder pour reroll'
+      : affordability === 'buy'
+        ? 'Take — very profitable'
+        : 'Profitable — take or save for reroll';
   }
 
-  return affordability === 'buy'
-    ? 'Rentable — prendre ou garder pour reroll'
-    : 'Moyen — prendre en fin de map ou reroll';
+  return isFr
+    ? affordability === 'buy'
+      ? 'Rentable — prendre ou garder pour reroll'
+      : 'Moyen — prendre en fin de map ou reroll'
+    : affordability === 'buy'
+      ? 'Profitable — take or save for reroll'
+      : 'Average — grab at end of map or reroll';
 }
 
 /**
@@ -219,7 +243,12 @@ export function evaluateRitualFavour(input: RitualEvaluationInput): RitualEvalua
     input.availableTribute,
   );
   const verdict = resolveVerdict(totalValueEx, divPer1kTribute, divToExRate);
-  const recommendation = buildRecommendation(verdict, affordability, estimatedDeferCost);
+  const recommendation = buildRecommendation(
+    verdict,
+    affordability,
+    estimatedDeferCost,
+    input.locale ?? DEFAULT_CORE_LOCALE,
+  );
 
   return {
     unitPriceEx,

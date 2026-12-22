@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CacheEntry, CacheStorage } from '@poe2-pricecheck/core';
 import { BUNDLED_META_WEIGHTS } from '../src/services/meta-weights-bundle.js';
 import {
+  CURRENT_UI_SCALE_VERSION,
   DEFAULT_REMOTE_META_WEIGHTS_URL,
   DEFAULT_USER_SETTINGS,
   loadUserSettings,
@@ -198,6 +199,66 @@ describe('user-settings MetaWeights & remote URL validation', () => {
       league: 'Canonical League',
       poeSessId: 'from-local-storage',
       launchWithWindows: true,
+    });
+  });
+
+  it('migrates legacy uiScale once to uiScaleVersion 2 (115->100, 130->115, 90->85, 100->100)', async () => {
+    expect(DEFAULT_USER_SETTINGS.uiScale).toBe(1);
+    expect(DEFAULT_USER_SETTINGS.uiScaleVersion).toBe(CURRENT_UI_SCALE_VERSION);
+
+    expect(mergeWithDefaults({ uiScale: 1.15 })).toMatchObject({
+      uiScale: 1,
+      uiScaleVersion: 2,
+    });
+    expect(mergeWithDefaults({ uiScale: 1.3 })).toMatchObject({
+      uiScale: 1.15,
+      uiScaleVersion: 2,
+    });
+    expect(mergeWithDefaults({ uiScale: 0.9 })).toMatchObject({
+      uiScale: 0.85,
+      uiScaleVersion: 2,
+    });
+    expect(mergeWithDefaults({ uiScale: 1 })).toMatchObject({
+      uiScale: 1,
+      uiScaleVersion: 2,
+    });
+
+    // Once uiScaleVersion >= 2, values are preserved as-is without re-migrating
+    expect(mergeWithDefaults({ uiScale: 1.3, uiScaleVersion: 2 })).toMatchObject({
+      uiScale: 1.3,
+      uiScaleVersion: 2,
+    });
+    expect(mergeWithDefaults({ uiScale: 1.15, uiScaleVersion: 2 })).toMatchObject({
+      uiScale: 1.15,
+      uiScaleVersion: 2,
+    });
+
+    // loadUserSettings persists the migrated v2 settings once
+    const store = new Map<string, CacheEntry<unknown>>();
+    const memCache: CacheStorage = {
+      async get<T>(key: string) {
+        return (store.get(key) as CacheEntry<T> | undefined) ?? null;
+      },
+      async set<T>(key: string, entry: CacheEntry<T>) {
+        store.set(key, entry);
+      },
+      async delete(key: string) {
+        store.delete(key);
+      },
+    };
+    await memCache.set('user-settings', {
+      fetchedAt: Date.now(),
+      data: { uiScale: 1.15, league: 'Standard' },
+    });
+
+    const loaded = await loadUserSettings(memCache, { localStorage: null });
+    expect(loaded.uiScale).toBe(1);
+    expect(loaded.uiScaleVersion).toBe(2);
+    expect(loaded.league).toBe('Standard');
+    expect(store.get('user-settings')?.data).toMatchObject({
+      uiScale: 1,
+      uiScaleVersion: 2,
+      league: 'Standard',
     });
   });
 });

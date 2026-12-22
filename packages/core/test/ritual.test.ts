@@ -71,6 +71,7 @@ describe('evaluateRitualFavour', () => {
       stackSize: 1,
       divToExRate: 150,
       tributeCost: 4500,
+      locale: 'fr',
     });
 
     expect(res.totalValueEx).toBe(300);
@@ -127,6 +128,7 @@ describe('evaluateRitualFavour', () => {
       stackSize: 1,
       divToExRate: 250,
       tributeCost: 2000,
+      locale: 'fr',
     });
     expect(lateSkip.divPer1kTribute).toBeCloseTo(0.006, 4);
     expect(lateSkip.verdict).toBe('skip');
@@ -139,6 +141,7 @@ describe('evaluateRitualFavour', () => {
       divToExRate: 200,
       tributeCost: 2450,
       availableTribute: 3000,
+      locale: 'fr',
     });
     expect(canBuy.affordability).toBe('buy');
     expect(canBuy.estimatedDeferCost).toBe(368); // ceil(2450 * 0.15)
@@ -149,6 +152,7 @@ describe('evaluateRitualFavour', () => {
       divToExRate: 200,
       tributeCost: 2450,
       availableTribute: 500,
+      locale: 'fr',
     });
     expect(deferOnly.affordability).toBe('defer_only');
     expect(deferOnly.estimatedDeferCost).toBe(368);
@@ -170,6 +174,7 @@ describe('evaluateRitualFavour', () => {
       tributeCost: 2450,
       availableTribute: 250,
       deferCostMultiplier: 0.5,
+      locale: 'fr',
     });
     expect(patientDevotion.estimatedDeferCost).toBe(184);
     expect(patientDevotion.affordability).toBe('defer_only');

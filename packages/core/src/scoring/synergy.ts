@@ -474,11 +474,11 @@ function evaluateBusinessPrior(
   // --- Positive Synergies (require at least one distinct supporting mod) ---
   // 1. Caster + Gem
   if (target.axes.has('Caster') && target.isGem && hasOtherCaster) {
-    positiveSignals.push({ delta: 0.5, reason: 'Synergie Caster + Gem' });
+    positiveSignals.push({ delta: 0.5, reason: 'Caster + Gem synergy' });
   } else if (target.axes.has('Caster') && !target.isHybridAttackCaster && hasOtherCasterGem) {
-    positiveSignals.push({ delta: 0.45, reason: 'Synergie Caster + Gem' });
+    positiveSignals.push({ delta: 0.45, reason: 'Caster + Gem synergy' });
   } else if (target.axes.has('Caster') && !target.isHybridAttackCaster && hasOtherCaster) {
-    positiveSignals.push({ delta: 0.3, reason: 'Synergie Caster' });
+    positiveSignals.push({ delta: 0.3, reason: 'Caster synergy' });
   }
 
   // 2. Attack + Speed / Critical / Physical / Elemental
@@ -486,7 +486,7 @@ function evaluateBusinessPrior(
     const hasSpeedOrCrit = meaningfulOthers.some((o) => o.isAttackSpeed || o.isPlayerCrit);
     positiveSignals.push({
       delta: hasSpeedOrCrit ? 0.45 : 0.35,
-      reason: hasSpeedOrCrit ? 'Synergie Attack + Speed/Crit' : 'Synergie Attack',
+      reason: hasSpeedOrCrit ? 'Attack + Speed/Crit synergy' : 'Attack synergy',
     });
   } else if (
     (target.isAttackSpeed || target.isPlayerCrit || target.isPhysicalDamage || target.isElementalDamage) &&
@@ -494,12 +494,12 @@ function evaluateBusinessPrior(
     !target.isSpellCrit
   ) {
     const label = target.isAttackSpeed
-      ? 'Synergie Attack + Speed'
+      ? 'Attack + Speed synergy'
       : target.isPlayerCrit
-        ? 'Synergie Attack + Crit'
+        ? 'Attack + Crit synergy'
         : target.isPhysicalDamage
-          ? 'Synergie Attack + Physical'
-          : 'Synergie Attack + Elemental';
+          ? 'Attack + Physical synergy'
+          : 'Attack + Elemental synergy';
     positiveSignals.push({ delta: 0.35, reason: label });
   }
 
@@ -508,27 +508,27 @@ function evaluateBusinessPrior(
     const hasGemOrSpirit = meaningfulOthers.some((o) => o.isGem || o.isSpirit || o.isAura);
     positiveSignals.push({
       delta: hasGemOrSpirit ? 0.45 : 0.35,
-      reason: hasGemOrSpirit ? 'Synergie Minion + Gem/Spirit' : 'Synergie Minion',
+      reason: hasGemOrSpirit ? 'Minion + Gem/Spirit synergy' : 'Minion synergy',
     });
   } else if (
     (target.isAura || target.isSpirit || (target.isGem && hasOtherMinion)) &&
     (dominant === 'Minion' || hasOtherMinion || hasOtherMinionSupport)
   ) {
     const reason = target.isSpirit
-      ? 'Synergie Minion + Spirit'
+      ? 'Minion + Spirit synergy'
       : target.isAura
-        ? 'Synergie Minion + Aura'
-        : 'Synergie Minion + Gem';
+        ? 'Minion + Aura synergy'
+        : 'Minion + Gem synergy';
     positiveSignals.push({ delta: 0.4, reason });
   }
 
   // 4. Attribute / build coherence (Int + Caster/ES, Dex + Attack/Evasion, Str + Melee/Armour)
   if (target.attrKind === 'int' && (dominant === 'Caster' || hasOtherCaster || hasOtherEs)) {
-    positiveSignals.push({ delta: 0.3, reason: 'Cohérence Int + Caster/ES' });
+    positiveSignals.push({ delta: 0.3, reason: 'Int + Caster/ES match' });
   } else if (target.attrKind === 'dex' && (dominant === 'Attack' || hasOtherAttack || hasOtherEvasion)) {
-    positiveSignals.push({ delta: 0.3, reason: 'Cohérence Dex + Attack/Evasion' });
+    positiveSignals.push({ delta: 0.3, reason: 'Dex + Attack/Evasion match' });
   } else if (target.attrKind === 'str' && (hasOtherMelee || hasOtherArmour)) {
-    positiveSignals.push({ delta: 0.3, reason: 'Cohérence Str + Melee/Armour' });
+    positiveSignals.push({ delta: 0.3, reason: 'Str + Melee/Armour match' });
   }
 
   if (positiveSignals.length === 0) {
@@ -625,7 +625,7 @@ function evaluateCalibratedMatrix(
   const clamped = clampMetaWeight(combined, META_SYNERGY_MIN, META_SYNERGY_MAX);
   return {
     delta: clamped,
-    reason: bestPair ? `Méta ${bestPair.replace('+', ' + ')}` : '',
+    reason: bestPair ? `Meta ${bestPair.replace('+', ' + ')}` : '',
   };
 }
 

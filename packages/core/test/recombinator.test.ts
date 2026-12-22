@@ -104,7 +104,7 @@ Item Level: 70
       statMatcher,
     );
 
-    const compatOk = checkRecombinatorCompatibility(rareAmulet, magicAmuletLowerIlvl);
+    const compatOk = checkRecombinatorCompatibility(rareAmulet, magicAmuletLowerIlvl, undefined, 'fr');
     expect(compatOk.compatible).toBe(true);
     expect(compatOk.sameBaseType).toBe(false);
     expect(compatOk.ilvlDiff).toBe(10);
@@ -226,7 +226,7 @@ Item Level: 79
     const pools = extractRecombinatorModPools(itemA, itemB, DEFAULT_META_WEIGHTS);
     // Item A fractured Life + implicit Fire Res + unrevealed Desecrated Suffix must NOT be selectable
     expect(pools.fracturedA).toHaveLength(1);
-    expect(pools.fracturedA[0]!.note).toContain('Suit sa base');
+    expect(pools.fracturedA[0]!.note).toContain('Stays with its base if kept');
     expect(pools.poolA.some((m) => m.rawText.includes('Unrevealed'))).toBe(false);
     expect(pools.poolA.some((m) => m.rawText.includes('75'))).toBe(false);
     expect(pools.poolA.map((m) => m.rawText)).toEqual([
@@ -248,12 +248,28 @@ Item Level: 79
     const coldResB = pools.poolB.find((m) => m.rawText.includes('Cold Resistance'))!;
 
     // 1. Must select >= 1 from A and >= 1 from B
-    const missingB = evaluateRecombinatorCombo(itemA, itemB, [manaA], [], statMatcher);
+    const missingB = evaluateRecombinatorCombo(
+      itemA,
+      itemB,
+      [manaA],
+      [],
+      statMatcher,
+      undefined,
+      'fr',
+    );
     expect(missingB.valid).toBe(false);
     expect(missingB.validationErrors.some((e) => e.includes("l'objet B"))).toBe(true);
 
     // 2. Rejects duplicate statId (ES on A + ES on B)
-    const dupEs = evaluateRecombinatorCombo(itemA, itemB, [esA], [esB], statMatcher);
+    const dupEs = evaluateRecombinatorCombo(
+      itemA,
+      itemB,
+      [esA],
+      [esB],
+      statMatcher,
+      undefined,
+      'fr',
+    );
     expect(dupEs.valid).toBe(false);
     expect(dupEs.validationErrors.some((e) => e.includes('Doublon'))).toBe(true);
 
@@ -268,6 +284,8 @@ Item Level: 79
       [manaA, esA],
       [lifeB],
       statMatcher,
+      undefined,
+      'fr',
     );
     expect(threePrefixes.valid).toBe(true);
     expect(threePrefixes.prefixCount).toBe(3);
@@ -606,7 +624,7 @@ Item Level: 55
       statMatcher,
     );
 
-    const compat = checkRecombinatorCompatibility(armourBoots, esBoots);
+    const compat = checkRecombinatorCompatibility(armourBoots, esBoots, undefined, 'fr');
     expect(compat.compatible).toBe(true);
     expect(compat.sameBaseType).toBe(false);
 

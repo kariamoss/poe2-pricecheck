@@ -18,8 +18,8 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const FOCUS_LOSS_GUARD_MS: u128 = 150;
-const DEFAULT_OVERLAY_WIDTH: i32 = 520;
-const DEFAULT_OVERLAY_HEIGHT: i32 = 640;
+const DEFAULT_OVERLAY_WIDTH: i32 = 600;
+const DEFAULT_OVERLAY_HEIGHT: i32 = 700;
 const MIN_OVERLAY_HEIGHT_LOGICAL: f64 = 320.0;
 const MAX_OVERLAY_HEIGHT_RATIO: f64 = 0.85;
 
@@ -42,6 +42,8 @@ pub struct OverlayState {
     pub lifecycle_machine: Mutex<win32::Poe2LifecycleMachine>,
     pub tray_menu_state: Mutex<Option<TrayMenuState>>,
     pub tray_update_url: Mutex<Option<String>>,
+    pub tray_update_version: Mutex<Option<String>>,
+    pub tray_locale: Mutex<String>,
     pub started_with_autostart: bool,
     pub is_capturing: AtomicBool,
     pub is_pinned: AtomicBool,
@@ -61,6 +63,8 @@ impl Default for OverlayState {
             lifecycle_machine: Mutex::new(win32::Poe2LifecycleMachine::new()),
             tray_menu_state: Mutex::new(None),
             tray_update_url: Mutex::new(None),
+            tray_update_version: Mutex::new(None),
+            tray_locale: Mutex::new("en".to_string()),
             started_with_autostart: win32::has_autostart_arg(std::env::args()),
             is_capturing: AtomicBool::new(false),
             is_pinned: AtomicBool::new(false),
@@ -69,6 +73,117 @@ impl Default for OverlayState {
             suppress_next_focus_refocus: AtomicBool::new(false),
         }
     }
+}
+
+fn normalize_tray_locale(raw: &str) -> &'static str {
+    if raw.trim().to_ascii_lowercase().starts_with("fr") {
+        "fr"
+    } else {
+        "en"
+    }
+}
+
+fn detect_initial_tray_locale(setting: &str) -> &'static str {
+    let trimmed = setting.trim().to_ascii_lowercase();
+    if trimmed == "fr" {
+        return "fr";
+    }
+    if trimmed == "en" {
+        return "en";
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            if !val.trim().is_empty() {
+                return normalize_tray_locale(&val);
+            }
+        }
+    }
+    "en"
+}
+
+struct TrayLabels {
+    status_active: &'static str,
+    status_standby: &'static str,
+    tooltip_active: &'static str,
+    tooltip_standby: &'static str,
+    open_overlay: &'static str,
+    settings: &'static str,
+    sync: &'static str,
+    quit: &'static str,
+    update_generic: &'static str,
+}
+
+fn tray_labels_for(locale: &str) -> TrayLabels {
+    if locale == "fr" {
+        TrayLabels {
+            status_active: win32::TRAY_STATUS_ACTIVE,
+            status_standby: win32::TRAY_STATUS_STANDBY,
+            tooltip_active: win32::TRAY_TOOLTIP_ACTIVE,
+            tooltip_standby: win32::TRAY_TOOLTIP_STANDBY,
+            open_overlay: "Ouvrir l'overlay",
+            settings: "Réglages",
+            sync: "Rafraîchir caches (Sync)",
+            quit: "Quitter",
+            update_generic: "Mise à jour disponible…",
+        }
+    } else {
+        TrayLabels {
+            status_active: "PoE2 detected (Active)",
+            status_standby: "Standby (PoE2 closed)",
+            tooltip_active: "PoE2 Pricecheck — Ready (Alt+E)",
+            tooltip_standby: "PoE2 Pricecheck — Standby (waiting for PoE2)",
+            open_overlay: "Open overlay",
+            settings: "Settings",
+            sync: "Refresh caches (Sync)",
+            quit: "Quit",
+            update_generic: "Update available…",
+        }
+    }
+}
+
+fn format_tray_update_label(locale: &str, version: &str) -> String {
+    if locale == "fr" {
+        format!("Mise à jour v{version} disponible…")
+    } else {
+        format!("Update v{version} available…")
+    }
+}
+
+fn apply_tray_labels_to_state(state: &OverlayState, locale: &str, poe2_running: bool) {
+    let labels = tray_labels_for(locale);
+    let update_ver = state.tray_update_version.lock().ok().and_then(|g| g.clone());
+    if let Ok(guard) = state.tray_menu_state.lock() {
+        if let Some(t) = guard.as_ref() {
+            let _ = t.status_item.set_text(if poe2_running {
+                labels.status_active
+            } else {
+                labels.status_standby
+            });
+            let _ = t.tray.set_tooltip(Some(if poe2_running {
+                labels.tooltip_active
+            } else {
+                labels.tooltip_standby
+            }));
+            let _ = t.test_item.set_text(labels.open_overlay);
+            let _ = t.settings_item.set_text(labels.settings);
+            let _ = t.sync_item.set_text(labels.sync);
+            let _ = t.quit_item.set_text(labels.quit);
+            if let Some(ver) = update_ver {
+                let _ = t.update_item.set_text(format_tray_update_label(locale, &ver));
+            } else {
+                let _ = t.update_item.set_text(labels.update_generic);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn set_tray_locale(state: State<'_, OverlayState>, locale: String) {
+    let norm = normalize_tray_locale(&locale);
+    if let Ok(mut guard) = state.tray_locale.lock() {
+        *guard = norm.to_string();
+    }
+    apply_tray_labels_to_state(&state, norm, win32::is_poe2_running());
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -304,6 +419,19 @@ fn set_tray_update_available(
     if let Ok(mut guard) = state.tray_update_url.lock() {
         *guard = if show_update { clean_url } else { None };
     }
+    if let Ok(mut guard) = state.tray_update_version.lock() {
+        *guard = if show_update {
+            clean_version.clone()
+        } else {
+            None
+        };
+    }
+    let active_locale = state
+        .tray_locale
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_else(|| "en".to_string());
 
     let maybe_tray_state = state.tray_menu_state.lock().ok().and_then(|g| {
         g.as_ref().map(|t| TrayMenuState {
@@ -323,7 +451,7 @@ fn set_tray_update_available(
         let menu = if let Some(ver) = clean_version.filter(|_| show_update) {
             let _ = t
                 .update_item
-                .set_text(format!("Mise à jour v{ver} disponible…"));
+                .set_text(format_tray_update_label(&active_locale, &ver));
             Menu::with_items(
                 &app,
                 &[
@@ -435,11 +563,28 @@ fn apply_lifecycle_tick(
         hide_overlay_internal(app, None, false);
     }
 
-    if let Some(label) = actions.tray_status_label {
-        let _ = status_item.set_text(label);
-    }
-    if let Some(tooltip) = actions.tray_tooltip {
-        let _ = tray.set_tooltip(Some(tooltip));
+    if actions.tray_status_label.is_some() || actions.tray_tooltip.is_some() {
+        let active_locale = state
+            .tray_locale
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_else(|| "en".to_string());
+        let labels = tray_labels_for(&active_locale);
+        if actions.tray_status_label.is_some() {
+            let _ = status_item.set_text(if detected_running {
+                labels.status_active
+            } else {
+                labels.status_standby
+            });
+        }
+        if actions.tray_tooltip.is_some() {
+            let _ = tray.set_tooltip(Some(if detected_running {
+                labels.tooltip_active
+            } else {
+                labels.tooltip_standby
+            }));
+        }
     }
     if let Some(running) = actions.emit_running {
         let _ = app.emit("poe2-lifecycle", Poe2LifecycleEvent { running });
@@ -533,8 +678,8 @@ fn show_inspector_window(
 
     let insp_w_logical = width_logical
         .filter(|w| w.is_finite() && *w > 0.0)
-        .unwrap_or(384.0)
-        .clamp(300.0, 560.0);
+        .unwrap_or(442.0)
+        .clamp(300.0, 640.0);
     let insp_h_logical = if height_logical.is_finite() && height_logical > 0.0 {
         height_logical
     } else {
@@ -1671,6 +1816,7 @@ pub fn run() {
             set_autostart_enabled,
             get_startup_context,
             set_tray_update_available,
+            set_tray_locale,
             hide_to_tray,
             resize_overlay_height,
             show_inspector_window,
@@ -1791,10 +1937,12 @@ pub fn run() {
             // so updates or moved executables never silently lose "Lancer avec Windows".
             let started_with_autostart = app.state::<OverlayState>().started_with_autostart;
             let mut initial_is_pinned = false;
+            let mut initial_locale_setting = "auto".to_string();
             if let Ok(settings_dir) = settings::resolve_settings_dir(app.handle()) {
                 match settings::load_settings_with_migration(&settings_dir) {
                     Ok((mut persisted, migrated)) => {
                         initial_is_pinned = persisted.is_pinned;
+                        initial_locale_setting = persisted.language.clone();
                         let reg_cmd = win32::get_autostart_registry_command().ok().flatten();
                         let current_exe = std::env::current_exe()
                             .ok()
@@ -1830,6 +1978,10 @@ pub fn run() {
             app.state::<OverlayState>()
                 .is_pinned
                 .store(initial_is_pinned, Ordering::SeqCst);
+            let initial_tray_locale = detect_initial_tray_locale(&initial_locale_setting);
+            if let Ok(mut guard) = app.state::<OverlayState>().tray_locale.lock() {
+                *guard = initial_tray_locale.to_string();
+            }
 
             // Disable DWM fade/transition animations on both overlay windows so hide/show
             // is instantaneous with zero ghosting.
@@ -1844,15 +1996,16 @@ pub fn run() {
 
             // Build System Tray menu
             let initial_poe2_running = win32::is_poe2_running();
+            let initial_labels = tray_labels_for(initial_tray_locale);
             let initial_status_text = if initial_poe2_running {
-                win32::TRAY_STATUS_ACTIVE
+                initial_labels.status_active
             } else {
-                win32::TRAY_STATUS_STANDBY
+                initial_labels.status_standby
             };
             let initial_tooltip = if initial_poe2_running {
-                win32::TRAY_TOOLTIP_ACTIVE
+                initial_labels.tooltip_active
             } else {
-                win32::TRAY_TOOLTIP_STANDBY
+                initial_labels.tooltip_standby
             };
 
             let status_item = MenuItem::with_id(
@@ -1866,33 +2019,34 @@ pub fn run() {
             let update_item = MenuItem::with_id(
                 app,
                 "tray_open_update",
-                "Mise à jour disponible…",
+                initial_labels.update_generic,
                 true,
                 None::<&str>,
             )?;
             let test_item = MenuItem::with_id(
                 app,
                 "tray_open_overlay",
-                "Ouvrir l'overlay",
+                initial_labels.open_overlay,
                 true,
                 None::<&str>,
             )?;
             let settings_item = MenuItem::with_id(
                 app,
                 "tray_open_settings",
-                "Réglages",
+                initial_labels.settings,
                 true,
                 None::<&str>,
             )?;
             let sync_item = MenuItem::with_id(
                 app,
                 "tray_sync_caches",
-                "Rafraîchir caches (Sync)",
+                initial_labels.sync,
                 true,
                 None::<&str>,
             )?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "tray_quit", "Quitter", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "tray_quit", initial_labels.quit, true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[

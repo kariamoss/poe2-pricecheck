@@ -103,7 +103,7 @@ Adds 5(4-6) to 9(8-10) Fire Damage to Attacks`;
     expect(built.appliedFilters.filter((f) => f.kind !== 'misc')).toHaveLength(3);
 
     // UI initial filter rows must have EXACTLY 3 active filters (no Σ + P8/P7 duplicate!)
-    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0, 'fr');
     const enabledRows = rows.filter((r) => r.enabled);
     expect(enabledRows).toHaveLength(3);
     expect(enabledRows.filter((r) => r.group === 'pseudo')).toHaveLength(2);
@@ -118,9 +118,9 @@ Adds 5(4-6) to 9(8-10) Fire Damage to Attacks`;
     expect(p8Row.enabled).toBe(false);
     expect(p7Row.enabled).toBe(false);
 
-    const includedMap = getIncludedParentLabelsMap(rows);
-    expect(includedMap.get(p8Row.rowKey)).toEqual(['→ Dégâts Phys.']);
-    expect(includedMap.get(p7Row.rowKey)).toEqual(['→ Dégâts Élem.']);
+    const includedMap = getIncludedParentLabelsMap(rows, 'fr');
+    expect(includedMap.get(p8Row.rowKey)).toEqual(['-> Dégâts Phys.']);
+    expect(includedMap.get(p7Row.rowKey)).toEqual(['-> Dégâts Élem.']);
 
     // Rebuilding query from initial rows preserves all 3 filters cleanly
     const rerunBuilt = buildTradeQuery(item, ranking, {
@@ -191,7 +191,7 @@ Adds 5 to 9 Fire Damage to Attacks`;
     const item = parsePoE2Item(rawQuiver, matcher);
     const ranking = rankItemMods(item);
     const built = buildTradeQuery(item, ranking, { allowWeight2: false });
-    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0, 'fr');
 
     const baseRow = rows.find((r) => r.id === 'type.base');
     const ilvlRow = rows.find((r) => r.id === 'type.ilvl');
@@ -248,7 +248,7 @@ Desecrated Prefix`;
     const item = parsePoE2Item(rawRing, matcher);
     const ranking = rankItemMods(item);
     const built = buildTradeQuery(item, ranking, { allowWeight2: false });
-    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0, 'fr');
 
     const desRow = rows.find((r) => r.group === 'mod' && r.label === 'Desecrated Prefix');
     expect(desRow).toBeDefined();
@@ -272,7 +272,7 @@ Some Unknown Exotic Stat 42%`;
     const item = parsePoE2Item(rawJewel, matcher);
     const ranking = rankItemMods(item);
     const built = buildTradeQuery(item, ranking, { allowWeight2: false });
-    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0, 'fr');
 
     const unknownRow = rows.find((r) => r.group === 'mod' && /Mystery|Unknown/i.test(r.label));
     expect(unknownRow).toBeDefined();
@@ -348,9 +348,9 @@ Some Unknown Exotic Stat 42%`;
     expect(classifyFreshness(12)).toBe('aging');
     expect(classifyFreshness(25)).toBe('stale');
 
-    expect(formatAgeExact(0.25)).toBe('15 min');
-    expect(formatAgeExact(2.25)).toBe('2h 15m');
-    expect(formatAgeExact(27)).toBe('1j 3h');
+    expect(formatAgeExact(0.25, 'fr')).toBe('15 min');
+    expect(formatAgeExact(2.25, 'fr')).toBe('2h 15m');
+    expect(formatAgeExact(27, 'fr')).toBe('1j 3h');
   });
 
   it('badges "Grants Skill: ..." lines as Skill (implicit style) instead of generic Mod', () => {
@@ -382,7 +382,7 @@ Grants Skill: Level 12 Skeletal Warrior
     const item = parsePoE2Item(rawSceptre, skillMatcher);
     const ranking = rankItemMods(item);
     const built = buildTradeQuery(item, ranking, { allowWeight2: false });
-    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0, 'fr');
 
     const skillRow = rows.find((r) => r.group === 'mod' && r.label.startsWith('Grants Skill:'));
     expect(skillRow).toBeDefined();

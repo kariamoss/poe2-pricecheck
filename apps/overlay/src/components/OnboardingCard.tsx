@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useI18n } from '../i18n/index.js';
 
 interface OnboardingCardProps {
   appVersion: string;
@@ -11,6 +12,7 @@ export function OnboardingCard({
   initialAutostartEnabled,
   onComplete,
 }: OnboardingCardProps) {
+  const { t } = useI18n();
   const [enableAutostart, setEnableAutostart] = useState(initialAutostartEnabled);
 
   useEffect(() => {
@@ -18,15 +20,13 @@ export function OnboardingCard({
   }, [initialAutostartEnabled]);
 
   return (
-    <section className="onboarding-card" aria-label="Guide de démarrage rapide">
+    <section className="onboarding-card" aria-label={t('onboarding.ariaLabel')}>
       <div className="onboarding-top">
         <div className="onboarding-heading">
           <span className="onboarding-title">PoE2 Pricecheck</span>
           <span className="onboarding-version mono">v{appVersion}</span>
         </div>
-        <p className="onboarding-subtitle">
-          L'overlay est actif. Vérifiez ces 3 points avant votre premier scan :
-        </p>
+        <p className="onboarding-subtitle">{t('onboarding.subtitle')}</p>
       </div>
 
       <div className="poe-divider" />
@@ -35,23 +35,25 @@ export function OnboardingCard({
         <li className="onboarding-item">
           <span className="onboarding-num mono">1</span>
           <div className="onboarding-text">
-            <strong>Affichage :</strong> lancez PoE2 en{' '}
-            <span className="onboarding-highlight">Windowed Fullscreen</span> (Plein écran
-            fenêtré).
+            <strong>{t('onboarding.step1Label')}</strong> {t('onboarding.step1BodyBefore')}
+            <span className="onboarding-highlight">Windowed Fullscreen</span>
+            {t('onboarding.step1BodyAfter')}
           </div>
         </li>
         <li className="onboarding-item">
           <span className="onboarding-num mono">2</span>
           <div className="onboarding-text">
-            <strong>Langue :</strong> client PoE2 réglé sur{' '}
-            <span className="onboarding-highlight">English</span>.
+            <strong>{t('onboarding.step2Label')}</strong> {t('onboarding.step2BodyBefore')}
+            <span className="onboarding-highlight">English</span>
+            {t('onboarding.step2BodyAfter')}
           </div>
         </li>
         <li className="onboarding-item">
           <span className="onboarding-num mono">3</span>
           <div className="onboarding-text">
-            <strong>Utilisation :</strong> survolez un objet en jeu et appuyez sur{' '}
-            <kbd>Alt + E</kbd> (l'outil reste discret près de l'horloge Windows).
+            <strong>{t('onboarding.step3Label')}</strong> {t('onboarding.step3BodyBefore')}
+            <kbd>Alt + E</kbd>
+            {t('onboarding.step3BodyAfter')}
           </div>
         </li>
       </ol>
@@ -63,7 +65,7 @@ export function OnboardingCard({
           checked={enableAutostart}
           onChange={(e) => setEnableAutostart(e.target.checked)}
         />
-        <span>Démarrer avec Windows (en veille tant que PoE2 n'est pas lancé)</span>
+        <span>{t('onboarding.autostart')}</span>
       </label>
 
       <div className="onboarding-actions">
@@ -72,7 +74,7 @@ export function OnboardingCard({
           className="primary-btn onboarding-cta"
           onClick={() => onComplete(enableAutostart)}
         >
-          C'est parti (masquer en arrière-plan)
+          {t('onboarding.cta')}
         </button>
       </div>
     </section>

@@ -13,6 +13,7 @@ import {
   type PriceGroup,
 } from '../utils/filter-state.js';
 import { computeListingComparison, type ComparisonStatDiff } from '../utils/item-comparison.js';
+import { useI18n } from '../i18n/index.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import {
   CheckIcon,
@@ -142,6 +143,7 @@ export function ListingInspector({
   onMouseLeave,
   onClose,
 }: ListingInspectorProps) {
+  const { t, locale } = useI18n();
   const [copied, setCopied] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -155,7 +157,11 @@ export function ListingInspector({
   const details = listing.itemDetails;
   const summary = listing.item;
   const itemTitle =
-    details?.name || details?.typeLine || summary?.name || summary?.typeLine || 'Objet en vente';
+    details?.name ||
+    details?.typeLine ||
+    summary?.name ||
+    summary?.typeLine ||
+    t('inspector.defaultItemName');
   const baseTypeLine = details?.typeLine || summary?.typeLine || '';
   const showBase = Boolean((details?.name || summary?.name) && baseTypeLine);
   const ilvl = details?.ilvl ?? summary?.ilvl;
@@ -166,7 +172,7 @@ export function ListingInspector({
   const raritySlug = normalizeRaritySlug(details?.rarity);
 
   const comparison = currentItem
-    ? computeListingComparison(currentItem, listing, currentRanking)
+    ? computeListingComparison(currentItem, listing, currentRanking, locale)
     : null;
 
   const propsList = details?.properties ?? [];
@@ -201,7 +207,7 @@ export function ListingInspector({
   if (listedDoubleCorrupted) {
     headerBadges.push({
       key: 'corrupted',
-      label: '2× Corrupted',
+      label: '2x Corrupted',
       toneClass: 'state-danger',
     });
   } else if (listedCorrupted) {
@@ -215,7 +221,7 @@ export function ListingInspector({
       key: 'corrupted',
       label: 'Non-Corrupted',
       toneClass: 'state-safe',
-      title: 'Cette offre est Non-Corrupted (craftable), contrairement à votre objet',
+      title: t('inspector.nonCorruptedTitle'),
     });
   }
 
@@ -317,7 +323,7 @@ export function ListingInspector({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onWheel={handleWheel}
-      aria-label="Aperçu comparatif de l'offre"
+      aria-label={t('inspector.ariaLabel')}
     >
       <div
         className={`inspector-panel inspector-popover-panel overlay-card poe-frame-${raritySlug}`}
@@ -345,7 +351,10 @@ export function ListingInspector({
                         {ilvlDelta !== null && ilvlDelta !== 0 && (
                           <span
                             className={`sub-delta mono ${ilvlDelta > 0 ? 'diff-pos' : 'diff-neg'}`}
-                            title={`Item Level ${ilvl} vs ${currentItem?.itemLevel} sur votre objet`}
+                            title={t('inspector.ilvlTitle', {
+                              listed: ilvl,
+                              current: currentItem?.itemLevel ?? '?',
+                            })}
                           >
                             {' '}
                             ({ilvlDelta > 0 ? `+${ilvlDelta}` : ilvlDelta})
@@ -369,8 +378,8 @@ export function ListingInspector({
               type="button"
               className="icon-btn icon-btn-close inspector-close-btn"
               onClick={onClose}
-              title="Fermer l'aperçu (Échap)"
-              aria-label="Fermer l'aperçu"
+              title={t('inspector.closeTitle')}
+              aria-label={t('inspector.closeAria')}
             >
               <CloseIcon size={14} />
             </button>
@@ -393,25 +402,25 @@ export function ListingInspector({
                     type="button"
                     className={`action-pill inspector-copy-pill ${copied ? 'action-pill-ok' : ''}`}
                     onClick={handleCopy}
-                    title={`Copier "${group.boNote}" (tag de prix coffre, distinct du whisper)`}
+                    title={t('market.copyBoTitle', { note: group.boNote })}
                   >
                     {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                    <span>{copied ? '✓' : '~b/o'}</span>
+                    <span>{copied ? t('common.ok') : '~b/o'}</span>
                   </button>
                 </div>
 
                 {group.entries.length > 1 && (
                   <div
                     className="pager-controls"
-                    title="Naviguer entre les offres du palier (flèches ou molette)"
+                    title={t('inspector.pagerTitle')}
                   >
                     <button
                       type="button"
                       className="icon-btn inspector-pager-btn"
                       disabled={safeIdx <= 0}
                       onClick={() => onChangeIndex(safeIdx - 1)}
-                      title="Offre plus récente"
-                      aria-label="Précédent"
+                      title={t('inspector.prevNewer')}
+                      aria-label={t('inspector.prevAria')}
                     >
                       <ChevronLeftIcon size={13} />
                     </button>
@@ -423,8 +432,8 @@ export function ListingInspector({
                       className="icon-btn inspector-pager-btn"
                       disabled={safeIdx >= group.entries.length - 1}
                       onClick={() => onChangeIndex(safeIdx + 1)}
-                      title="Offre plus ancienne"
-                      aria-label="Suivant"
+                      title={t('inspector.nextOlder')}
+                      aria-label={t('inspector.nextAria')}
                     >
                       <ChevronRightIcon size={13} />
                     </button>
@@ -475,7 +484,7 @@ export function ListingInspector({
 
               <div className="mods-list inspector-mods-list">
                 {!hasAnyModRows ? (
-                  <div className="inspector-no-mods">Aucun détail d'affixe retourné par Trade2.</div>
+                  <div className="inspector-no-mods">{t('inspector.noMods')}</div>
                 ) : (
                   <>
                     {matchedMods.map((mod) => (
@@ -502,7 +511,10 @@ export function ListingInspector({
                           className={`mod-diff-pill mod-diff-${mod.status} mono`}
                           title={
                             mod.referenceValue !== null && mod.listingValue !== null
-                              ? `Concurrent : ${mod.listingValue} · Votre objet : ${mod.referenceValue}`
+                              ? t('inspector.modCompareTitle', {
+                                  listed: mod.listingValue,
+                                  current: mod.referenceValue,
+                                })
                               : undefined
                           }
                         >
@@ -513,7 +525,7 @@ export function ListingInspector({
 
                     {showSeparator && (
                       <div className="inspector-mods-separator">
-                        <span>Autres mods du concurrent</span>
+                        <span>{t('inspector.otherMods')}</span>
                       </div>
                     )}
 
@@ -547,7 +559,9 @@ export function ListingInspector({
                         className="inspector-missing-line"
                         title={missingKeyMods.map((m) => m.rawText).join(' · ')}
                       >
-                        Manque : {missingKeyMods.map((m) => m.shortLabel).join(' · ')}
+                        {t('inspector.missingMods', {
+                          mods: missingKeyMods.map((m) => m.shortLabel).join(' · '),
+                        })}
                       </div>
                     )}
                   </>
@@ -558,11 +572,11 @@ export function ListingInspector({
         </div>
 
         <footer className="inspector-meta-footer">
-          <span className="mono" title="Âge exact de cette offre">
-            Âge : {formatAgeExact(ageHours)}
+          <span className="mono" title={t('inspector.ageTooltip')}>
+            {t('inspector.ageLabel', { age: formatAgeExact(ageHours, locale) })}
           </span>
           <span className="inspector-seller" title={listing.accountName}>
-            Vendeur : <strong>{listing.accountName}</strong> ({listing.onlineStatus})
+            {t('inspector.sellerLabel')} <strong>{listing.accountName}</strong> ({listing.onlineStatus})
           </span>
         </footer>
       </div>

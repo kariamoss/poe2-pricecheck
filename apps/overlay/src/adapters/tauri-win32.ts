@@ -103,6 +103,15 @@ function hasTauriInternals(): boolean {
   );
 }
 
+export async function setTrayLocale(locale: 'en' | 'fr'): Promise<void> {
+  if (!hasTauriInternals()) return;
+  try {
+    await invoke<void>('set_tray_locale', { locale });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
 export async function checkElevationMismatch(): Promise<ElevationStatus> {
   return invoke<ElevationStatus>('check_elevation_mismatch');
 }
@@ -211,6 +220,7 @@ export interface InspectorUpdatePayload {
   mainModsTopLogical?: number;
   uiScale: number;
   fontStyle: FontStylePreset;
+  locale?: 'en' | 'fr';
 }
 
 export interface InspectorHoverEvent {

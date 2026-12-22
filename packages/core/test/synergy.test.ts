@@ -298,7 +298,7 @@ Item Level: 78
 
     const item = parsePoE2Item(unbalancedGloves, statMatcher);
     const ranking = rankItemMods(item);
-    const balance = computeAffixBalance(item, ranking.rankedMods);
+    const balance = computeAffixBalance(item, ranking.rankedMods, 'fr');
 
     expect(balance).not.toBeNull();
     expect(balance!.prefixes.used).toBe(2);

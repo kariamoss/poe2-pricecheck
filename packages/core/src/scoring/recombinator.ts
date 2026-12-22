@@ -1,3 +1,4 @@
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import type { TradeItemCategory, TradeStatCategory } from '../data/trade-data.js';
 import {
   computeNormalizedProperties,
@@ -365,29 +366,57 @@ function isGearOrJewelleryCategory(category: string): boolean {
  * Checks whether a single `ParsedItem` satisfies PoE2 Recombinator prerequisites
  * (Magic or Rare equipment/jewellery, non-Unique, non-Corrupted, non-Mirrored).
  */
-export function isRecombinatorItemEligible(item: ParsedItem): RecombinatorEligibilityResult {
+export function isRecombinatorItemEligible(
+  item: ParsedItem,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
+): RecombinatorEligibilityResult {
+  const isFr = locale === 'fr';
   if (item.isUnique || item.rarity === 'Unique') {
-    return { eligible: false, reason: 'Les objets Unique ne sont pas éligibles au Recombinateur.' };
+    return {
+      eligible: false,
+      reason: isFr
+        ? 'Les objets Unique ne sont pas éligibles au Recombinateur.'
+        : 'Unique items are not eligible for the Recombinator.',
+    };
   }
   if (item.rarity !== 'Magic' && item.rarity !== 'Rare') {
     return {
       eligible: false,
-      reason: `Rareté "${item.rarity}" non éligible (Magic ou Rare uniquement).`,
+      reason: isFr
+        ? `Rareté "${item.rarity}" non éligible (Magic ou Rare uniquement).`
+        : `Rarity "${item.rarity}" is not eligible (Magic or Rare only).`,
     };
   }
   if (item.states.corrupted || item.states.doubleCorrupted) {
-    return { eligible: false, reason: 'Les objets Corrupted ne peuvent pas être recombinés.' };
+    return {
+      eligible: false,
+      reason: isFr
+        ? 'Les objets Corrupted ne peuvent pas être recombinés.'
+        : 'Corrupted items cannot be recombined.',
+    };
   }
   if (item.states.mirrored) {
-    return { eligible: false, reason: 'Les objets Mirrored ne peuvent pas être recombinés.' };
+    return {
+      eligible: false,
+      reason: isFr
+        ? 'Les objets Mirrored ne peuvent pas être recombinés.'
+        : 'Mirrored items cannot be recombined.',
+    };
   }
   if (item.states.unidentified) {
-    return { eligible: false, reason: 'Identifiez l’objet avant de le recombiner.' };
+    return {
+      eligible: false,
+      reason: isFr
+        ? 'Identifiez l’objet avant de le recombiner.'
+        : 'Identify the item before recombining it.',
+    };
   }
   if (!isGearOrJewelleryCategory(item.category)) {
     return {
       eligible: false,
-      reason: `Catégorie "${item.category}" non supportée (équipements et bijoux uniquement).`,
+      reason: isFr
+        ? `Catégorie "${item.category}" non supportée (équipements et bijoux uniquement).`
+        : `Category "${item.category}" is not supported (gear and jewellery only).`,
     };
   }
   return { eligible: true };
@@ -521,17 +550,18 @@ function extractFracturedMods(
       rawText: mods.map((m) => m.rawText).join(' / '),
       statId: canonicalStatId,
       conflictKey,
-      note: 'Suit sa base si conservée',
+      note: 'Stays with its base if kept',
       mods: mods.map((m) => normalizeModForRecombinator(m)),
     });
   }
   return out;
 }
 
-function getArmourDefenceProfile(item: ParsedItem): string {
+function getArmourDefenceProfile(item: ParsedItem, locale: CoreLocale): string {
+  const isFr = locale === 'fr';
   const parts: string[] = [];
-  if ((item.properties.armour ?? 0) > 0) parts.push('Armure');
-  if ((item.properties.evasionRating ?? 0) > 0) parts.push('Évasion');
+  if ((item.properties.armour ?? 0) > 0) parts.push(isFr ? 'Armure' : 'Armour');
+  if ((item.properties.evasionRating ?? 0) > 0) parts.push(isFr ? 'Évasion' : 'Evasion');
   if ((item.properties.energyShield ?? 0) > 0) parts.push('ES');
   if ((item.properties.ward ?? 0) > 0) parts.push('Ward');
   return parts.join('/');
@@ -545,7 +575,9 @@ export function checkRecombinatorCompatibility(
   itemA: ParsedItem,
   itemB: ParsedItem,
   tradeItems?: TradeItemCategory[],
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): RecombinatorCompatibility {
+  const isFr = locale === 'fr';
   const baseTypeA = resolveExactBaseType(itemA, tradeItems);
   const baseTypeB = resolveExactBaseType(itemB, tradeItems);
   const sameBaseType = baseTypeA.trim().toLowerCase() === baseTypeB.trim().toLowerCase();
@@ -568,21 +600,21 @@ export function checkRecombinatorCompatibility(
     baseResult.ilvlDiff = Math.abs(itemA.itemLevel - itemB.itemLevel);
   }
 
-  const eligA = isRecombinatorItemEligible(itemA);
+  const eligA = isRecombinatorItemEligible(itemA, locale);
   if (!eligA.eligible) {
     return {
       ...baseResult,
       compatible: false,
-      reason: `Item A non éligible : ${eligA.reason}`,
+      reason: isFr ? `Item A non éligible : ${eligA.reason}` : `Item A ineligible: ${eligA.reason}`,
     };
   }
 
-  const eligB = isRecombinatorItemEligible(itemB);
+  const eligB = isRecombinatorItemEligible(itemB, locale);
   if (!eligB.eligible) {
     return {
       ...baseResult,
       compatible: false,
-      reason: `Item B non éligible : ${eligB.reason}`,
+      reason: isFr ? `Item B non éligible : ${eligB.reason}` : `Item B ineligible: ${eligB.reason}`,
     };
   }
 
@@ -590,7 +622,9 @@ export function checkRecombinatorCompatibility(
     return {
       ...baseResult,
       compatible: false,
-      reason: `Catégories incompatibles (${itemA.category} vs ${itemB.category}).`,
+      reason: isFr
+        ? `Catégories incompatibles (${itemA.category} vs ${itemB.category}).`
+        : `Incompatible categories (${itemA.category} vs ${itemB.category}).`,
     };
   }
 
@@ -606,27 +640,39 @@ export function checkRecombinatorCompatibility(
   if (hasNotableIlvlGap) {
     const avgIlvl = Math.floor((itemA.itemLevel! + itemB.itemLevel!) / 2);
     warnings.push(
-      `Écart d'iLvl entre les bases (${itemA.itemLevel} vs ${itemB.itemLevel} → iLvl moyen ~${avgIlvl})`,
+      isFr
+        ? `Écart d'iLvl entre les bases (${itemA.itemLevel} vs ${itemB.itemLevel} -> iLvl moyen ~${avgIlvl})`
+        : `iLvl gap between bases (${itemA.itemLevel} vs ${itemB.itemLevel} -> avg iLvl ~${avgIlvl})`,
     );
   }
   if (fracturedModsA.length > 0 || fracturedModsB.length > 0) {
-    warnings.push('Base fracturée : le mod fracturé suit uniquement sa base si conservée');
+    warnings.push(
+      isFr
+        ? 'Base fracturée : le mod fracturé suit uniquement sa base si conservée'
+        : 'Fractured base: fractured mod stays only with its own base if kept',
+    );
   }
   if (!sameBaseType) {
     const gapNote = hasNotableLevelGap
-      ? ' — mélanger une base inférieure réduit les chances de conserver la meilleure base'
+      ? isFr
+        ? ' — mélanger une base inférieure réduit les chances de conserver la meilleure base'
+        : ' — mixing a lower base reduces odds of keeping the better base'
       : '';
     warnings.push(
-      `Bases différentes (${baseTypeA} vs ${baseTypeB}) : conservation non garantie (PoE2 tend à favoriser la base de plus bas niveau ; implicite et stats de base non garantis${gapNote}).`,
+      isFr
+        ? `Bases différentes (${baseTypeA} vs ${baseTypeB}) : conservation non garantie (PoE2 tend à favoriser la base de plus bas niveau ; implicite et stats de base non garantis${gapNote}).`
+        : `Different bases (${baseTypeA} vs ${baseTypeB}): base choice not guaranteed (PoE2 favors lower-level bases; implicit and base stats may change${gapNote}).`,
     );
   }
 
   if (itemA.category.startsWith('armour.') && itemA.category !== 'armour.quiver') {
-    const defA = getArmourDefenceProfile(itemA);
-    const defB = getArmourDefenceProfile(itemB);
+    const defA = getArmourDefenceProfile(itemA, locale);
+    const defB = getArmourDefenceProfile(itemB, locale);
     if (defA && defB && defA !== defB) {
       warnings.push(
-        `Types de défense différents (${defA} vs ${defB}) : vérifiez la compatibilité des mods de défense locaux avec la base conservée.`,
+        isFr
+          ? `Types de défense différents (${defA} vs ${defB}) : vérifiez la compatibilité des mods de défense locaux avec la base conservée.`
+          : `Different defence types (${defA} vs ${defB}): verify local defence mod compatibility with the kept base.`,
       );
     }
   }
@@ -1137,27 +1183,35 @@ function appendFracturedWarnings(
   selectedPrefixCount: number,
   selectedSuffixCount: number,
   selectedConflictKeys: ReadonlySet<string>,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): void {
   if (fracturedMods.length === 0) {
     return;
   }
+  const isFr = locale === 'fr';
   const fracPrefixes = fracturedMods.filter((m) => m.affixType === 'prefix').length;
   const fracSuffixes = fracturedMods.filter((m) => m.affixType === 'suffix').length;
 
   if (fracPrefixes > 0 && selectedPrefixCount + fracPrefixes > MAX_PREFIXES) {
     warnings.push(
-      `Base ${label} fracturée : le mod fracturé consomme ${fracPrefixes} slot Préfixe (${selectedPrefixCount + fracPrefixes}/${MAX_PREFIXES} si conservée)`,
+      isFr
+        ? `Base ${label} fracturée : le mod fracturé consomme ${fracPrefixes} slot Préfixe (${selectedPrefixCount + fracPrefixes}/${MAX_PREFIXES} si conservée)`
+        : `Base ${label} fractured: fractured mod takes ${fracPrefixes} Prefix slot (${selectedPrefixCount + fracPrefixes}/${MAX_PREFIXES} if kept)`,
     );
   }
   if (fracSuffixes > 0 && selectedSuffixCount + fracSuffixes > MAX_SUFFIXES) {
     warnings.push(
-      `Base ${label} fracturée : le mod fracturé consomme ${fracSuffixes} slot Suffixe (${selectedSuffixCount + fracSuffixes}/${MAX_SUFFIXES} si conservée)`,
+      isFr
+        ? `Base ${label} fracturée : le mod fracturé consomme ${fracSuffixes} slot Suffixe (${selectedSuffixCount + fracSuffixes}/${MAX_SUFFIXES} si conservée)`
+        : `Base ${label} fractured: fractured mod takes ${fracSuffixes} Suffix slot (${selectedSuffixCount + fracSuffixes}/${MAX_SUFFIXES} if kept)`,
     );
   }
   for (const frac of fracturedMods) {
     if (selectedConflictKeys.has(frac.conflictKey)) {
       warnings.push(
-        `Conflit potentiel avec le mod fracturé de la base ${label} (${frac.rawText}) si cette base est conservée`,
+        isFr
+          ? `Conflit potentiel avec le mod fracturé de la base ${label} (${frac.rawText}) si cette base est conservée`
+          : `Potential conflict with fractured mod on base ${label} (${frac.rawText}) if kept`,
       );
     }
   }
@@ -1176,8 +1230,10 @@ export function evaluateRecombinatorCombo(
   selectedFromB: readonly (RecombinatorPoolMod | ParsedMod | string)[],
   statMatcher: StatMatcher,
   metaWeights: MetaWeights = DEFAULT_META_WEIGHTS,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): RecombinatorComboEvaluation {
-  const compat = checkRecombinatorCompatibility(itemA, itemB);
+  const isFr = locale === 'fr';
+  const compat = checkRecombinatorCompatibility(itemA, itemB, undefined, locale);
   const pools = extractRecombinatorModPools(itemA, itemB, metaWeights);
   const selectedA = resolvePoolSelection(selectedFromA, pools.poolA);
   const selectedB = resolvePoolSelection(selectedFromB, pools.poolB);
@@ -1185,13 +1241,22 @@ export function evaluateRecombinatorCombo(
 
   const validationErrors: string[] = [];
   if (!compat.compatible) {
-    validationErrors.push(compat.reason ?? 'Objets incompatibles pour le Recombinateur.');
+    validationErrors.push(
+      compat.reason ??
+        (isFr
+          ? 'Objets incompatibles pour le Recombinateur.'
+          : 'Items are incompatible for the Recombinator.'),
+    );
   }
   if (selectedA.length < 1) {
-    validationErrors.push("Sélectionnez au moins 1 mod de l'objet A.");
+    validationErrors.push(
+      isFr ? "Sélectionnez au moins 1 mod de l'objet A." : 'Select at least 1 mod from item A.',
+    );
   }
   if (selectedB.length < 1) {
-    validationErrors.push("Sélectionnez au moins 1 mod de l'objet B.");
+    validationErrors.push(
+      isFr ? "Sélectionnez au moins 1 mod de l'objet B." : 'Select at least 1 mod from item B.',
+    );
   }
 
   let prefixCount = 0;
@@ -1207,7 +1272,9 @@ export function evaluateRecombinatorCombo(
     const prev = seenConflictKeys.get(pm.conflictKey);
     if (prev) {
       validationErrors.push(
-        `Doublon / conflit interdit entre [${prev.source}] ${prev.rawText} et [${pm.source}] ${pm.rawText}.`,
+        isFr
+          ? `Doublon / conflit interdit entre [${prev.source}] ${prev.rawText} et [${pm.source}] ${pm.rawText}.`
+          : `Duplicate / conflicting mod between [${prev.source}] ${prev.rawText} and [${pm.source}] ${pm.rawText}.`,
       );
     } else {
       seenConflictKeys.set(pm.conflictKey, pm);
@@ -1215,19 +1282,47 @@ export function evaluateRecombinatorCombo(
   }
 
   if (prefixCount > MAX_PREFIXES) {
-    validationErrors.push(`Trop de Préfixes sélectionnés (${prefixCount}/${MAX_PREFIXES} max).`);
+    validationErrors.push(
+      isFr
+        ? `Trop de Préfixes sélectionnés (${prefixCount}/${MAX_PREFIXES} max).`
+        : `Too many Prefixes selected (${prefixCount}/${MAX_PREFIXES} max).`,
+    );
   }
   if (suffixCount > MAX_SUFFIXES) {
-    validationErrors.push(`Trop de Suffixes sélectionnés (${suffixCount}/${MAX_SUFFIXES} max).`);
+    validationErrors.push(
+      isFr
+        ? `Trop de Suffixes sélectionnés (${suffixCount}/${MAX_SUFFIXES} max).`
+        : `Too many Suffixes selected (${suffixCount}/${MAX_SUFFIXES} max).`,
+    );
   }
   if (allSelected.length > MAX_TOTAL_AFFIXES) {
-    validationErrors.push(`Trop d'affixes sélectionnés (${allSelected.length}/${MAX_TOTAL_AFFIXES} max).`);
+    validationErrors.push(
+      isFr
+        ? `Trop d'affixes sélectionnés (${allSelected.length}/${MAX_TOTAL_AFFIXES} max).`
+        : `Too many affixes selected (${allSelected.length}/${MAX_TOTAL_AFFIXES} max).`,
+    );
   }
 
   const warnings = [...compat.warnings];
   const selectedConflictSet = new Set(seenConflictKeys.keys());
-  appendFracturedWarnings(warnings, 'A', pools.fracturedA, prefixCount, suffixCount, selectedConflictSet);
-  appendFracturedWarnings(warnings, 'B', pools.fracturedB, prefixCount, suffixCount, selectedConflictSet);
+  appendFracturedWarnings(
+    warnings,
+    'A',
+    pools.fracturedA,
+    prefixCount,
+    suffixCount,
+    selectedConflictSet,
+    locale,
+  );
+  appendFracturedWarnings(
+    warnings,
+    'B',
+    pools.fracturedB,
+    prefixCount,
+    suffixCount,
+    selectedConflictSet,
+    locale,
+  );
 
   if (validationErrors.length > 0) {
     return {
@@ -1480,8 +1575,10 @@ export function suggestRecombinatorCombos(
   statMatcher: StatMatcher,
   metaWeights: MetaWeights = DEFAULT_META_WEIGHTS,
   limit = 3,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): RecombinatorSuggestion[] {
-  const compat = checkRecombinatorCompatibility(itemA, itemB);
+  const isFr = locale === 'fr';
+  const compat = checkRecombinatorCompatibility(itemA, itemB, undefined, locale);
   if (!compat.compatible || limit <= 0) {
     return [];
   }
@@ -1522,6 +1619,7 @@ export function suggestRecombinatorCombos(
       selB,
       statMatcher,
       metaWeights,
+      locale,
     );
     if (!evaluation.valid) {
       return;
@@ -1582,6 +1680,7 @@ export function suggestRecombinatorCombos(
           b,
           statMatcher,
           metaWeights,
+          locale,
         );
         if (
           evaluation.valid &&
@@ -1642,22 +1741,26 @@ export function suggestRecombinatorCombos(
     });
   };
 
-  // Slot 1: Best 1+1 ("1+1 · Proba élevée")
+  const label11 = isFr ? '1+1 · Proba élevée' : '1+1 · High odds';
+  const label21 = isFr ? '2+1 · Haute valeur' : '2+1 · High value';
+  const label22 = isFr ? '2+2 · Risqué' : '2+2 · Risky';
+
+  // Slot 1: Best 1+1
   const best1Plus1 = activePool.filter((c) => c.role === '1+1').sort(sortByScore)[0];
   if (best1Plus1 && chosen.length < limit) {
-    pickCandidate(best1Plus1, '1+1 · Proba élevée');
+    pickCandidate(best1Plus1, label11);
   }
 
-  // Slot 2: Best 2+1 ("2+1 · Haute valeur")
+  // Slot 2: Best 2+1
   const best2Plus1 = activePool.filter((c) => c.role === '2+1').sort(sortByScore)[0];
   if (best2Plus1 && chosen.length < limit) {
-    pickCandidate(best2Plus1, '2+1 · Haute valeur');
+    pickCandidate(best2Plus1, label21);
   }
 
   // Slot 3: Best 2+2 risky if available & top-scoring, otherwise best diverse alternative
   const best2Plus2 = activePool.filter((c) => c.role === '2+2').sort(sortByScore)[0];
   if (best2Plus2 && chosen.length < limit) {
-    pickCandidate(best2Plus2, '2+2 · Risqué', true);
+    pickCandidate(best2Plus2, label22, true);
   }
 
   if (chosen.length < limit) {
@@ -1683,12 +1786,12 @@ export function suggestRecombinatorCombos(
       if (chosen.length >= limit) break;
       const badge =
         cand.role === '2+2'
-          ? '2+2 · Risqué'
+          ? label22
           : chosen.some((c) => c.role === '1+1') && chosen.some((c) => c.role === '2+1')
             ? 'Alternative'
             : cand.role === '1+1'
-              ? '1+1 · Proba élevée'
-              : '2+1 · Haute valeur';
+              ? label11
+              : label21;
       pickCandidate(cand, badge, cand.role === '2+2');
     }
   }

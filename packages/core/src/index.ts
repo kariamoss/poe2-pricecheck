@@ -1,4 +1,11 @@
 export {
+  DEFAULT_CORE_LOCALE,
+  getLiquidityLabel,
+  type CoreLocale,
+  type LiquidityLabel,
+} from './i18n.js';
+
+export {
   HttpAbortedError,
   isAbortError,
   normalizeHeaders,

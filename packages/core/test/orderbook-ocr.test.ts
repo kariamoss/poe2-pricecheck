@@ -168,28 +168,42 @@ describe('orderbook-ocr parser & live analyzer', () => {
     expect(sim!.warning).toMatch(/Slippage/);
   });
 
-  it('builds a Front-of-Queue integer strategy strictly between 10.25 and 12 with positive savings', () => {
+  it('builds Short-term Order strictly ahead of 1:10.25 and Long-term Order ahead of 1:10 wall for Omen / Chaos', () => {
     const parsed = parseExchangeOrderbookFromOcr(buildRealOmenOrderbookPayload(), MOCK_CATALOG)!;
-    const analysis = analyzeLiveOrderbook(parsed, { wantQty: 10 });
+    const analysis = analyzeLiveOrderbook(parsed, {
+      wantQty: 10,
+      wantUnitExalted: 120,
+      locale: 'fr',
+    });
 
     const instant = analysis.strategies.find((s) => s.kind === 'instant')!;
-    const front = analysis.strategies.find((s) => s.kind === 'front')!;
-    const mid = analysis.strategies.find((s) => s.kind === 'mid')!;
+    const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+    const longOrder = analysis.strategies.find((s) => s.kind === 'long')!;
 
     expect(instant.available).toBe(true);
+    expect(instant.title).toBe('Achat direct');
     expect(instant.wantQty).toBe(10);
     expect(instant.haveQty).toBe(120);
 
-    expect(front.available).toBe(true);
-    expect(front.effectiveHavePerWant).toBeGreaterThan(10.25);
-    expect(front.effectiveHavePerWant).toBeLessThan(12);
-    expect(front.savingsHave).toBeGreaterThan(0);
-    expect(front.savingsPct).toBeGreaterThan(0);
-    expect(front.goldNote).toMatch(/non rembours/i);
+    // 43 Omen of Sanctification (~5160 ex) must NEVER be skipped as dust
+    expect(analysis.skippedDustStock).toBe(0);
+    expect(shortOrder.available).toBe(true);
+    expect(shortOrder.title).toBe('Offre court terme');
+    expect(shortOrder.skippedDustStock).toBeUndefined();
+    expect(shortOrder.effectiveHavePerWant).toBeGreaterThan(10.25);
+    expect(shortOrder.effectiveHavePerWant).toBeLessThan(12);
+    expect(shortOrder.savingsHave).toBeGreaterThan(0);
+    expect(shortOrder.savingsPct).toBeGreaterThan(0);
+    expect(shortOrder.goldNote).toMatch(/non rembours/i);
 
-    expect(mid.available).toBe(true);
-    expect(mid.effectiveHavePerWant).toBeGreaterThan(front.effectiveHavePerWant);
-    expect(mid.effectiveHavePerWant).toBeLessThan(12);
+    // Long-term Order sits behind 43 + 102 = 145 u and strictly ahead of the 1:10 [1350] wall
+    expect(longOrder.available).toBe(true);
+    expect(longOrder.title).toBe('Offre long terme');
+    expect(longOrder.queueAheadStock).toBe(145);
+    expect(longOrder.wallStock).toBe(1350);
+    expect(longOrder.effectiveHavePerWant).toBeGreaterThan(10);
+    expect(longOrder.effectiveHavePerWant).toBeLessThan(10.2);
+    expect(longOrder.savingsPct - shortOrder.savingsPct).toBeGreaterThanOrEqual(2.0);
   });
 
   it('handles reversed orientation (301 : 1 Exalted Orb / Divine Orb) accurately', () => {
@@ -231,11 +245,11 @@ describe('orderbook-ocr parser & live analyzer', () => {
     const expectedDivCost = 1505 / 301 + 495 / 299;
     expect(analysis.instantFill!.totalHaveCost).toBeCloseTo(expectedDivCost, 3);
 
-    // Front-of-queue integer strategy must sit strictly inside (1/310, 1/301) -> wantPerHave in (301, 310)
-    const front = analysis.strategies.find((s) => s.kind === 'front')!;
-    expect(front.available).toBe(true);
-    expect(front.effectiveHavePerWant).toBeGreaterThan(1 / 310);
-    expect(front.effectiveHavePerWant).toBeLessThan(1 / 301);
+    // Short-term integer strategy must sit strictly inside (1/310, 1/301) -> wantPerHave in (301, 310)
+    const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+    expect(shortOrder.available).toBe(true);
+    expect(shortOrder.effectiveHavePerWant).toBeGreaterThan(1 / 310);
+    expect(shortOrder.effectiveHavePerWant).toBeLessThan(1 / 301);
   });
 
   it('returns null when no orderbook header is present and preserves CurrencyCard fallback on 980x580 crop', () => {
@@ -333,11 +347,11 @@ describe('orderbook-ocr parser & live analyzer', () => {
     expect(instant.isRoundedMinUnit).toBe(true);
     expect(instant.roundingNote).toContain('1.56');
 
-    // Front-of-queue must sit strictly between 1.56 and 1.71
-    const front = analysis.strategies.find((s) => s.kind === 'front')!;
-    expect(front.available).toBe(true);
-    expect(front.effectiveWantPerHave).toBeGreaterThan(1.56);
-    expect(front.effectiveWantPerHave).toBeLessThan(1.71);
+    // Short-term Order must sit strictly between 1.56 and 1.71
+    const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+    expect(shortOrder.available).toBe(true);
+    expect(shortOrder.effectiveWantPerHave).toBeGreaterThan(1.56);
+    expect(shortOrder.effectiveWantPerHave).toBeLessThan(1.71);
   });
 
   it('recovers clipped LAB LE TRADES, stacked Blacksmiths Whetstone, 1.20 1, repairs 11.43->1.43, and ignores orphan stock 8151', () => {
@@ -625,7 +639,7 @@ describe('orderbook-ocr parser & live analyzer', () => {
     expect(shortParsed!.available[0]).toMatchObject({ wantUnit: 2, haveUnit: 1, stock: 3123 });
   });
 
-  it('keeps Devancer la file strictly ahead of bestBid (5:1 vs 5.20:1, never 5.20:1)', () => {
+  it('keeps Short-term Order strictly ahead of bestBid (5:1 vs 5.20:1, never 5.20:1)', () => {
     const augBook = {
       available: [{ wantUnit: 5, haveUnit: 1, havePerWant: 1 / 5, wantPerHave: 5, stock: 200, isTailBucket: false, rawRatio: '5 : 1' }],
       competing: [{ wantUnit: 5.2, haveUnit: 1, havePerWant: 1 / 5.2, wantPerHave: 5.2, stock: 500, isTailBucket: false, rawRatio: '5.20 : 1' }],
@@ -638,43 +652,102 @@ describe('orderbook-ocr parser & live analyzer', () => {
     };
 
     for (const qty of [1, 5, 10, 25]) {
-      const analysis = analyzeLiveOrderbook(augBook, { wantQty: qty });
-      const front = analysis.strategies.find((s) => s.kind === 'front')!;
-      expect(front.available).toBe(true);
-      expect(front.effectiveWantPerHave).toBeLessThan(5.2);
-      expect(front.effectiveWantPerHave).toBeGreaterThan(5.0);
-      expect(front.effectiveHavePerWant).toBeGreaterThan(1 / 5.2 + 1e-6);
-      expect(front.effectiveHavePerWant).toBeLessThan(1 / 5.0 - 1e-6);
+      const analysis = analyzeLiveOrderbook(augBook, { wantQty: qty, wantUnitExalted: 5 });
+      const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+      expect(shortOrder.available).toBe(true);
+      expect(shortOrder.effectiveWantPerHave).toBeLessThan(5.2);
+      expect(shortOrder.effectiveWantPerHave).toBeGreaterThan(5.0);
+      expect(shortOrder.effectiveHavePerWant).toBeGreaterThan(1 / 5.2 + 1e-6);
+      expect(shortOrder.effectiveHavePerWant).toBeLessThan(1 / 5.0 - 1e-6);
     }
   });
 
-  it('never returns two identical active orders for Devancer la file and Rapide (1.15:1 vs 1.25:1, spread 8.0%)', () => {
-    const exBook = {
-      available: [{ wantUnit: 1.15, haveUnit: 1, havePerWant: 1 / 1.15, wantPerHave: 1.15, stock: 500, isTailBucket: false, rawRatio: '1.15 : 1' }],
-      competing: [{ wantUnit: 1.25, haveUnit: 1, havePerWant: 1 / 1.25, wantPerHave: 1.25, stock: 500, isTailBucket: false, rawRatio: '1.25 : 1' }],
+  it('skips dust on Exalted <-> Vaal Orb (10 u at 5.20:1) and disables Long-term Order when 5.50:1 adds < +2%', () => {
+    const vaalBook = {
+      available: [
+        { wantUnit: 5, haveUnit: 1, havePerWant: 1 / 5, wantPerHave: 5, stock: 50, isTailBucket: false, rawRatio: '5 : 1' },
+      ],
+      competing: [
+        { wantUnit: 5.2, haveUnit: 1, havePerWant: 1 / 5.2, wantPerHave: 5.2, stock: 10, isTailBucket: false, rawRatio: '5.20 : 1' },
+        { wantUnit: 5.45, haveUnit: 1, havePerWant: 1 / 5.45, wantPerHave: 5.45, stock: 1000, isTailBucket: false, rawRatio: '5.45 : 1' },
+        { wantUnit: 5.5, haveUnit: 1, havePerWant: 1 / 5.5, wantPerHave: 5.5, stock: 1204, isTailBucket: false, rawRatio: '5.50 : 1' },
+      ],
       wantCurrency: { id: 'exalted', name: 'Exalted Orb', category: 'Currency', confidence: 1, matchedLine: 'Exalted Orb' },
-      haveCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      haveCurrency: { id: 'vaal', name: 'Vaal Orb', category: 'Currency', confidence: 1, matchedLine: 'Vaal Orb' },
       panelBounds: { left: 400, right: 700, top: 240, bottom: 500 },
       ratioColumnSplitX: 550,
       rawAvailableCount: 1,
-      rawCompetingCount: 1,
+      rawCompetingCount: 3,
     };
 
-    const analysis = analyzeLiveOrderbook(exBook, { wantQty: 1 });
-    expect(analysis.spreadPct).toBeCloseTo(8.0, 1);
-    const front = analysis.strategies.find((s) => s.kind === 'front')!;
-    const mid = analysis.strategies.find((s) => s.kind === 'mid')!;
-    expect(front.available).toBe(true);
-    if (mid.available) {
-      expect(
-        front.wantQty !== mid.wantQty ||
-          front.haveQty !== mid.haveQty,
-      ).toBe(true);
-      expect(Math.abs(front.effectiveHavePerWant - mid.effectiveHavePerWant)).toBeGreaterThan(1e-6);
-      expect(front.effectiveHavePerWant).toBeLessThan(mid.effectiveHavePerWant);
-    } else {
-      expect(mid.unavailableReason).toMatch(/Identique/i);
-    }
+    const analysis = analyzeLiveOrderbook(vaalBook, {
+      wantQty: 10,
+      wantUnitExalted: 1,
+      locale: 'fr',
+    });
+
+    expect(analysis.skippedDustStock).toBe(10);
+    expect(analysis.shortTermAnchor?.rawRatio).toBe('5.45 : 1');
+    // Real spread uses 5.45:1 instead of dust 5.20:1: (1 - 5/5.45) * 100 = 8.3%
+    expect(analysis.spreadPct).toBeCloseTo(8.3, 1);
+    expect(analysis.verdictTone).toBe('limit');
+
+    const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+    const longOrder = analysis.strategies.find((s) => s.kind === 'long')!;
+    expect(shortOrder.available).toBe(true);
+    expect(shortOrder.skippedDustStock).toBe(10);
+    expect(shortOrder.effectiveWantPerHave).toBeLessThan(5.45);
+    expect(shortOrder.effectiveWantPerHave).toBeGreaterThan(5.0);
+
+    // 5.50:1 cannot provide >= +2.0% extra savings beyond shortOrder -> Long-term Order stays inactive
+    expect(longOrder.available).toBe(false);
+    expect(longOrder.unavailableReason).toBe('Pas de mur plus rentable plus bas');
+  });
+
+  it('skips dust on Exalted <-> Blacksmiths Whetstone (16 u at 1.25:1) and activates Long-term Order ahead of 2:1 [3123] wall', () => {
+    const whetBook = {
+      available: [
+        { wantUnit: 1.15, haveUnit: 1, havePerWant: 1 / 1.15, wantPerHave: 1.15, stock: 490, isTailBucket: false, rawRatio: '1.15 : 1' },
+      ],
+      competing: [
+        { wantUnit: 1.25, haveUnit: 1, havePerWant: 1 / 1.25, wantPerHave: 1.25, stock: 16, isTailBucket: false, rawRatio: '1.25 : 1' },
+        { wantUnit: 1.9, haveUnit: 1, havePerWant: 1 / 1.9, wantPerHave: 1.9, stock: 140, isTailBucket: false, rawRatio: '1.90 : 1' },
+        { wantUnit: 1.96, haveUnit: 1, havePerWant: 1 / 1.96, wantPerHave: 1.96, stock: 96, isTailBucket: false, rawRatio: '1.96 : 1' },
+        { wantUnit: 2, haveUnit: 1, havePerWant: 0.5, wantPerHave: 2, stock: 3123, isTailBucket: false, rawRatio: '2 : 1' },
+      ],
+      wantCurrency: { id: 'exalted', name: 'Exalted Orb', category: 'Currency', confidence: 1, matchedLine: 'Exalted Orb' },
+      haveCurrency: { id: 'blacksmiths-whetstone', name: "Blacksmith's Whetstone", category: 'Currency', confidence: 1, matchedLine: "Blacksmith's Whetstone" },
+      panelBounds: { left: 400, right: 700, top: 240, bottom: 500 },
+      ratioColumnSplitX: 550,
+      rawAvailableCount: 1,
+      rawCompetingCount: 4,
+    };
+
+    const analysis = analyzeLiveOrderbook(whetBook, {
+      wantQty: 10,
+      wantUnitExalted: 1,
+      locale: 'en',
+    });
+
+    expect(analysis.skippedDustStock).toBe(16);
+    expect(analysis.shortTermAnchor?.rawRatio).toBe('1.90 : 1');
+    // Real spread uses 1.90:1 instead of dust 1.25:1: (1 - 1.15/1.90) * 100 = 39.5%
+    expect(analysis.spreadPct).toBeCloseTo(39.5, 1);
+
+    const shortOrder = analysis.strategies.find((s) => s.kind === 'short')!;
+    const longOrder = analysis.strategies.find((s) => s.kind === 'long')!;
+
+    expect(shortOrder.available).toBe(true);
+    expect(shortOrder.skippedDustStock).toBe(16);
+    expect(shortOrder.effectiveWantPerHave).toBeLessThan(1.9);
+    expect(shortOrder.effectiveWantPerHave).toBeGreaterThan(1.15);
+
+    expect(longOrder.available).toBe(true);
+    expect(longOrder.queueAheadStock).toBe(16 + 140 + 96);
+    expect(longOrder.wallStock).toBe(3123);
+    expect(longOrder.effectiveWantPerHave).toBeLessThan(2);
+    expect(longOrder.effectiveWantPerHave).toBeGreaterThan(1.96);
+    expect(longOrder.savingsPct - shortOrder.savingsPct).toBeGreaterThanOrEqual(2.0);
   });
 
   it('filters aberrant first AVAILABLE row (5113:1 before 4.87/4.80/4.75 with COMPETING 5.20:1) and blocks implausible live cache entries', () => {

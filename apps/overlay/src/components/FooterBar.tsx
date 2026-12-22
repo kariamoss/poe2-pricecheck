@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { TradeAuthStatus, TradeStaticCategory } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
 import type { UpdateState } from '../update-service.js';
 import { buildRateLimitPresentation } from '../utils/rate-limit-display.js';
@@ -41,6 +42,7 @@ export function FooterBar({
   onOpenExpiredSessionSettings,
   onSync,
 }: FooterBarProps) {
+  const { t, locale } = useI18n();
   const [snapshotReceivedAtMs, setSnapshotReceivedAtMs] = useState<number>(() => Date.now());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -55,6 +57,7 @@ export function FooterBar({
     nowMs,
     snapshotReceivedAtMs,
     authStatus,
+    locale,
   );
 
   useEffect(() => {
@@ -76,8 +79,8 @@ export function FooterBar({
       className={`icon-btn footer-sync-btn ${cacheState.status === 'loading' ? 'is-spinning' : ''}`}
       disabled={cacheState.status === 'loading'}
       onClick={onSync}
-      title="Rafraîchir les taux poe.ninja & caches Trade2"
-      aria-label="Rafraîchir les taux poe.ninja"
+      title={t('footer.syncTitle')}
+      aria-label={t('footer.syncAria')}
     >
       <RefreshIcon size={13} />
     </button>
@@ -106,9 +109,9 @@ export function FooterBar({
                 type="button"
                 className={`footer-rate-btn mono ${converterOpen ? 'footer-rate-btn-active' : ''}`}
                 onClick={onToggleConverter}
-                title="Convertisseur rapide"
+                title={t('footer.converterTitle')}
                 aria-expanded={converterOpen}
-                aria-label="Convertisseur rapide"
+                aria-label={t('footer.converterTitle')}
               >
                 <span>1</span>
                 <CurrencyIcon currency="divine" staticData={resolvedStatic} size={18} />
@@ -130,7 +133,7 @@ export function FooterBar({
             <>
               <span className="status-dot dot-error" />
               <span className="footer-league" title={cacheState.message}>
-                Cache indisponible
+                {t('footer.cacheUnavailable')}
               </span>
               {syncButton}
             </>
@@ -146,8 +149,8 @@ export function FooterBar({
               type="button"
               className="update-badge-btn mono"
               onClick={onOpenUpdateSettings}
-              title="Ouvrir la section Mise à jour dans Réglages"
-              aria-label={`Nouvelle version v${updateState.latestVersion} disponible — ouvrir la section Mise à jour`}
+              title={t('footer.updateBadgeTitle')}
+              aria-label={t('footer.updateBadgeAria', { version: updateState.latestVersion })}
             >
               {updateState.status === 'downloading'
                 ? `↑ ${updateState.progressPct}%`
@@ -160,8 +163,8 @@ export function FooterBar({
           {authStatus === 'configured' && (
             <span
               className="session-icon session-icon-configured"
-              title="Session Trade2 configurée (vérification à la prochaine recherche)"
-              aria-label="Session Trade2 configurée (vérification à la prochaine recherche)"
+              title={t('footer.sessionConfigured')}
+              aria-label={t('footer.sessionConfigured')}
             >
               <LockIcon size={11} />
             </span>
@@ -169,8 +172,8 @@ export function FooterBar({
           {authStatus === 'connected' && (
             <span
               className="session-icon session-icon-connected"
-              title="Session Trade2 connectée"
-              aria-label="Session Trade2 connectée"
+              title={t('footer.sessionConnected')}
+              aria-label={t('footer.sessionConnected')}
             >
               <LockIcon size={11} />
             </span>
@@ -180,11 +183,11 @@ export function FooterBar({
               type="button"
               className="session-expired-btn"
               onClick={onOpenExpiredSessionSettings}
-              title="Votre POESESSID a expiré ou a été refusé par GGG — cliquez pour le mettre à jour"
-              aria-label="Session expirée — cliquez pour mettre à jour votre POESESSID"
+              title={t('footer.sessionExpiredTitle')}
+              aria-label={t('footer.sessionExpiredAria')}
             >
               <LockOffIcon size={11} />
-              <span>Session expirée</span>
+              <span>{t('footer.sessionExpired')}</span>
             </button>
           )}
 

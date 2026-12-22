@@ -380,6 +380,7 @@ Item Level: 40
       appliedFilters: [],
       ranking,
       nowMs: NOW_MS,
+      locale: 'fr',
     });
     expect(zeroEst.confidence.score).toBeLessThanOrEqual(25);
     expect(zeroEst.confidence.label).toBe('Very Low');
@@ -395,6 +396,7 @@ Item Level: 40
       appliedFilters: built1.appliedFilters,
       ranking,
       nowMs: NOW_MS,
+      locale: 'fr',
     });
     expect(oneHitOverflow.confidence.score).toBeLessThanOrEqual(45);
     expect(oneHitOverflow.confidence.label).toBe('Low');

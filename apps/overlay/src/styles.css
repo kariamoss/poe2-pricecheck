@@ -66,7 +66,7 @@
   --amber: #d9a043;
   --red: #e05252;
   font-family: var(--font-body);
-  font-size: calc(14px * var(--ui-scale));
+  font-size: calc(16.1px * var(--ui-scale));
   line-height: 1.38;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "clig" 0;
@@ -4823,6 +4823,15 @@ select {
   background: rgba(224, 82, 82, 0.08);
 }
 
+.cc-reserve-ref {
+  border-color: rgba(200, 168, 88, 0.44);
+  background: rgba(200, 168, 88, 0.08);
+}
+
+.cc-reserve-ref .cc-reserve-title {
+  color: #f4d078;
+}
+
 .cc-reserve-badge-row {
   display: flex;
   align-items: center;
@@ -4864,6 +4873,15 @@ select {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.cc-reserve-stage-ref {
+  color: #f4d078;
+  border: 1px solid rgba(200, 168, 88, 0.48);
+  background: rgba(200, 168, 88, 0.14);
+  border-radius: 2px;
+  padding: 0.04rem 0.28rem;
+  font-weight: 700;
 }
 
 .cc-reserve-desc {
@@ -6276,13 +6294,15 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.2rem;
+  flex-wrap: wrap;
+  gap: 0.16rem 0.24rem;
 }
 
 .obc-strat-title {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.18;
 }
 
 .obc-strat-badge {
@@ -6325,6 +6345,18 @@ select {
 .obc-savings-pos {
   color: #7ee090;
   font-weight: 600;
+}
+
+.obc-strat-dust {
+  font-size: 0.61rem;
+  color: #d9a043;
+  line-height: 1.2;
+}
+
+.obc-strat-queue {
+  font-size: 0.61rem;
+  color: #9ec0f2;
+  line-height: 1.2;
 }
 
 .obc-strat-gold {

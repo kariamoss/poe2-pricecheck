@@ -34,6 +34,7 @@ import {
   validateMetaWeights,
   type AppliedFilterSummary,
   type BuildTradeQueryOptions,
+  type CoreLocale,
   type CurrencyAdvice,
   type CurrencyExchangeSnapshot,
   type CurrencyRatesSnapshot,
@@ -233,12 +234,15 @@ export interface PricecheckOutcome {
   rateLimit: RateLimitSnapshot;
 }
 
-function formatTradeSearchError(err: unknown): SearchErrorInfo {
+function formatTradeSearchError(err: unknown, locale: CoreLocale = 'en'): SearchErrorInfo {
+  const isFr = locale === 'fr';
   if (err instanceof RateLimitExceededError) {
     const secs = Math.max(1, Math.ceil(err.retryAfterMs / 1000));
     return {
-      title: `Limite Trade2 atteinte (${secs} s)`,
-      detail: `Requête bloquée localement pour éviter un bannissement GGG (${err.policy}). Réessayez après le compte à rebours.`,
+      title: isFr ? `Limite Trade2 atteinte (${secs} s)` : `Trade2 rate limit reached (${secs}s)`,
+      detail: isFr
+        ? `Requête bloquée localement pour éviter un bannissement GGG (${err.policy}). Réessayez après le compte à rebours.`
+        : `Request blocked locally to avoid a GGG ban (${err.policy}). Retry after the countdown.`,
       isRateLimit: true,
       retryAfterSeconds: secs,
     };
@@ -246,20 +250,24 @@ function formatTradeSearchError(err: unknown): SearchErrorInfo {
   if (err instanceof TradeClientError) {
     const isRateLimit = err.status === 429;
     return {
-      title: isRateLimit ? 'Rate-limit GGG (HTTP 429)' : `Erreur API Trade2 (HTTP ${err.status ?? '?'})`,
+      title: isRateLimit
+        ? 'Rate-limit GGG (HTTP 429)'
+        : isFr
+          ? `Erreur API Trade2 (HTTP ${err.status ?? '?'})`
+          : `Trade2 API Error (HTTP ${err.status ?? '?'})`,
       detail: err.message,
       isRateLimit,
     };
   }
   if (err instanceof Error) {
     return {
-      title: 'Erreur réseau Trade2',
+      title: isFr ? 'Erreur réseau Trade2' : 'Trade2 network error',
       detail: err.message,
       isRateLimit: false,
     };
   }
   return {
-    title: 'Erreur réseau Trade2',
+    title: isFr ? 'Erreur réseau Trade2' : 'Trade2 network error',
     detail: String(err),
     isRateLimit: false,
   };
@@ -342,6 +350,15 @@ export class OverlayPricecheckService {
   private remoteMetaLoaded = false;
   private metaWeightsListeners = new Set<(weights: MetaWeights) => void>();
   private exchangeSnapshotListeners = new Set<(snap: CurrencyExchangeSnapshot | null) => void>();
+  private locale: CoreLocale = 'en';
+
+  setLocale(locale: CoreLocale): void {
+    this.locale = locale;
+  }
+
+  getLocale(): CoreLocale {
+    return this.locale;
+  }
 
   constructor() {
     this.tradeLoader = new TradeDataLoader({
@@ -511,7 +528,10 @@ export class OverlayPricecheckService {
       if (response.status < 200 || response.status >= 300) {
         return {
           ok: false,
-          error: `Échec du téléchargement (HTTP ${response.status}).`,
+          error:
+            this.locale === 'fr'
+              ? `Échec du téléchargement (HTTP ${response.status}).`
+              : `Download failed (HTTP ${response.status}).`,
         };
       }
 
@@ -519,9 +539,13 @@ export class OverlayPricecheckService {
       try {
         parsed = JSON.parse(response.body);
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
-          error: `JSON distant invalide : ${err instanceof Error ? err.message : String(err)}`,
+          error:
+            this.locale === 'fr'
+              ? `JSON distant invalide : ${msg}`
+              : `Invalid remote JSON: ${msg}`,
         };
       }
 
@@ -906,11 +930,17 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
       ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
       staticData: tradeData.static,
       stackSizeOverride: Math.max(1, Math.round(stackSize)),
+      locale: this.locale,
     });
     if (!currencyAdvice) {
       return null;
     }
-    const directEstimate = estimateDirectCurrencyPrice(item, rates, tradeData.static);
+    const directEstimate = estimateDirectCurrencyPrice(
+      item,
+      rates,
+      tradeData.static,
+      this.locale,
+    );
     return {
       item,
       ranking,
@@ -1075,7 +1105,13 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     if (!this.statMatcher) {
       return null;
     }
-    return evaluateWellOfSoulsOptions(item, rawLines, this.statMatcher, this.getActiveMetaWeights());
+    return evaluateWellOfSoulsOptions(
+      item,
+      rawLines,
+      this.statMatcher,
+      this.getActiveMetaWeights(),
+      this.locale,
+    );
   }
 
   async estimateWellOptionPrice(
@@ -1088,7 +1124,11 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     const tradeData = this.tradeData;
     const rates = this.rates;
     if (!tradeData || !rates) {
-      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+      throw new Error(
+        this.locale === 'fr'
+          ? 'Les caches Trade2 ne sont pas encore initialisés.'
+          : 'Trade2 caches are not initialized yet.',
+      );
     }
 
     const { option, baseItem, baseRanking, params, baseEstimatedExalted } = request;
@@ -1128,6 +1168,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         client: this.tradeClient,
         queryOptions,
         allowPass2: false,
+        locale: this.locale,
       });
 
       const estimate = estimatePrice(ladder.listings, rates, {
@@ -1138,9 +1179,10 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         appliedFilters: ladder.appliedFilters,
         ranking: option.simulatedRanking,
         staticData: tradeData.static,
+        locale: this.locale,
       });
 
-      let displayPrice = 'Aucun comparable';
+      let displayPrice = this.locale === 'fr' ? 'Aucun comparable' : 'No comparable';
       if (estimate.hasEstimate && estimate.estimated) {
         const raw = estimate.estimated.rawAmount ?? estimate.estimated.amount;
         displayPrice = `~${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
@@ -1183,7 +1225,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
 
       return { result, rateLimit: this.getRateLimitSnapshot() };
     } catch (err) {
-      const info = formatTradeSearchError(err);
+      const info = formatTradeSearchError(err, this.locale);
       return {
         result: {
           status: 'error',
@@ -1206,7 +1248,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     );
     const pools = extractRecombinatorModPools(itemA, itemB, metaWeights);
     const suggestions = compatibility.compatible
-      ? suggestRecombinatorCombos(itemA, itemB, matcher, metaWeights, 3)
+      ? suggestRecombinatorCombos(itemA, itemB, matcher, metaWeights, 3, this.locale)
       : [];
     return {
       compatibility,
@@ -1229,6 +1271,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
       selectedFromB,
       matcher,
       this.getActiveMetaWeights(),
+      this.locale,
     );
   }
 
@@ -1242,7 +1285,11 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     const tradeData = this.tradeData;
     const rates = this.rates;
     if (!tradeData || !rates) {
-      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+      throw new Error(
+        this.locale === 'fr'
+          ? 'Les caches Trade2 ne sont pas encore initialisés.'
+          : 'Trade2 caches are not initialized yet.',
+      );
     }
 
     const { itemA, itemB, evaluation, params } = request;
@@ -1274,6 +1321,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         client: this.tradeClient,
         queryOptions,
         allowPass2: false,
+        locale: this.locale,
       });
 
       const estimate = estimatePrice(ladder.listings, rates, {
@@ -1284,9 +1332,10 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         appliedFilters: ladder.appliedFilters,
         ranking: simulatedRanking,
         staticData: tradeData.static,
+        locale: this.locale,
       });
 
-      let displayPrice = 'Aucun comparable';
+      let displayPrice = this.locale === 'fr' ? 'Aucun comparable' : 'No comparable';
       if (estimate.hasEstimate && estimate.estimated) {
         const raw = estimate.estimated.rawAmount ?? estimate.estimated.amount;
         displayPrice = `~${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
@@ -1308,7 +1357,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
 
       return { result, rateLimit: this.getRateLimitSnapshot() };
     } catch (err) {
-      const info = formatTradeSearchError(err);
+      const info = formatTradeSearchError(err, this.locale);
       return {
         result: {
           status: 'error',
@@ -1352,6 +1401,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         appliedFilters: nextLadder.appliedFilters,
         ranking: outcome.ranking,
         staticData: outcome.staticData,
+        locale: this.locale,
       });
 
       return {
@@ -1378,7 +1428,11 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
 
     const statMatcher = this.statMatcher;
     if (!statMatcher) {
-      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+      throw new Error(
+        this.locale === 'fr'
+          ? 'Les caches Trade2 ne sont pas encore initialisés.'
+          : 'Trade2 caches are not initialized yet.',
+      );
     }
 
     const item = parsePoE2Item(rawText, statMatcher);
@@ -1403,7 +1457,11 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     const tradeData = this.tradeData;
     const rates = this.rates;
     if (!tradeData || !rates) {
-      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+      throw new Error(
+        this.locale === 'fr'
+          ? 'Les caches Trade2 ne sont pas encore initialisés.'
+          : 'Trade2 caches are not initialized yet.',
+      );
     }
 
     const status: TradeSearchStatus = params.status ?? this.settings.defaultStatus;
@@ -1488,8 +1546,14 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
       const currencyAdvice = analyzeCurrencyItem(item, rates, {
         ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
         staticData: tradeData.static,
+        locale: this.locale,
       });
-      const directEstimate = estimateDirectCurrencyPrice(item, rates, tradeData.static);
+      const directEstimate = estimateDirectCurrencyPrice(
+        item,
+        rates,
+        tradeData.static,
+        this.locale,
+      );
       return {
         item,
         ranking,
@@ -1526,6 +1590,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
           ...(params.manualFilters ? { manualFilters: true, allowPass2: false } : {}),
           ...(callbacks?.signal ? { signal: callbacks.signal } : {}),
           ...(callbacks?.onSearchReady ? { onSearchReady: callbacks.onSearchReady } : {}),
+          locale: this.locale,
         });
       } catch (err) {
         if (isAbortError(err)) {
@@ -1539,7 +1604,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
           ladderStep: 1,
           appliedFilters: planned.appliedFilters,
         };
-        searchError = formatTradeSearchError(err);
+        searchError = formatTradeSearchError(err, this.locale);
       }
 
       throwIfAborted(callbacks?.signal);
@@ -1562,6 +1627,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
           item,
           rates,
           tradeData.static,
+          this.locale,
         );
         const activeExchangeSnap =
           this.exchangeSnapshot && this.exchangeSnapshot.league === this.activeLeague
@@ -1570,6 +1636,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
         const currencyAdvice = analyzeCurrencyItem(item, rates, {
           ...(activeExchangeSnap ? { exchangeSnapshot: activeExchangeSnap } : {}),
           staticData: tradeData.static,
+          locale: this.locale,
         });
         if (currencyAdvice) {
           baseOutcome.currencyAdvice = currencyAdvice;
@@ -1586,6 +1653,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
           appliedFilters: ladder.appliedFilters,
           ranking,
           staticData: tradeData.static,
+          locale: this.locale,
         });
       }
 

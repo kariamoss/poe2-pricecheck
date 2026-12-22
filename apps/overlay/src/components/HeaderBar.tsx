@@ -1,4 +1,5 @@
 import type { AffixBalanceSummary, ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import {
   BalanceIcon,
   ChevronLeftIcon,
@@ -64,7 +65,7 @@ interface StateBadge {
 function getActiveStateBadges(item: ParsedItem): StateBadge[] {
   const badges: StateBadge[] = [];
   if (item.states.doubleCorrupted) {
-    badges.push({ key: 'doubleCorrupted', label: '2× Corrupted', tone: 'danger' });
+    badges.push({ key: 'doubleCorrupted', label: '2x Corrupted', tone: 'danger' });
   } else if (item.states.corrupted) {
     badges.push({ key: 'corrupted', label: 'Corrupted', tone: 'danger' });
   }
@@ -114,17 +115,18 @@ export function HeaderBar({
   onToggleSettings,
   onClose,
 }: HeaderBarProps) {
+  const { t } = useI18n();
   const isExchangeMode = exchangeOpen || orderbookOpen;
   const isNeutralHeader = isExchangeMode || isHomeMode;
   const primaryTitle = orderbookOpen
-    ? 'OFFRES LIVE'
+    ? t('header.liveOffersTitle')
     : exchangeOpen
-      ? 'CURRENCY EXCHANGE'
+      ? t('header.exchangeTitle')
       : isHomeMode
-        ? 'POE2 PRICECHECK'
+        ? t('header.appTitle')
         : item
           ? item.name || item.typeLine
-          : 'POE2 PRICECHECK';
+          : t('header.appTitle');
   const showBaseInSubtitle = !isNeutralHeader && Boolean(item?.name && item.typeLine);
   const raritySlug = isNeutralHeader ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
 
@@ -136,14 +138,22 @@ export function HeaderBar({
     if (item.itemLevel !== undefined) {
       subtitleParts.push(`iLvl ${item.itemLevel}`);
     } else if (item.stackSize && item.stackSize.current > 1) {
-      subtitleParts.push(`Stack ×${item.stackSize.current}`);
+      subtitleParts.push(t('header.stackLabel', { count: item.stackSize.current }));
     }
   }
 
   const badges = !isNeutralHeader && item ? getActiveStateBadges(item) : [];
   const showAffixPill = !isNeutralHeader && Boolean(affixBalance && !showDetailedAffixBar);
   const affixPillTooltip = affixBalance
-    ? `Préfixes ${affixBalance.prefixes.totalScore.toFixed(1)} (${affixBalance.prefixes.used}/${affixBalance.prefixes.max}) · Suffixes ${affixBalance.suffixes.totalScore.toFixed(1)} (${affixBalance.suffixes.used}/${affixBalance.suffixes.max}) — ${affixBalance.craftNote}`
+    ? t('header.affixPillTooltip', {
+        pScore: affixBalance.prefixes.totalScore.toFixed(1),
+        pUsed: affixBalance.prefixes.used,
+        pMax: affixBalance.prefixes.max,
+        sScore: affixBalance.suffixes.totalScore.toFixed(1),
+        sUsed: affixBalance.suffixes.used,
+        sMax: affixBalance.suffixes.max,
+        note: affixBalance.craftNote,
+      })
     : undefined;
 
   return (
@@ -159,11 +169,11 @@ export function HeaderBar({
             }`}
             title={
               orderbookOpen
-                ? 'Offres live PoE2 (Alt + E)'
+                ? t('header.liveOffersTooltip')
                 : exchangeOpen
-                  ? 'Compagnon Currency Exchange PoE2'
+                  ? t('header.exchangeTooltip')
                   : isHomeMode
-                    ? 'PoE2 Pricecheck'
+                    ? t('header.appTooltip')
                     : item?.name
                       ? `${item.name} — ${item.typeLine}`
                       : primaryTitle
@@ -194,14 +204,14 @@ export function HeaderBar({
                 type="button"
                 className="header-back-btn"
                 onClick={onBackFromExchange}
-                title={`Retourner à ${exchangeBackLabel}`}
+                title={t('header.backTo', { label: exchangeBackLabel })}
               >
                 <ChevronLeftIcon size={11} />
-                <span>Retour à {exchangeBackLabel}</span>
+                <span>{t('header.backTo', { label: exchangeBackLabel })}</span>
               </button>
             ) : (
               <span className="item-subtitle-text" data-tauri-drag-region>
-                {exchangeTabLabel ?? 'Compagnon Alva / Ange · Alt+C'}
+                {exchangeTabLabel ?? t('header.exchangeSubtitleDefault')}
               </span>
             )}
           </div>
@@ -235,7 +245,7 @@ export function HeaderBar({
 
       <div className="header-actions">
         {!isNeutralHeader && historyCount >= 2 && (
-          <div className="history-pager" role="group" aria-label="Historique des objets">
+          <div className="history-pager" role="group" aria-label={t('header.historyLabel')}>
             <button
               type="button"
               className="icon-btn history-nav-btn"
@@ -243,13 +253,13 @@ export function HeaderBar({
               onClick={onHistoryPrev}
               title={
                 prevItemName
-                  ? `Objet précédent : ${prevItemName}`
-                  : 'Aucun objet précédent'
+                  ? t('header.historyPrev', { name: prevItemName })
+                  : t('header.historyPrevNone')
               }
               aria-label={
                 prevItemName
-                  ? `Objet précédent : ${prevItemName}`
-                  : 'Aucun objet précédent'
+                  ? t('header.historyPrev', { name: prevItemName })
+                  : t('header.historyPrevNone')
               }
             >
               <ChevronLeftIcon size={12} />
@@ -264,13 +274,13 @@ export function HeaderBar({
               onClick={onHistoryNext}
               title={
                 nextItemName
-                  ? `Objet suivant : ${nextItemName}`
-                  : 'Aucun objet suivant'
+                  ? t('header.historyNext', { name: nextItemName })
+                  : t('header.historyNextNone')
               }
               aria-label={
                 nextItemName
-                  ? `Objet suivant : ${nextItemName}`
-                  : 'Aucun objet suivant'
+                  ? t('header.historyNext', { name: nextItemName })
+                  : t('header.historyNextNone')
               }
             >
               <ChevronRightIcon size={12} />
@@ -284,11 +294,14 @@ export function HeaderBar({
             onClick={onToggleRecombinator}
             title={
               recombinatorTarget.partnerCount > 1
-                ? `Recombiner avec ${recombinatorTarget.displayName} (+${recombinatorTarget.partnerCount - 1})`
-                : `Recombiner avec ${recombinatorTarget.displayName}`
+                ? t('header.recombTitleMulti', {
+                    name: recombinatorTarget.displayName,
+                    extra: recombinatorTarget.partnerCount - 1,
+                  })
+                : t('header.recombTitleSingle', { name: recombinatorTarget.displayName })
             }
             aria-pressed={recombinatorOpen}
-            aria-label="Analyseur Recombinateur"
+            aria-label={t('header.recombAria')}
           >
             <RecombinatorIcon size={14} />
           </button>
@@ -300,7 +313,7 @@ export function HeaderBar({
             onClick={onToggleExchange}
             title="Currency Exchange (Alt+C)"
             aria-pressed={exchangeOpen}
-            aria-label="Currency Exchange"
+            aria-label={t('header.exchangeAria')}
           >
             <BalanceIcon size={14} />
           </button>
@@ -309,13 +322,9 @@ export function HeaderBar({
           type="button"
           className={`icon-btn ${isPinned ? 'icon-btn-active' : ''}`}
           onClick={onTogglePin}
-          title={
-            isPinned
-              ? 'Épinglé (ne se masque pas à la perte de focus) — cliquer pour détacher'
-              : 'Épingler la fenêtre'
-          }
+          title={isPinned ? t('header.pinOn') : t('header.pinOff')}
           aria-pressed={isPinned}
-          aria-label="Épingler"
+          aria-label={t('header.pinAria')}
         >
           <PinIcon size={14} />
         </button>
@@ -323,9 +332,9 @@ export function HeaderBar({
           type="button"
           className={`icon-btn ${settingsOpen ? 'icon-btn-active' : ''}`}
           onClick={onToggleSettings}
-          title="Réglages"
+          title={t('header.settingsTitle')}
           aria-pressed={settingsOpen}
-          aria-label="Réglages"
+          aria-label={t('header.settingsTitle')}
         >
           <SettingsIcon size={14} />
         </button>
@@ -333,8 +342,8 @@ export function HeaderBar({
           type="button"
           className="icon-btn icon-btn-close"
           onClick={onClose}
-          title="Fermer (Échap)"
-          aria-label="Fermer"
+          title={t('common.closeEsc')}
+          aria-label={t('common.close')}
         >
           <CloseIcon size={14} />
         </button>

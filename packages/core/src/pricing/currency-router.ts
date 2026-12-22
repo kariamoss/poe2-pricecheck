@@ -5,6 +5,12 @@ import type {
   ExchangeCatalogEntry,
 } from '../data/currency-rates.js';
 import {
+  DEFAULT_CORE_LOCALE,
+  getLiquidityLabel,
+  type CoreLocale,
+  type LiquidityLabel,
+} from '../i18n.js';
+import {
   DEFAULT_GOLD_FEE_CONFIG,
   computeDelta7dVsDivine,
   formatExchangeRatio,
@@ -63,7 +69,7 @@ export interface ExchangeRoute {
   goldCostExalted: number;
   netValueExalted: number;
   minLiquidity: ExchangeLiquidityLevel;
-  minLiquidityLabel: 'Haute' | 'Moyenne' | 'Faible';
+  minLiquidityLabel: LiquidityLabel;
   source: 'ggg-cdn' | 'mixed' | 'poe.ninja';
   isDirect: boolean;
   isBest: boolean;
@@ -106,7 +112,7 @@ export interface StoreOfValueRankEntry {
   sparklineSeries: number[];
   rawSparkline?: CurrencySparkline;
   liquidity: ExchangeLiquidityLevel;
-  liquidityLabel: 'Haute' | 'Moyenne' | 'Faible';
+  liquidityLabel: LiquidityLabel;
   verdictShort: string;
   priorProfile: string;
   score: number;
@@ -132,7 +138,7 @@ export interface SpreadOpportunityEntry {
   formattedLow: string;
   formattedHigh: string;
   liquidity: ExchangeLiquidityLevel;
-  liquidityLabel: 'Haute' | 'Moyenne' | 'Faible';
+  liquidityLabel: LiquidityLabel;
   hourlyValueEx: number;
   quoteVolume: number;
   baseVolume: number;
@@ -144,12 +150,6 @@ const LIQUIDITY_RANK: Record<ExchangeLiquidityLevel, number> = {
   low: 0,
   medium: 1,
   high: 2,
-};
-
-const LIQUIDITY_LABEL: Record<ExchangeLiquidityLevel, 'Haute' | 'Moyenne' | 'Faible'> = {
-  low: 'Faible',
-  medium: 'Moyenne',
-  high: 'Haute',
 };
 
 const PIVOT_SHORT: Record<CoreCurrencyId, 'ex' | 'chaos' | 'div'> = {
@@ -406,7 +406,9 @@ export function findBestExchangeRoutes(
   rates: CurrencyRatesSnapshot,
   exchangeSnapshot?: CurrencyExchangeSnapshot,
   goldConfigOverride?: Partial<GoldFeeConfig>,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): ExchangeRoute[] {
+  const isFr = locale === 'fr';
   const haveId = resolveCanonicalExchangeId(rawHaveId);
   const wantId = resolveCanonicalExchangeId(rawWantId);
   const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 1;
@@ -494,7 +496,7 @@ export function findBestExchangeRoutes(
     goldCostExalted: directGoldEx,
     netValueExalted: directWantAmount * wantEx - directGoldEx,
     minLiquidity: rawDirectHop.liquidity,
-    minLiquidityLabel: LIQUIDITY_LABEL[rawDirectHop.liquidity],
+    minLiquidityLabel: getLiquidityLabel(rawDirectHop.liquidity, locale),
     source: directSource,
     isDirect: true,
     isBest: false,
@@ -549,13 +551,15 @@ export function findBestExchangeRoutes(
         goldCostExalted: 0,
         netValueExalted: Number.NEGATIVE_INFINITY,
         minLiquidity: minLiq,
-        minLiquidityLabel: LIQUIDITY_LABEL[minLiq],
+        minLiquidityLabel: getLiquidityLabel(minLiq, locale),
         source: routeSource,
         isDirect: false,
         isBest: false,
         goldWarning: false,
         ...(isUniformNinjaFallback ? { isUniformNinjaFallback: true } : {}),
-        warningMessage: `Min. ~${minRequiredHave} ${haveLabel} pour passer par 1 ${PIVOT_NAME[pivot]}`,
+        warningMessage: isFr
+          ? `Min. ~${minRequiredHave} ${haveLabel} pour passer par 1 ${PIVOT_NAME[pivot]}`
+          : `Min. ~${minRequiredHave} ${haveLabel} to route through 1 ${PIVOT_NAME[pivot]}`,
       });
       continue;
     }
@@ -583,10 +587,14 @@ export function findBestExchangeRoutes(
     let warningMessage: string | undefined;
     if (minLiq === 'low') {
       goldWarning = true;
-      warningMessage = `Pivot ${PIVOT_NAME[pivot]} peu liquide sur ce trajet.`;
+      warningMessage = isFr
+        ? `Pivot ${PIVOT_NAME[pivot]} peu liquide sur ce trajet.`
+        : `Low liquidity on ${PIVOT_NAME[pivot]} pivot for this route.`;
     } else if (deltaPctVsDirect > 0 && netValueExalted < directNetEx) {
       goldWarning = true;
-      warningMessage = `Gain nominal +${deltaPctVsDirect.toFixed(1)}% annulé par le surcoût en Gold.`;
+      warningMessage = isFr
+        ? `Gain nominal +${deltaPctVsDirect.toFixed(1)}% annulé par le surcoût en Gold.`
+        : `Nominal gain +${deltaPctVsDirect.toFixed(1)}% wiped out by extra Gold fee.`;
     }
 
     const hop1: RouteHop = {
@@ -615,7 +623,7 @@ export function findBestExchangeRoutes(
     const steps: ExchangeRouteStep[] = [
       {
         index: 1,
-        label: 'Étape 1',
+        label: isFr ? 'Étape 1' : 'Step 1',
         haveId,
         haveName: haveLabel,
         haveQty: step1HaveQty,
@@ -627,7 +635,7 @@ export function findBestExchangeRoutes(
       },
       {
         index: 2,
-        label: 'Étape 2',
+        label: isFr ? 'Étape 2' : 'Step 2',
         haveId: pivot,
         haveName: pivotLabel,
         haveQty: pivotQty,
@@ -653,7 +661,7 @@ export function findBestExchangeRoutes(
       goldCostExalted: goldEx,
       netValueExalted,
       minLiquidity: minLiq,
-      minLiquidityLabel: LIQUIDITY_LABEL[minLiq],
+      minLiquidityLabel: getLiquidityLabel(minLiq, locale),
       source: routeSource,
       isDirect: false,
       isBest: false,
@@ -893,10 +901,13 @@ export function rankStoreOfValue(
   options: {
     budget?: ExchangeBudgetFilter;
     limit?: number;
+    locale?: CoreLocale;
   } = {},
 ): StoreOfValueRankEntry[] {
   const budget = options.budget ?? 'all';
   const limit = options.limit ?? 15;
+  const locale: CoreLocale = options.locale ?? DEFAULT_CORE_LOCALE;
+  const isFr = locale === 'fr';
   const divineInEx = rates.divineInExalted > 0 ? rates.divineInExalted : 150;
   const divineSpark =
     rates.exchangeCatalog?.['divine']?.sparkline ?? rates.sparklines?.['divine'];
@@ -927,12 +938,15 @@ export function rankStoreOfValue(
     const spark = entry.sparkline ?? rates.sparklines?.[entry.id];
     const trend = computeDelta7dVsDivine(entry.id, spark, divineSpark);
     const delta = trend.delta7dVsDiv;
-    const prior = resolveCurrencyPrior({
-      id: entry.id,
-      name: entry.name,
-      category: entry.category,
-      valueInDivine: unitDiv,
-    });
+    const prior = resolveCurrencyPrior(
+      {
+        id: entry.id,
+        name: entry.name,
+        category: entry.category,
+        valueInDivine: unitDiv,
+      },
+      locale,
+    );
 
     // Budget filtering
     if (budget === 'small' && unitDiv >= 1) continue;
@@ -968,10 +982,10 @@ export function rankStoreOfValue(
 
     let verdictShort = prior.label;
     if (delta !== null && trend.validPointsCount >= 6) {
-      if (delta >= 8) verdictShort = 'En hausse';
-      else if (delta <= -10) verdictShort = 'En érosion';
+      if (delta >= 8) verdictShort = isFr ? 'En hausse' : 'Rising';
+      else if (delta <= -10) verdictShort = isFr ? 'En érosion' : 'Eroding';
       else if (prior.profile === 'excellent_store' || prior.profile === 'good_store') {
-        verdictShort = 'Confirmée';
+        verdictShort = isFr ? 'Confirmée' : 'Confirmed';
       } else verdictShort = 'Stable';
     }
 
@@ -987,7 +1001,7 @@ export function rankStoreOfValue(
           ? trend.relativeSeries
           : spark?.data ?? [],
       liquidity: liq,
-      liquidityLabel: LIQUIDITY_LABEL[liq],
+      liquidityLabel: getLiquidityLabel(liq, locale),
       verdictShort,
       priorProfile: prior.profile,
       score,
@@ -1014,8 +1028,10 @@ export function rankSpreadOpportunities(
     minSpreadPct?: number;
     maxSpreadPct?: number;
     goldConfig?: Partial<GoldFeeConfig>;
+    locale?: CoreLocale;
   } = {},
 ): SpreadOpportunityEntry[] {
+  const locale: CoreLocale = options.locale ?? DEFAULT_CORE_LOCALE;
   if (!exchangeSnapshot || Object.keys(exchangeSnapshot.pairs).length === 0) {
     return [];
   }
@@ -1094,7 +1110,7 @@ export function rankSpreadOpportunities(
       formattedLow: formatExchangeRatio(pair.lowestRatio, pair.quoteId),
       formattedHigh: formatExchangeRatio(pair.highestRatio, pair.quoteId),
       liquidity: v.liquidity,
-      liquidityLabel: LIQUIDITY_LABEL[v.liquidity],
+      liquidityLabel: getLiquidityLabel(v.liquidity, locale),
       hourlyValueEx: roundTo(v.hourlyValueEx, 0),
       quoteVolume: pair.quoteVolume,
       baseVolume: pair.baseVolume,

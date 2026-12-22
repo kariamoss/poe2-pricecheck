@@ -5,6 +5,12 @@ import type {
   ExchangeCatalogEntry,
 } from '../data/currency-rates.js';
 import type { TradeStaticCategory } from '../data/trade-data.js';
+import {
+  DEFAULT_CORE_LOCALE,
+  getLiquidityLabel,
+  type CoreLocale,
+  type LiquidityLabel,
+} from '../i18n.js';
 import type { ParsedItem } from '../parser/item-parser.js';
 import {
   EXCHANGE_PIVOT_CURRENCIES,
@@ -112,7 +118,7 @@ export interface CurrencyPairComparison {
 export interface ExchangeSpreadAdvice {
   mode: ExchangeExecutionMode;
   liquidity: ExchangeLiquidityLevel;
-  liquidityLabel: 'Haute' | 'Moyenne' | 'Faible';
+  liquidityLabel: LiquidityLabel;
   source: 'ggg-cdn' | 'poe.ninja-volume';
   /** Estimated bid/ask spread percentage (0-100+) when GGG low/high ratios exist */
   spreadPct?: number;
@@ -129,14 +135,24 @@ export interface ExchangeSpreadAdvice {
 }
 
 export interface RelativeSparklineAnalysis {
-  /** Relative 7d percentage change vs Divine Orb (null when insufficient data) */
+  /** Relative 7d percentage change vs Divine Orb (null when insufficient data or Divine itself) */
   delta7dVsDiv: number | null;
   /** Aligned relative % series vs Divine Orb */
   relativeSeries: number[];
   /** Number of valid aligned points */
   validPointsCount: number;
-  /** Raw poe.ninja 7d sparkline (fallback when Divine sparkline unavailable) */
+  /** Raw poe.ninja 7d sparkline (in Exalted Orbs; used directly for Divine Orb) */
   rawSparkline?: CurrencySparkline;
+  /** True when analyzing Divine Orb itself as the market benchmark */
+  isDivineBenchmark?: boolean;
+  /** Divine Orb's real 7d % change vs Exalted Orbs */
+  delta7dVsEx?: number | null;
+  /** Divine Orb's 7d purchasing power change vs Mirror (or Hinekora's Lock fallback) */
+  delta7dVsBenchmark?: number | null;
+  /** Reference currency used for Divine Orb's purchasing power comparison */
+  benchmarkCurrency?: 'mirror' | 'hinekoras-lock';
+  /** Human-readable name of the benchmark currency (`Mirror` or `Hinekora's Lock`) */
+  benchmarkName?: string;
 }
 
 export interface CurrencyReserveVerdict {
@@ -146,6 +162,8 @@ export interface CurrencyReserveVerdict {
   displayLabel: string;
   /** Short badge pill text for compact UI */
   shortLabel: string;
+  /** Optional explicit pill override (e.g. `REF` for Divine Orb) */
+  badgeLabel?: string;
   /** Whether league data significantly contradicts the historical prior */
   diverging: boolean;
   /** Short 1-line explanation */
@@ -210,6 +228,8 @@ export interface AnalyzeCurrencyOptions {
   };
   /** Optional quantity override (defaults to `item.stackSize.current ?? 1`) */
   stackSizeOverride?: number;
+  /** Output locale for human-readable labels and warnings (default: `'en'`) */
+  locale?: CoreLocale;
 }
 
 export interface CurrencyYieldResult {
@@ -227,12 +247,6 @@ const CURRENCY_LABELS: Record<CoreCurrencyId, { shortLabel: 'ex' | 'chaos' | 'di
   exalted: { shortLabel: 'ex', displayName: 'Exalted Orb' },
   chaos: { shortLabel: 'chaos', displayName: 'Chaos Orb' },
   divine: { shortLabel: 'div', displayName: 'Divine Orb' },
-};
-
-const LIQUIDITY_LABELS: Record<ExchangeLiquidityLevel, 'Haute' | 'Moyenne' | 'Faible'> = {
-  high: 'Haute',
-  medium: 'Moyenne',
-  low: 'Faible',
 };
 
 function mergeGoldConfig(
@@ -320,11 +334,17 @@ export function computeDelta7dVsDivine(
   divineSparkline: CurrencySparkline | undefined,
 ): RelativeSparklineAnalysis {
   if (itemId.trim().toLowerCase() === 'divine') {
-    const pts = divineSparkline?.data.length ? divineSparkline.data.map(() => 0) : [0, 0, 0, 0, 0, 0, 0];
+    const validPts = divineSparkline?.data.filter((v) => typeof v === 'number' && Number.isFinite(v)) ?? [];
+    const delta7dVsEx =
+      divineSparkline && Number.isFinite(divineSparkline.totalChange)
+        ? roundTo(divineSparkline.totalChange, 1)
+        : null;
     const base: RelativeSparklineAnalysis = {
-      delta7dVsDiv: 0,
-      relativeSeries: pts,
-      validPointsCount: pts.length,
+      delta7dVsDiv: null,
+      relativeSeries: [],
+      validPointsCount: validPts.length,
+      isDivineBenchmark: true,
+      delta7dVsEx,
     };
     if (divineSparkline) {
       base.rawSparkline = divineSparkline;
@@ -439,15 +459,103 @@ function isProfileContradicted(profile: CurrencyStoreProfile, delta7dVsDiv: numb
   }
 }
 
+function resolveDivineBenchmarkSparkline(
+  rates: CurrencyRatesSnapshot,
+): {
+  currency: 'mirror' | 'hinekoras-lock';
+  name: string;
+  sparkline: CurrencySparkline;
+} | null {
+  const mirrorSpark =
+    rates.exchangeCatalog?.['mirror']?.sparkline ??
+    rates.exchangeCatalog?.['mirror-of-kalandra']?.sparkline ??
+    rates.sparklines?.['mirror'] ??
+    rates.sparklines?.['mirror-of-kalandra'];
+  if (mirrorSpark && Number.isFinite(mirrorSpark.totalChange)) {
+    return {
+      currency: 'mirror',
+      name: 'Mirror',
+      sparkline: mirrorSpark,
+    };
+  }
+
+  const lockSpark =
+    rates.exchangeCatalog?.['hinekoras-lock']?.sparkline ??
+    rates.exchangeCatalog?.['hinekora-s-lock']?.sparkline ??
+    rates.sparklines?.['hinekoras-lock'] ??
+    rates.sparklines?.['hinekora-s-lock'];
+  if (lockSpark && Number.isFinite(lockSpark.totalChange)) {
+    return {
+      currency: 'hinekoras-lock',
+      name: "Hinekora's Lock",
+      sparkline: lockSpark,
+    };
+  }
+
+  return null;
+}
+
+function buildDivineBenchmarkReserveVerdict(
+  prior: CurrencyStorePrior,
+  trend: RelativeSparklineAnalysis,
+  locale: CoreLocale,
+): CurrencyReserveVerdict {
+  const isFr = locale === 'fr';
+  const priorTooltip = isFr
+    ? `Prior historique : ${prior.label} — ${prior.explanation}`
+    : `Historical profile: ${prior.label} — ${prior.explanation}`;
+  const dayUnit = isFr ? '7j' : '7d';
+
+  const parts: string[] = [];
+  if (trend.delta7dVsEx !== undefined && trend.delta7dVsEx !== null) {
+    parts.push(`${formatSignedPct(trend.delta7dVsEx)}% vs Exalt`);
+  }
+  if (
+    trend.delta7dVsBenchmark !== undefined &&
+    trend.delta7dVsBenchmark !== null &&
+    trend.benchmarkName
+  ) {
+    parts.push(`${formatSignedPct(trend.delta7dVsBenchmark)}% vs ${trend.benchmarkName}`);
+  }
+
+  const explanation =
+    parts.length > 0
+      ? isFr
+        ? `Référence liquide : ${parts.join(' · ')} (${dayUnit})`
+        : `Liquid benchmark: ${parts.join(' · ')} (${dayUnit})`
+      : isFr
+        ? 'Référence liquide du marché (historique 7j indisponible)'
+        : 'Liquid market benchmark (7d history unavailable)';
+
+  return {
+    stage: 'confirmed',
+    prior,
+    displayLabel: isFr ? 'Étalon du marché' : 'Market benchmark',
+    shortLabel: 'REF',
+    badgeLabel: 'REF',
+    diverging: false,
+    explanation,
+    priorTooltip,
+    delta7dVsDiv: null,
+    validPointsCount: trend.validPointsCount,
+    tone: 'neutral',
+  };
+}
+
 function buildReserveVerdict(
   prior: CurrencyStorePrior,
   trend: RelativeSparklineAnalysis,
   liquidity: ExchangeLiquidityLevel,
   unit: CurrencyUnitValues,
+  locale: CoreLocale,
 ): CurrencyReserveVerdict {
+  const isFr = locale === 'fr';
   const { delta7dVsDiv, validPointsCount } = trend;
-  const priorTooltip = `Prior historique : ${prior.label} — ${prior.explanation}`;
+  const priorTooltip = isFr
+    ? `Prior historique : ${prior.label} — ${prior.explanation}`
+    : `Historical profile: ${prior.label} — ${prior.explanation}`;
   const isSignificantValue = unit.exalted >= 2 || unit.divine >= 0.01;
+  const dayUnit = isFr ? '7j' : '7d';
 
   // Stage 1: Insufficient history (< 3 valid points or missing Divine baseline)
   if (validPointsCount < 3 || delta7dVsDiv === null) {
@@ -460,7 +568,7 @@ function buildReserveVerdict(
     return {
       stage: 'prior',
       prior,
-      displayLabel: `Généralement : ${prior.label}`,
+      displayLabel: isFr ? `Généralement : ${prior.label}` : `Typically: ${prior.label}`,
       shortLabel: prior.label,
       diverging: false,
       explanation: prior.explanation,
@@ -479,10 +587,12 @@ function buildReserveVerdict(
       return {
         stage: 'prior',
         prior,
-        displayLabel: `Généralement : ${prior.label}`,
+        displayLabel: isFr ? `Généralement : ${prior.label}` : `Typically: ${prior.label}`,
         shortLabel: prior.label,
         diverging: false,
-        explanation: `${prior.explanation} (${signed}% vs Div sur 7j).`,
+        explanation: isFr
+          ? `${prior.explanation} (${signed}% vs Div sur ${dayUnit}).`
+          : `${prior.explanation} (${signed}% vs Div over ${dayUnit}).`,
         priorTooltip,
         delta7dVsDiv,
         validPointsCount,
@@ -492,10 +602,14 @@ function buildReserveVerdict(
     return {
       stage: 'diverging',
       prior,
-      displayLabel: `Généralement ${prior.label} · ⚠ ${signed}% vs Div (7j)`,
+      displayLabel: isFr
+        ? `Généralement ${prior.label} · ${signed}% vs Div (${dayUnit})`
+        : `Typically ${prior.label} · ${signed}% vs Div (${dayUnit})`,
       shortLabel: `${signed}% vs Div`,
       diverging: true,
-      explanation: `Cette ligue s’écarte du profil habituel (${prior.label.toLowerCase()}) : ${signed}% face à la Divine sur 7j.`,
+      explanation: isFr
+        ? `Cette ligue s’écarte du profil habituel (${prior.label.toLowerCase()}) : ${signed}% face à la Divine sur ${dayUnit}.`
+        : `This league diverges from its usual profile (${prior.label.toLowerCase()}): ${signed}% vs Divine over ${dayUnit}.`,
       priorTooltip,
       delta7dVsDiv,
       validPointsCount,
@@ -509,10 +623,12 @@ function buildReserveVerdict(
       return {
         stage: 'confirmed',
         prior,
-        displayLabel: 'En hausse vs Div',
-        shortLabel: 'En hausse vs Div',
+        displayLabel: isFr ? 'En hausse vs Div' : 'Rising vs Div',
+        shortLabel: isFr ? 'En hausse vs Div' : 'Rising vs Div',
         diverging: false,
-        explanation: `Confirmé cette ligue : ${formatSignedPct(delta7dVsDiv)}% face à la Divine sur 7j.`,
+        explanation: isFr
+          ? `Confirmé cette ligue : ${formatSignedPct(delta7dVsDiv)}% face à la Divine sur ${dayUnit}.`
+          : `Confirmed this league: ${formatSignedPct(delta7dVsDiv)}% vs Divine over ${dayUnit}.`,
         priorTooltip,
         delta7dVsDiv,
         validPointsCount,
@@ -523,10 +639,12 @@ function buildReserveVerdict(
       return {
         stage: 'confirmed',
         prior,
-        displayLabel: 'En érosion cette ligue',
-        shortLabel: 'En érosion',
+        displayLabel: isFr ? 'En érosion cette ligue' : 'Losing value this league',
+        shortLabel: isFr ? 'En érosion' : 'Eroding',
         diverging: false,
-        explanation: `Confirmé cette ligue : ${formatSignedPct(delta7dVsDiv)}% face à la Divine sur 7j.`,
+        explanation: isFr
+          ? `Confirmé cette ligue : ${formatSignedPct(delta7dVsDiv)}% face à la Divine sur ${dayUnit}.`
+          : `Confirmed this league: ${formatSignedPct(delta7dVsDiv)}% vs Divine over ${dayUnit}.`,
         priorTooltip,
         delta7dVsDiv,
         validPointsCount,
@@ -537,10 +655,12 @@ function buildReserveVerdict(
       return {
         stage: 'confirmed',
         prior,
-        displayLabel: 'Réserve confirmée',
-        shortLabel: 'Réserve confirmée',
+        displayLabel: isFr ? 'Réserve confirmée' : 'Confirmed store',
+        shortLabel: isFr ? 'Réserve confirmée' : 'Confirmed store',
         diverging: false,
-        explanation: `Maintient sa valeur face à la Divine (${formatSignedPct(delta7dVsDiv)}% sur 7j).`,
+        explanation: isFr
+          ? `Maintient sa valeur face à la Divine (${formatSignedPct(delta7dVsDiv)}% sur ${dayUnit}).`
+          : `Holds its value against Divine Orbs (${formatSignedPct(delta7dVsDiv)}% over ${dayUnit}).`,
         priorTooltip,
         delta7dVsDiv,
         validPointsCount,
@@ -550,10 +670,12 @@ function buildReserveVerdict(
     return {
       stage: 'confirmed',
       prior,
-      displayLabel: 'Stable vs Div',
-      shortLabel: 'Stable vs Div',
+      displayLabel: isFr ? 'Stable vs Div' : 'Stable vs Div',
+      shortLabel: isFr ? 'Stable vs Div' : 'Stable vs Div',
       diverging: false,
-      explanation: `Évolue de façon stable face à la Divine (${formatSignedPct(delta7dVsDiv)}% sur 7j).`,
+      explanation: isFr
+        ? `Évolue de façon stable face à la Divine (${formatSignedPct(delta7dVsDiv)}% sur ${dayUnit}).`
+        : `Moving steadily relative to Divine Orbs (${formatSignedPct(delta7dVsDiv)}% over ${dayUnit}).`,
       priorTooltip,
       delta7dVsDiv,
       validPointsCount,
@@ -571,10 +693,12 @@ function buildReserveVerdict(
   return {
     stage: 'prior',
     prior,
-    displayLabel: `Généralement : ${prior.label}`,
+    displayLabel: isFr ? `Généralement : ${prior.label}` : `Typically: ${prior.label}`,
     shortLabel: prior.label,
     diverging: false,
-    explanation: `${prior.explanation} (${formatSignedPct(delta7dVsDiv)}% vs Div sur 7j).`,
+    explanation: isFr
+      ? `${prior.explanation} (${formatSignedPct(delta7dVsDiv)}% vs Div sur ${dayUnit}).`
+      : `${prior.explanation} (${formatSignedPct(delta7dVsDiv)}% vs Div over ${dayUnit}).`,
     priorTooltip,
     delta7dVsDiv,
     validPointsCount,
@@ -586,8 +710,10 @@ function buildSpreadAdvice(
   liquidity: ExchangeLiquidityLevel,
   bestComp: CurrencyPairComparison | undefined,
   gggDigestLoaded: boolean,
+  locale: CoreLocale,
 ): ExchangeSpreadAdvice {
-  const liquidityLabel = LIQUIDITY_LABELS[liquidity];
+  const isFr = locale === 'fr';
+  const liquidityLabel = getLiquidityLabel(liquidity, locale);
 
   if (
     bestComp &&
@@ -606,7 +732,9 @@ function buildSpreadAdvice(
     );
     const lowLiqWarning =
       liquidity === 'low'
-        ? 'Liquidité faible : risque de bloquer un slot Exchange (1/10) et de perdre le Gold si annulé.'
+        ? isFr
+          ? 'Liquidité faible : risque de bloquer un slot Exchange (1/10) et de perdre le Gold si annulé.'
+          : 'Low liquidity: may tie up an Exchange slot (1/10) and lose Gold if cancelled.'
         : undefined;
 
     if (spread < 6) {
@@ -619,7 +747,7 @@ function buildSpreadAdvice(
         pairCurrency: bestComp.currency,
         lowestRatio: bestComp.lowestRatio,
         highestRatio: bestComp.highestRatio,
-        label: 'Achat/vente direct',
+        label: isFr ? 'Achat/vente direct' : 'Direct buy / sell',
       };
     }
 
@@ -635,7 +763,9 @@ function buildSpreadAdvice(
         highestRatio: bestComp.highestRatio,
         suggestedLimitRatio,
         suggestedGainPct,
-        label: `Ordre limite conseillé (~+${Math.round(suggestedGainPct)} %)`,
+        label: isFr
+          ? `Ordre limite conseillé (~+${Math.round(suggestedGainPct)} %)`
+          : `Limit order advised (~+${Math.round(suggestedGainPct)}%)`,
       };
       if (lowLiqWarning) {
         advice.warning = lowLiqWarning;
@@ -654,7 +784,9 @@ function buildSpreadAdvice(
       highestRatio: bestComp.highestRatio,
       suggestedLimitRatio,
       suggestedGainPct,
-      label: `Spread large (~${Math.round(spread)} %) — poser un ordre limite`,
+      label: isFr
+        ? `Spread large (~${Math.round(spread)} %) — poser un ordre limite`
+        : `Wide gap (~${Math.round(spread)}%) — place a limit order`,
     };
     if (lowLiqWarning) {
       advice.warning = lowLiqWarning;
@@ -664,17 +796,19 @@ function buildSpreadAdvice(
 
   // Fallback when no valid GGG CDN pair exists for this item
   const noPairLabel = gggDigestLoaded
-    ? 'Aucun échange GGG sur la dernière heure'
-    : 'spread GGG indisponible';
+    ? isFr
+      ? 'Aucun échange GGG sur la dernière heure'
+      : 'No GGG trades in the past hour'
+    : isFr
+      ? 'spread GGG indisponible'
+      : 'GGG gap unavailable';
   if (liquidity === 'high') {
     return {
       mode: 'direct',
       liquidity,
       liquidityLabel,
       source: 'poe.ninja-volume',
-      label: gggDigestLoaded
-        ? 'Achat/vente direct (volume élevé)'
-        : 'Achat/vente direct (volume élevé)',
+      label: isFr ? 'Achat/vente direct (volume élevé)' : 'Direct buy / sell (high volume)',
     };
   }
   if (liquidity === 'low') {
@@ -683,8 +817,12 @@ function buildSpreadAdvice(
       liquidity,
       liquidityLabel,
       source: 'poe.ninja-volume',
-      label: 'Liquidité faible — privilégier un ordre limite',
-      warning: `${noPairLabel} : risque de bloquer un slot Exchange (1/10).`,
+      label: isFr
+        ? 'Liquidité faible — privilégier un ordre limite'
+        : 'Low liquidity — prefer a limit order',
+      warning: isFr
+        ? `${noPairLabel} : risque de bloquer un slot Exchange (1/10).`
+        : `${noPairLabel}: may tie up an Exchange slot (1/10).`,
     };
   }
   return {
@@ -692,7 +830,7 @@ function buildSpreadAdvice(
     liquidity,
     liquidityLabel,
     source: 'poe.ninja-volume',
-    label: `Achat/vente direct (${noPairLabel})`,
+    label: isFr ? `Achat/vente direct (${noPairLabel})` : `Direct buy / sell (${noPairLabel})`,
   };
 }
 
@@ -705,6 +843,8 @@ export function analyzeCurrencyItem(
   rates: CurrencyRatesSnapshot,
   options: AnalyzeCurrencyOptions = {},
 ): CurrencyAdvice | null {
+  const locale: CoreLocale = options.locale ?? DEFAULT_CORE_LOCALE;
+  const isFr = locale === 'fr';
   const matched = matchParsedItemToExchange(item, rates, options.staticData);
   if (!matched) {
     return null;
@@ -771,8 +911,12 @@ export function analyzeCurrencyItem(
         ratePerUnit = unitExalted / quoteInEx;
         isLiquid = false;
         illiquidReason = isOutlierPrice
-          ? `Paire GGG aberrante ignorée (${Math.round(deviationPct * 100)}% vs poe.ninja)`
-          : `Volume horaire GGG trop faible (~${Math.round(hourlyValueEx)} ex/h)`;
+          ? isFr
+            ? `Paire GGG aberrante ignorée (${Math.round(deviationPct * 100)}% vs poe.ninja)`
+            : `Outlier GGG pair ignored (${Math.round(deviationPct * 100)}% vs poe.ninja)`
+          : isFr
+            ? `Volume horaire GGG trop faible (~${Math.round(hourlyValueEx)} ex/h)`
+            : `GGG hourly volume too low (~${Math.round(hourlyValueEx)} ex/h)`;
       } else {
         source = 'ggg-cdn';
         lowestRatio = gggPair.lowestRatio;
@@ -782,7 +926,9 @@ export function analyzeCurrencyItem(
 
         if (gggPair.quoteVolume < minQuoteVol) {
           isLiquid = false;
-          illiquidReason = `Volume horaire trop faible (${Math.round(gggPair.quoteVolume)} ${meta.shortLabel}/h)`;
+          illiquidReason = isFr
+            ? `Volume horaire trop faible (${Math.round(gggPair.quoteVolume)} ${meta.shortLabel}/h)`
+            : `Hourly volume too low (${Math.round(gggPair.quoteVolume)} ${meta.shortLabel}/h)`;
         }
       }
     } else {
@@ -793,7 +939,9 @@ export function analyzeCurrencyItem(
         matched.catalogEntry.volumePrimaryValue < 0.25
       ) {
         isLiquid = false;
-        illiquidReason = 'Volume global très faible (poe.ninja)';
+        illiquidReason = isFr
+          ? 'Volume global très faible (poe.ninja)'
+          : 'Very low global volume (poe.ninja)';
       }
     }
 
@@ -932,7 +1080,9 @@ export function analyzeCurrencyItem(
         : 0;
     if (nominalGainPct > 0.5) {
       goldInefficiencyWarning = true;
-      goldWarningMessage = `Gain nominal +${nominalGainPct.toFixed(1)} % en ${bestNominalComp.displayName} absorbé par le Gold (~${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ~${Math.round(bestNetComp.estimatedGoldForStack)}g en ${bestNetComp.displayName}).`;
+      goldWarningMessage = isFr
+        ? `Gain nominal +${nominalGainPct.toFixed(1)} % en ${bestNominalComp.displayName} absorbé par le Gold (~${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ~${Math.round(bestNetComp.estimatedGoldForStack)}g en ${bestNetComp.displayName}).`
+        : `Nominal gain +${nominalGainPct.toFixed(1)}% in ${bestNominalComp.displayName} eaten by Gold (~${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ~${Math.round(bestNetComp.estimatedGoldForStack)}g in ${bestNetComp.displayName}).`;
     }
   }
 
@@ -952,8 +1102,12 @@ export function analyzeCurrencyItem(
   const accumulateWarning = belowMinEverywhere || smallStackHighGold;
   const accumulateMessage = accumulateWarning
     ? belowMinEverywhere
-      ? 'Accumuler avant de vendre : stack inférieur au minimum d’échange (1 unité cible).'
-      : `Accumuler avant de vendre : valeur du stack faible face aux frais en Gold (~${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
+      ? isFr
+        ? 'Accumuler avant de vendre : stack inférieur au minimum d’échange (1 unité cible).'
+        : 'Accumulate before selling: stack is below the minimum trade (1 target unit).'
+      : isFr
+        ? `Accumuler avant de vendre : valeur du stack faible face aux frais en Gold (~${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
+        : `Accumulate before selling: stack value is low relative to Gold fees (~${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
     : undefined;
 
   // Liquidity & Spread advice: always use the MOST LIQUID valid GGG pair (highest hourly value in Ex),
@@ -985,7 +1139,7 @@ export function analyzeCurrencyItem(
     options.exchangeSnapshot?.source === 'ggg-cdn' ||
     options.exchangeSnapshot?.source === 'cache' ||
     options.exchangeSnapshot?.source === 'stale-cache';
-  const spreadAdvice = buildSpreadAdvice(liquidity, spreadRefComp, gggDigestLoaded);
+  const spreadAdvice = buildSpreadAdvice(liquidity, spreadRefComp, gggDigestLoaded, locale);
 
   // Relative 7d sparkline vs Divine + hybrid reserve verdict
   const itemSparkline =
@@ -996,14 +1150,42 @@ export function analyzeCurrencyItem(
     rates.exchangeCatalog?.['divine']?.sparkline ?? rates.sparklines?.['divine'];
   const relativeTrend = computeDelta7dVsDivine(matched.id, itemSparkline, divineSparkline);
 
-  const prior = resolveCurrencyPrior({
-    id: matched.id,
-    name: matched.name,
-    category: matched.category || inferExchangeCategoryFromItem(item),
-    valueInDivine: unit.divine,
-    ...(matched.gemLevel !== undefined ? { gemLevel: matched.gemLevel } : {}),
-  });
-  const reserveVerdict = buildReserveVerdict(prior, relativeTrend, liquidity, unit);
+  if (matched.id === 'divine') {
+    const benchmark = resolveDivineBenchmarkSparkline(rates);
+    if (benchmark) {
+      const benchVsDiv = computeDelta7dVsDivine(
+        benchmark.currency,
+        benchmark.sparkline,
+        divineSparkline,
+      );
+      if (benchVsDiv.delta7dVsDiv !== null) {
+        const benchIdx = 1 + benchVsDiv.delta7dVsDiv / 100;
+        if (benchIdx >= 0.25) {
+          relativeTrend.delta7dVsBenchmark = roundTo(
+            Math.max(-90, Math.min(250, (1 / benchIdx - 1) * 100)),
+            1,
+          );
+          relativeTrend.benchmarkCurrency = benchmark.currency;
+          relativeTrend.benchmarkName = benchmark.name;
+        }
+      }
+    }
+  }
+
+  const prior = resolveCurrencyPrior(
+    {
+      id: matched.id,
+      name: matched.name,
+      category: matched.category || inferExchangeCategoryFromItem(item),
+      valueInDivine: unit.divine,
+      ...(matched.gemLevel !== undefined ? { gemLevel: matched.gemLevel } : {}),
+    },
+    locale,
+  );
+  const reserveVerdict =
+    matched.id === 'divine'
+      ? buildDivineBenchmarkReserveVerdict(prior, relativeTrend, locale)
+      : buildReserveVerdict(prior, relativeTrend, liquidity, unit, locale);
 
   const advice: CurrencyAdvice = {
     id: matched.id,

@@ -123,6 +123,7 @@ describe('Well of Souls analyzer (evaluateWellOfSoulsOptions)', () => {
       ],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     expect(evaluation.slotAffixType).toBe('prefix');
@@ -222,6 +223,7 @@ describe('Well of Souls analyzer (evaluateWellOfSoulsOptions)', () => {
       ],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     expect(evaluation.options.every((o) => o.resolved)).toBe(true);
@@ -256,6 +258,7 @@ Desecrated`;
       ['Adds 10 to 20 Fire Damage'],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     const opt = evaluation.options[0]!;
@@ -272,6 +275,7 @@ Desecrated`;
       ['+15 to maximum Mana', '+12 to Evasion Rating'],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     expect(evaluation.options.every((o) => o.resolved)).toBe(true);
@@ -365,6 +369,7 @@ Desecrated Prefix`;
       ],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     const lifeOpt = evaluation.options.find((o) => o.cleanedText.includes('maximum Life'));
@@ -465,6 +470,7 @@ Desecrated Prefix`;
       ['+42 to maximum Life', '+44 to Evasion Rating', '+20 to maximum Mana'],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
     const lifeOpt = evalRes.options.find((o) => o.cleanedText.includes('maximum Life'))!;
 
@@ -573,6 +579,7 @@ Leech 6.57% of Physical Attack Damage as Life
       ],
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
     const lifeOpt = evalRes.options.find((o) => o.cleanedText.includes('maximum Life'))!;
 
@@ -711,6 +718,7 @@ Desecrated`;
       grouped,
       statMatcher,
       DEFAULT_META_WEIGHTS,
+      'fr',
     );
 
     expect(evaluation.slotAffixType).toBe('suffix');

@@ -71,7 +71,7 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
     };
 
     // At t = +2s: all buckets remain active, 2/5 on 10s = 40%
-    const t2 = buildRateLimitPresentation(snapshot, BASE_TIME + 2000);
+    const t2 = buildRateLimitPresentation(snapshot, BASE_TIME + 2000, undefined, undefined, 'fr');
     expect(t2.level).toBe('ok');
     expect(t2.displayText).toBe('API');
     expect(t2.tooltip).not.toContain('ip ');
@@ -118,7 +118,7 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
         },
       ],
     };
-    const amberPres = buildRateLimitPresentation(amberSnap, BASE_TIME + 1000);
+    const amberPres = buildRateLimitPresentation(amberSnap, BASE_TIME + 1000, undefined, undefined, 'fr');
     expect(amberPres.level).toBe('warn');
     expect(amberPres.displayText).toBe('60%');
     expect(amberPres.tooltip).toContain('API Trade2 disponible (2/5 recherches restantes sur 10s)');
@@ -140,7 +140,7 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
         },
       ],
     };
-    const critPres = buildRateLimitPresentation(critSnap, BASE_TIME + 3000);
+    const critPres = buildRateLimitPresentation(critSnap, BASE_TIME + 3000, undefined, undefined, 'fr');
     expect(critPres.level).toBe('crit');
     expect(critPres.displayText).toBe('4/5');
     expect(critPres.tooltip).toContain('Quota presque atteint — attendre 7 s');
@@ -150,7 +150,7 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
       maxUtilization: 1,
       cooldownMs: 4000,
     };
-    const cdPres = buildRateLimitPresentation(cooldownSnap, BASE_TIME + 100);
+    const cdPres = buildRateLimitPresentation(cooldownSnap, BASE_TIME + 100, undefined, undefined, 'fr');
     expect(cdPres.level).toBe('crit');
     expect(cdPres.displayText).toBe('Pause 4s');
     expect(cdPres.tooltip).toContain('Quota presque atteint — attendre 4 s');
@@ -164,10 +164,10 @@ describe('rate-limit-display local decay, thresholds, and French tooltip', () =>
       cooldownMs: 0,
       authStatus: 'none',
     };
-    const guestPres = buildRateLimitPresentation(snap, BASE_TIME);
+    const guestPres = buildRateLimitPresentation(snap, BASE_TIME, undefined, undefined, 'fr');
     expect(guestPres.tooltip).toContain('Mode invité');
 
-    const connectedPres = buildRateLimitPresentation(snap, BASE_TIME, undefined, 'connected');
+    const connectedPres = buildRateLimitPresentation(snap, BASE_TIME, undefined, 'connected', 'fr');
     expect(connectedPres.tooltip).not.toContain('Mode invité');
   });
 });

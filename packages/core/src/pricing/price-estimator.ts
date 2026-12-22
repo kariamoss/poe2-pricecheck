@@ -7,6 +7,7 @@ import {
   type CurrencyRatesInput,
   type CurrencySparkline,
 } from '../data/currency-rates.js';
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import type { TradeStaticCategory } from '../data/trade-data.js';
 import type { ParsedItem } from '../parser/item-parser.js';
 import type { ItemRankingResult } from '../scoring/mod-ranking.js';
@@ -57,6 +58,8 @@ export interface PriceEstimationMeta {
   ranking?: ItemRankingResult;
   staticData?: TradeStaticCategory[];
   nowMs?: number;
+  /** Output locale for confidence reasons and messages (default: `'en'`) */
+  locale?: CoreLocale;
 }
 
 export interface PriceEstimate {
@@ -181,14 +184,14 @@ function getConfidenceLabel(score: number): ConfidenceLabel {
   return 'Very Low';
 }
 
-function formatAgeSummary(ageHours: number): string {
+function formatAgeSummary(ageHours: number, locale: CoreLocale): string {
   if (ageHours < 1) {
     return `${Math.max(1, Math.round(ageHours * 60))}m`;
   }
   if (ageHours < 48) {
     return `${ageHours.toFixed(1)}h`;
   }
-  return `${(ageHours / 24).toFixed(1)}j`;
+  return `${(ageHours / 24).toFixed(1)}${locale === 'fr' ? 'j' : 'd'}`;
 }
 
 /**
@@ -281,6 +284,8 @@ export function estimatePrice(
   rates: CurrencyRatesInput,
   meta: PriceEstimationMeta = {},
 ): PriceEstimate {
+  const locale: CoreLocale = meta.locale ?? DEFAULT_CORE_LOCALE;
+  const isFr = locale === 'fr';
   const status: TradeSearchStatus = meta.status ?? 'securable';
   const ladderStep: 1 | 2 = meta.ladderStep ?? 1;
   const totalHits = meta.totalHits ?? listings.length;
@@ -353,8 +358,12 @@ export function estimatePrice(
         label: 'Very Low',
         reasons: [
           totalHits === 0
-            ? 'Aucun résultat trouvé sur Trade2 pour ces critères'
-            : `Aucun comparable exploitable (${ignoredCount} offre(s) ignorée(s) sans prix convertible)`,
+            ? isFr
+              ? 'Aucun résultat trouvé sur Trade2 pour ces critères'
+              : 'No results found on Trade2 for these criteria'
+            : isFr
+              ? `Aucun comparable exploitable (${ignoredCount} offre(s) ignorée(s) sans prix convertible)`
+              : `No usable comparables (${ignoredCount} listing(s) ignored without convertible price)`,
         ],
         comparablesCount: 0,
         dispersionRatio: 0,
@@ -429,7 +438,9 @@ export function estimatePrice(
         score: 0,
         label: 'Very Low',
         reasons: [
-          `Aucune offre exploitable après exclusion de ${excludedCount} offre(s) en devise non standard (chance/annul/etc.)`,
+          isFr
+            ? `Aucune offre exploitable après exclusion de ${excludedCount} offre(s) en devise non standard (chance/annul/etc.)`
+            : `No usable listings left after excluding ${excludedCount} non-standard currency offer(s) (chance/annul/etc.)`,
         ],
         comparablesCount: 0,
         dispersionRatio: 0,
@@ -633,53 +644,110 @@ export function estimatePrice(
   const capReasons: string[] = [];
   if (dispersionRatio > 1.5) {
     score = Math.min(score, 44);
-    capReasons.push('Dispersion très élevée (> 150%, confiance plafonnée à Low)');
+    capReasons.push(
+      isFr
+        ? 'Dispersion très élevée (> 150%, confiance plafonnée à Low)'
+        : 'Very high spread (> 150%, confidence capped at Low)',
+    );
   } else if (dispersionRatio > 1.0) {
     score = Math.min(score, 59);
-    capReasons.push('Dispersion élevée (> 100%, confiance plafonnée à Moderate)');
+    capReasons.push(
+      isFr
+        ? 'Dispersion élevée (> 100%, confiance plafonnée à Moderate)'
+        : 'High spread (> 100%, confidence capped at Moderate)',
+    );
   }
 
   if (hasFilterContext && isRareOrMagic) {
     if (statFilterCount === 0) {
       score = Math.min(score, 25);
-      capReasons.push("Aucun filtre d'affixe/stat appliqué (recherche générique)");
+      capReasons.push(
+        isFr
+          ? "Aucun filtre d'affixe/stat appliqué (recherche générique)"
+          : 'No affix/stat filter applied (generic search)',
+      );
     } else if (totalHits >= 10_000 && statFilterCount <= 1) {
       score = Math.min(score, 45);
-      capReasons.push("Trop d'offres génériques (10000+, requête trop peu spécifique)");
+      capReasons.push(
+        isFr
+          ? "Trop d'offres génériques (10000+, requête trop peu spécifique)"
+          : 'Too many generic listings (10000+, query too broad)',
+      );
     } else if (isRareOnly && statFilterCount < 2 && !hasStrongWeaponPrimaryFilter) {
       score = Math.min(score, 79);
-      capReasons.push('Moins de 2 filtres pertinents (confiance plafonnée sous Very High)');
+      capReasons.push(
+        isFr
+          ? 'Moins de 2 filtres pertinents (confiance plafonnée sous Very High)'
+          : 'Fewer than 2 relevant filters (confidence capped below Very High)',
+      );
     }
   }
 
   const label = getConfidenceLabel(score);
 
   const outlierNotes: string[] = [];
-  if (excludedCount > 0) outlierNotes.push(`${excludedCount} devise(s) non standard écartée(s)`);
+  if (excludedCount > 0) {
+    outlierNotes.push(
+      isFr
+        ? `${excludedCount} devise(s) non standard écartée(s)`
+        : `${excludedCount} non-standard currency offer(s) dropped`,
+    );
+  }
   if (priceFixersRemoved > 0) outlierNotes.push(`${priceFixersRemoved} price-fixer(s)`);
   if (iqrOutliersRemoved > 0) outlierNotes.push(`${iqrOutliersRemoved} outlier(s) IQR`);
-  if (ignoredCount > 0) outlierNotes.push(`${ignoredCount} ignoré(s)`);
-  const outlierSuffix = outlierNotes.length > 0 ? `, écartés: ${outlierNotes.join(', ')}` : '';
+  if (ignoredCount > 0) {
+    outlierNotes.push(isFr ? `${ignoredCount} ignoré(s)` : `${ignoredCount} ignored`);
+  }
+  const outlierSuffix =
+    outlierNotes.length > 0
+      ? isFr
+        ? `, écartés: ${outlierNotes.join(', ')}`
+        : `, removed: ${outlierNotes.join(', ')}`
+      : '';
 
   const dispLabel =
     keptCount < 3
-      ? 'échantillon trop réduit pour mesurer la dispersion'
+      ? isFr
+        ? 'échantillon trop réduit pour mesurer la dispersion'
+        : 'sample too small to measure spread'
       : dispersionRatio <= 0.25
-        ? 'faible'
+        ? isFr
+          ? 'faible'
+          : 'low'
         : dispersionRatio <= 0.6
-          ? 'modérée'
-          : 'élevée';
+          ? isFr
+            ? 'modérée'
+            : 'moderate'
+          : isFr
+            ? 'élevée'
+            : 'high';
 
-  const quantileRangeLabel = isSecurable ? 'écart P20–P55 / P35' : 'écart P25–P75 / médiane';
+  const quantileRangeLabel = isSecurable
+    ? isFr
+      ? 'écart P20–P55 / P35'
+      : 'P20-P55 / P35 spread'
+    : isFr
+      ? 'écart P25–P75 / médiane'
+      : 'P25-P75 / median spread';
 
   const reasons: string[] = [
     ...capReasons,
-    `${keptCount} comparable(s) retenu(s) (total Trade2: ${totalHits}${outlierSuffix})`,
-    `Dispersion ${dispLabel} (${quantileRangeLabel}: ${(dispersionRatio * 100).toFixed(0)}%)`,
-    `Âge médian des offres: ${formatAgeSummary(medianAgeHours)}`,
+    isFr
+      ? `${keptCount} comparable(s) retenu(s) (total Trade2: ${totalHits}${outlierSuffix})`
+      : `${keptCount} comparable(s) kept (Trade2 total: ${totalHits}${outlierSuffix})`,
+    isFr
+      ? `Dispersion ${dispLabel} (${quantileRangeLabel}: ${(dispersionRatio * 100).toFixed(0)}%)`
+      : `Spread ${dispLabel} (${quantileRangeLabel}: ${(dispersionRatio * 100).toFixed(0)}%)`,
+    isFr
+      ? `Âge médian des offres: ${formatAgeSummary(medianAgeHours, locale)}`
+      : `Median listing age: ${formatAgeSummary(medianAgeHours, locale)}`,
     ladderStep === 1
-      ? 'Requête Passe 1 (filtres standards sans relâchement)'
-      : 'Requête Passe 2 (filtres relâchés faute de comparables, -15 pts)',
+      ? isFr
+        ? 'Requête Passe 1 (filtres standards sans relâchement)'
+        : 'Pass 1 query (standard filters, no relaxation)'
+      : isFr
+        ? 'Requête Passe 2 (filtres relâchés faute de comparables, -15 pts)'
+        : 'Pass 2 query (filters relaxed due to few results, -15 pts)',
   ];
 
   const result: PriceEstimate = {
@@ -737,7 +805,9 @@ export function estimateDirectCurrencyPrice(
   item: ParsedItem,
   rates: CurrencyRatesInput,
   staticData?: TradeStaticCategory[],
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): DirectCurrencyEstimate {
+  const isFr = locale === 'fr';
   const stackSize = item.stackSize?.current ?? 1;
   try {
     const currencyId = normalizeCurrencyId(item.typeLine, staticData);
@@ -751,7 +821,9 @@ export function estimateDirectCurrencyPrice(
       unitFormatted: toBestCurrency(unitExalted, rates),
       stackExalted,
       stackFormatted: toBestCurrency(stackExalted, rates),
-      reason: `Valorisation directe CurrencyRates (${currencyId})`,
+      reason: isFr
+        ? `Valorisation directe CurrencyRates (${currencyId})`
+        : `Direct valuation from poe.ninja (${currencyId})`,
     };
     if ('sparklines' in rates && rates.sparklines && typeof rates.sparklines === 'object') {
       const sparkline =
@@ -766,7 +838,9 @@ export function estimateDirectCurrencyPrice(
       supported: false,
       typeLine: item.typeLine,
       stackSize,
-      reason: `"${item.typeLine}" n'est pas dans les taux poe.ninja chargés (utilisez --force-search pour interroger Trade2).`,
+      reason: isFr
+        ? `"${item.typeLine}" n'est pas dans les taux poe.ninja chargés (utilisez --force-search pour interroger Trade2).`
+        : `"${item.typeLine}" is not in the loaded poe.ninja rates (search Trade2 directly instead).`,
     };
   }
 }

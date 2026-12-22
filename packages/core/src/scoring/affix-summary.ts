@@ -1,3 +1,4 @@
+import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import type { AffixType, ParsedItem, ParsedMod } from '../parser/item-parser.js';
 import type { RankedMod } from './mod-ranking.js';
 
@@ -116,30 +117,55 @@ function buildCraftTooltip(
   suffixes: AffixSideSummary,
   dominant: AffixDominance,
   craftNote: string,
+  locale: CoreLocale,
 ): string {
+  const isFr = locale === 'fr';
   const openParts: string[] = [];
   if (prefixes.open > 0) {
-    openParts.push(`${prefixes.open} préfixe${prefixes.open > 1 ? 's' : ''} libre${prefixes.open > 1 ? 's' : ''}`);
+    openParts.push(
+      isFr
+        ? `${prefixes.open} préfixe${prefixes.open > 1 ? 's' : ''} libre${prefixes.open > 1 ? 's' : ''}`
+        : `${prefixes.open} open prefix${prefixes.open > 1 ? 'es' : ''}`,
+    );
   }
   if (suffixes.open > 0) {
-    openParts.push(`${suffixes.open} suffixe${suffixes.open > 1 ? 's' : ''} libre${suffixes.open > 1 ? 's' : ''}`);
+    openParts.push(
+      isFr
+        ? `${suffixes.open} suffixe${suffixes.open > 1 ? 's' : ''} libre${suffixes.open > 1 ? 's' : ''}`
+        : `${suffixes.open} open suffix${suffixes.open > 1 ? 'es' : ''}`,
+    );
   }
-  const openDesc = openParts.length > 0 ? openParts.join(', ') : 'aucun slot libre (6/6)';
+  const openDesc =
+    openParts.length > 0
+      ? openParts.join(', ')
+      : isFr
+        ? 'aucun slot libre (6/6)'
+        : 'no open slots (6/6)';
 
-  let advice = 'Équilibre préfixes/suffixes (craft ou revente directe)';
+  let advice = isFr
+    ? 'Équilibre préfixes/suffixes (craft ou revente directe)'
+    : 'Balanced prefixes/suffixes (craft or sell as-is)';
   if (dominant === 'prefix') {
-    advice =
-      suffixes.open > 0
+    advice = isFr
+      ? suffixes.open > 0
         ? 'Préserver les Préfixes (Omen / Fracture / Exalt sur Suffixe libre)'
-        : 'Préserver les Préfixes (Omen d’annulation Suffixe / Fracture Préfixe)';
+        : 'Préserver les Préfixes (Omen d’annulation Suffixe / Fracture Préfixe)'
+      : suffixes.open > 0
+        ? 'Preserve Prefixes (Omen / Fracture / Exalt on open Suffix)'
+        : 'Preserve Prefixes (Suffix annul Omen / Fracture Prefix)';
   } else if (dominant === 'suffix') {
-    advice =
-      prefixes.open > 0
+    advice = isFr
+      ? prefixes.open > 0
         ? 'Préserver les Suffixes (Omen / Fracture / Exalt sur Préfixe libre)'
-        : 'Préserver les Suffixes (Omen d’annulation Préfixe / Fracture Suffixe)';
+        : 'Préserver les Suffixes (Omen d’annulation Préfixe / Fracture Suffixe)'
+      : prefixes.open > 0
+        ? 'Preserve Suffixes (Omen / Fracture / Exalt on open Prefix)'
+        : 'Preserve Suffixes (Prefix annul Omen / Fracture Suffix)';
   }
 
-  return `${craftNote} · Forts (≥2.5) : ${prefixes.strongCount}P / ${suffixes.strongCount}S · ${openDesc} · ${advice}`;
+  return isFr
+    ? `${craftNote} · Forts (>=2.5) : ${prefixes.strongCount}P / ${suffixes.strongCount}S · ${openDesc} · ${advice}`
+    : `${craftNote} · Strong (>=2.5): ${prefixes.strongCount}P / ${suffixes.strongCount}S · ${openDesc} · ${advice}`;
 }
 
 /**
@@ -151,6 +177,7 @@ function buildCraftTooltip(
 export function computeAffixBalance(
   item: ParsedItem,
   rankedMods: readonly RankedMod[],
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): AffixBalanceSummary | null {
   if (!isCategoryEligibleForAffixBalance(item)) {
     return null;
@@ -207,18 +234,25 @@ export function computeAffixBalance(
     dominant = diff > 0 ? 'prefix' : 'suffix';
   }
 
+  const isFr = locale === 'fr';
   const craftNote =
     dominant === 'prefix'
-      ? 'Valeur sur les Préfixes'
+      ? isFr
+        ? 'Valeur sur les Préfixes'
+        : 'Value in Prefixes'
       : dominant === 'suffix'
-        ? 'Valeur sur les Suffixes'
-        : 'Équilibré';
+        ? isFr
+          ? 'Valeur sur les Suffixes'
+          : 'Value in Suffixes'
+        : isFr
+          ? 'Équilibré'
+          : 'Balanced';
 
   return {
     prefixes,
     suffixes,
     dominant,
     craftNote,
-    craftTooltip: buildCraftTooltip(prefixes, suffixes, dominant, craftNote),
+    craftTooltip: buildCraftTooltip(prefixes, suffixes, dominant, craftNote, locale),
   };
 }

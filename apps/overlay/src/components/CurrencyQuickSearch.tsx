@@ -5,6 +5,7 @@ import {
   type CurrencySearchEntry,
   type TradeStaticCategory,
 } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CloseIcon, SearchIcon } from './Icons.js';
 
@@ -27,11 +28,12 @@ function formatQuickEx(val: number): string {
 export function CurrencyQuickSearch({
   rates,
   staticData,
-  placeholder = 'Rechercher une currency…',
+  placeholder,
   autoFocus = false,
   onSelect,
   onClose,
 }: CurrencyQuickSearchProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -55,7 +57,7 @@ export function CurrencyQuickSearch({
           type="text"
           className="cc-qs-input"
           value={query}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t('cqs.placeholder')}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && results[0]) {
@@ -67,14 +69,14 @@ export function CurrencyQuickSearch({
               onClose();
             }
           }}
-          aria-label="Rechercher une currency Exchange"
+          aria-label={t('cqs.ariaLabel')}
         />
         {onClose && (
           <button
             type="button"
             className="cc-qs-close"
             onClick={onClose}
-            aria-label="Fermer la recherche"
+            aria-label={t('cqs.closeAria')}
           >
             <CloseIcon size={11} />
           </button>
@@ -101,9 +103,7 @@ export function CurrencyQuickSearch({
           ))}
         </div>
       ) : (
-        <div className="cc-qs-empty">
-          {rates ? 'Aucune currency trouvée.' : 'Catalogue Exchange en cours de chargement…'}
-        </div>
+        <div className="cc-qs-empty">{rates ? t('cqs.notFound') : t('cqs.loading')}</div>
       )}
     </div>
   );

@@ -8,6 +8,7 @@ import {
   parseConverterAmount,
   type QuickConverterCurrency,
 } from '../utils/currency-converter.js';
+import { useI18n } from '../i18n/index.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { CheckIcon, CloseIcon, CopyIcon } from './Icons.js';
 
@@ -24,6 +25,7 @@ export function CurrencyConverterPopover({
   onCopyValue,
   onClose,
 }: CurrencyConverterPopoverProps) {
+  const { t } = useI18n();
   const [amountInput, setAmountInput] = useState('1');
   const [fromCurrency, setFromCurrency] = useState<QuickConverterCurrency>('divine');
   const [copiedCurrency, setCopiedCurrency] = useState<QuickConverterCurrency | null>(null);
@@ -84,18 +86,18 @@ export function CurrencyConverterPopover({
     <section
       className="converter-popover"
       role="dialog"
-      aria-label="Convertisseur rapide de devises"
+      aria-label={t('converter.ariaLabel')}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
       <div className="converter-header">
-        <span className="converter-title">Convertisseur rapide</span>
+        <span className="converter-title">{t('converter.title')}</span>
         <button
           type="button"
           className="icon-btn converter-close-btn"
           onClick={onClose}
-          title="Fermer le convertisseur (Échap)"
-          aria-label="Fermer le convertisseur"
+          title={t('converter.closeTitle')}
+          aria-label={t('converter.closeAria')}
         >
           <CloseIcon size={12} />
         </button>
@@ -110,10 +112,10 @@ export function CurrencyConverterPopover({
           value={amountInput}
           onChange={(e) => handleAmountChange(e.target.value)}
           placeholder="0.4"
-          aria-label="Montant à convertir"
+          aria-label={t('converter.amountAria')}
         />
 
-        <div className="converter-currency-seg" role="group" aria-label="Devise source">
+        <div className="converter-currency-seg" role="group" aria-label={t('converter.sourceAria')}>
           {CONVERTER_CURRENCIES.map((cur) => {
             const meta = CONVERTER_CURRENCY_LABELS[cur];
             const active = fromCurrency === cur;
@@ -134,7 +136,7 @@ export function CurrencyConverterPopover({
         </div>
       </div>
 
-      <div className="converter-shortcuts" role="group" aria-label="Montants rapides">
+      <div className="converter-shortcuts" role="group" aria-label={t('converter.quickAria')}>
         {CONVERTER_QUICK_AMOUNTS.map((preset) => {
           const isMatch = parsedAmount !== null && Math.abs(parsedAmount - Number(preset)) < 1e-9;
           return (
@@ -175,8 +177,15 @@ export function CurrencyConverterPopover({
                   className={`row-icon-btn converter-copy-btn ${isCopied ? 'row-icon-btn-ok' : ''}`}
                   disabled={!canCopy}
                   onClick={() => handleCopy(row.currency, row.roundedText)}
-                  title={canCopy ? `Copier "${row.roundedText}"` : 'Montant invalide'}
-                  aria-label={`Copier ${row.roundedText} ${row.shortLabel}`}
+                  title={
+                    canCopy
+                      ? t('converter.copyTitle', { val: row.roundedText })
+                      : t('converter.invalidAmount')
+                  }
+                  aria-label={t('converter.copyAria', {
+                    val: row.roundedText,
+                    unit: row.shortLabel,
+                  })}
                 >
                   {isCopied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                 </button>

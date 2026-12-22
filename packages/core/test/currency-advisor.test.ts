@@ -397,7 +397,7 @@ describe('currency-advisor: unit/stack, illiquid filtering & Gold triangle', () 
   it('warns "Accumuler avant de vendre" on tiny stacks', () => {
     const rates = makeRates();
     const item = makeItem('Lesser Jeweller\'s Orb', '2/20');
-    const advice = analyzeCurrencyItem(item, rates);
+    const advice = analyzeCurrencyItem(item, rates, { locale: 'fr' });
     expect(advice).not.toBeNull();
     expect(advice!.stack.exalted).toBe(1);
     expect(advice!.accumulateWarning).toBe(true);
@@ -438,6 +438,7 @@ describe('currency-advisor: spread Direct vs Limit Order', () => {
   it('recommends direct execution when spread < 6%', () => {
     const advice = analyzeCurrencyItem(makeItem('Flesh Catalyst', '20/20'), baseRates, {
       exchangeSnapshot: makeSnap(9.8, 10.2), // ~4% spread
+      locale: 'fr',
     });
     expect(advice?.spreadAdvice.mode).toBe('direct');
     expect(advice?.spreadAdvice.label).toBe('Achat/vente direct');
@@ -446,6 +447,7 @@ describe('currency-advisor: spread Direct vs Limit Order', () => {
   it('recommends a limit order when spread is 6-18% with >= Medium liquidity', () => {
     const advice = analyzeCurrencyItem(makeItem('Flesh Catalyst', '20/20'), baseRates, {
       exchangeSnapshot: makeSnap(9.4, 10.6), // ~12% spread
+      locale: 'fr',
     });
     expect(advice?.spreadAdvice.mode).toBe('limit');
     expect(advice?.spreadAdvice.liquidity).toBe('medium');
@@ -468,6 +470,7 @@ describe('currency-advisor: spread Direct vs Limit Order', () => {
     });
     const advice = analyzeCurrencyItem(makeItem('Flesh Catalyst', '20/20'), lowLiqRates, {
       exchangeSnapshot: makeSnap(8, 12), // 40% spread
+      locale: 'fr',
     });
     expect(advice?.spreadAdvice.mode).toBe('wide_spread');
     expect(advice?.spreadAdvice.liquidity).toBe('low');
@@ -530,7 +533,9 @@ describe('currency-advisor: delta7dVsDiv & 3-stage reserve verdict', () => {
         },
       },
     });
-    const s1 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage1Rates);
+    const s1 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage1Rates, {
+      locale: 'fr',
+    });
     expect(s1?.reserveVerdict.stage).toBe('prior');
     expect(s1?.reserveVerdict.displayLabel).toContain('Généralement : Très bonne réserve');
 
@@ -556,10 +561,11 @@ describe('currency-advisor: delta7dVsDiv & 3-stage reserve verdict', () => {
         },
       },
     });
-    const s2 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage2Rates);
+    const s2 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage2Rates, {
+      locale: 'fr',
+    });
     expect(s2?.reserveVerdict.stage).toBe('diverging');
     expect(s2?.reserveVerdict.diverging).toBe(true);
-    expect(s2?.reserveVerdict.displayLabel).toContain('⚠');
     expect(s2?.reserveVerdict.displayLabel).toContain('-20.0% vs Div (7j)');
 
     // Stage 3: Confirmed (>= 6 valid points & liquidity >= medium)
@@ -584,7 +590,9 @@ describe('currency-advisor: delta7dVsDiv & 3-stage reserve verdict', () => {
         },
       },
     });
-    const s3 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage3Rates);
+    const s3 = analyzeCurrencyItem(makeItem('Omen of Whittling', '1/10', 'Omen'), stage3Rates, {
+      locale: 'fr',
+    });
     expect(s3?.reserveVerdict.stage).toBe('confirmed');
     expect(s3?.reserveVerdict.displayLabel).toBe('Réserve confirmée');
     expect(s3?.reserveVerdict.priorTooltip).toContain('Très bonne réserve');
@@ -633,7 +641,7 @@ describe('currency-advisor: PoE2 readable ratios, 29x Transmute realism & OCR ma
     });
 
     const item = makeItem('Orb of Transmutation', '29/40');
-    const advice = analyzeCurrencyItem(item, rates);
+    const advice = analyzeCurrencyItem(item, rates, { locale: 'fr' });
     expect(advice).not.toBeNull();
 
     // Fallback poe.ninja mode -> no fake % deltas, no "Gain nominal +0.0%" Gold warning
@@ -903,6 +911,7 @@ describe('currency-advisor: PoE2 readable ratios, 29x Transmute realism & OCR ma
         source: 'ggg-cdn',
         pairs: {},
       },
+      locale: 'fr',
     });
     expect(advice).not.toBeNull();
     expect(advice!.spreadAdvice.liquidity).toBe('low');
@@ -924,5 +933,105 @@ describe('currency-advisor: PoE2 readable ratios, 29x Transmute realism & OCR ma
       },
     });
     expect(iconMap['omenonabyssrerolloptions']).toBe('omen-of-abyssal-echoes');
+  });
+
+  it('uses real 7d Exalted curve and inverse Mirror / Lock purchasing power for Divine Orb benchmark', () => {
+    // Divine +10% vs Exalted, Mirror +37.5% vs Exalted -> Mirror +25% vs Divine -> Divine -20% vs Mirror
+    const ratesWithMirror = makeRates({
+      exchangeCatalog: {
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 150,
+          volumePrimaryValue: 1000,
+          sparkline: { totalChange: 10, data: [0, 2, 4, 6, 8, 9, 10] },
+        },
+        mirror: {
+          id: 'mirror',
+          name: 'Mirror of Kalandra',
+          category: 'Currency',
+          primaryValue: 333,
+          valueInExalted: 50_000,
+          volumePrimaryValue: 200,
+          sparkline: { totalChange: 37.5, data: [0, 6, 12, 18, 25, 31, 37.5] },
+        },
+      },
+    });
+
+    const divFr = analyzeCurrencyItem(makeItem('Divine Orb', '1/10'), ratesWithMirror, {
+      locale: 'fr',
+    })!;
+    expect(divFr.relativeTrend.isDivineBenchmark).toBe(true);
+    expect(divFr.relativeTrend.delta7dVsDiv).toBeNull();
+    expect(divFr.relativeTrend.relativeSeries).toEqual([]);
+    expect(divFr.relativeTrend.delta7dVsEx).toBe(10);
+    expect(divFr.relativeTrend.delta7dVsBenchmark).toBe(-20);
+    expect(divFr.relativeTrend.benchmarkCurrency).toBe('mirror');
+    expect(divFr.reserveVerdict.displayLabel).toBe('Étalon du marché');
+    expect(divFr.reserveVerdict.badgeLabel).toBe('REF');
+    expect(divFr.reserveVerdict.displayLabel).not.toContain('Stable vs Div');
+    expect(divFr.reserveVerdict.explanation).toBe(
+      'Référence liquide : +10.0% vs Exalt · -20.0% vs Mirror (7j)',
+    );
+
+    const divEn = analyzeCurrencyItem(makeItem('Divine Orb', '1/10'), ratesWithMirror, {
+      locale: 'en',
+    })!;
+    expect(divEn.reserveVerdict.displayLabel).toBe('Market benchmark');
+    expect(divEn.reserveVerdict.badgeLabel).toBe('REF');
+    expect(divEn.reserveVerdict.explanation).toBe(
+      'Liquid benchmark: +10.0% vs Exalt · -20.0% vs Mirror (7d)',
+    );
+
+    // Fallback to Hinekora's Lock when Mirror sparkline is unavailable
+    const ratesWithLock = makeRates({
+      exchangeCatalog: {
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 150,
+          sparkline: { totalChange: 0, data: [0, 0, 0, 0, 0, 0, 0] },
+        },
+        'hinekoras-lock': {
+          id: 'hinekoras-lock',
+          name: "Hinekora's Lock",
+          category: 'Currency',
+          primaryValue: 40,
+          valueInExalted: 6000,
+          sparkline: { totalChange: 25, data: [0, 5, 10, 15, 18, 22, 25] },
+        },
+      },
+    });
+    const divLock = analyzeCurrencyItem(makeItem('Divine Orb', '1/10'), ratesWithLock, {
+      locale: 'en',
+    })!;
+    expect(divLock.relativeTrend.benchmarkCurrency).toBe('hinekoras-lock');
+    expect(divLock.relativeTrend.delta7dVsBenchmark).toBe(-20);
+    expect(divLock.reserveVerdict.explanation).toBe(
+      "Liquid benchmark: +0.0% vs Exalt · -20.0% vs Hinekora's Lock (7d)",
+    );
+
+    // Omits Mirror/Lock part completely when neither curve is available
+    const ratesNoBench = makeRates({
+      exchangeCatalog: {
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 150,
+          sparkline: { totalChange: 12.4, data: [0, 2, 4, 6, 8, 10, 12.4] },
+        },
+      },
+    });
+    const divSolo = analyzeCurrencyItem(makeItem('Divine Orb', '1/10'), ratesNoBench, {
+      locale: 'fr',
+    })!;
+    expect(divSolo.relativeTrend.delta7dVsBenchmark).toBeUndefined();
+    expect(divSolo.reserveVerdict.explanation).toBe('Référence liquide : +12.4% vs Exalt (7j)');
   });
 });

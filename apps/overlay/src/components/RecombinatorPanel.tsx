@@ -6,6 +6,7 @@ import {
   type RecombinatorPoolMod,
   type WellOfSoulsAggregatedStats,
 } from '@poe2-pricecheck/core';
+import { useI18n } from '../i18n/index.js';
 import {
   pricecheckService,
   type RecombinatorComboEstimate,
@@ -75,22 +76,26 @@ function formatExValue(val: number): string {
   return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)} ex`;
 }
 
-function formatAggregatedHighlights(stats: WellOfSoulsAggregatedStats | null): string[] {
+function formatAggregatedHighlights(
+  stats: WellOfSoulsAggregatedStats | null,
+  locale: 'en' | 'fr',
+): string[] {
   if (!stats) return [];
+  const isFr = locale === 'fr';
   const chips: string[] = [];
   if (stats.pDPS > 0) chips.push(`pDPS ${Math.round(stats.pDPS)}`);
   if (stats.eDPS > 0) chips.push(`eDPS ${Math.round(stats.eDPS)}`);
   if (stats.pDPS === 0 && stats.eDPS === 0 && stats.DPS > 0) {
     chips.push(`DPS ${Math.round(stats.DPS)}`);
   }
-  if (stats.totalLife > 0) chips.push(`${Math.round(stats.totalLife)} Vie`);
-  if (stats.totalEleRes > 0) chips.push(`${Math.round(stats.totalEleRes)}% Rés.`);
+  if (stats.totalLife > 0) chips.push(`${Math.round(stats.totalLife)} ${isFr ? 'Vie' : 'Life'}`);
+  if (stats.totalEleRes > 0) chips.push(`${Math.round(stats.totalEleRes)}% ${isFr ? 'Rés.' : 'Res.'}`);
   if (stats.totalChaosRes > 0) chips.push(`${Math.round(stats.totalChaosRes)}% Chaos`);
   if (stats.armour > 0) chips.push(`${Math.round(stats.armour)} Ar`);
   if (stats.evasion > 0) chips.push(`${Math.round(stats.evasion)} Ev`);
   if (stats.energyShield > 0) chips.push(`${Math.round(stats.energyShield)} ES`);
   if (stats.spirit > 0) chips.push(`${Math.round(stats.spirit)} Spirit`);
-  if (stats.movementSpeed > 0) chips.push(`${Math.round(stats.movementSpeed)}% Vit.`);
+  if (stats.movementSpeed > 0) chips.push(`${Math.round(stats.movementSpeed)}% ${isFr ? 'Vit.' : 'MS'}`);
   return chips.slice(0, 4);
 }
 
@@ -116,13 +121,19 @@ function ComboEstimateAndEvBar({
   onEstimate,
   onOpenTrade,
 }: ComboEstimateAndEvBarProps) {
+  const { t } = useI18n();
   const totalHits = estimate?.totalHits ?? estimate?.estimate?.stats.totalHits;
   const confidenceScore = estimate?.confidenceScore ?? estimate?.estimate?.confidence.score;
   const isLowReliability =
     (totalHits !== undefined && totalHits < 5) ||
     (confidenceScore !== undefined && confidenceScore < 45);
   const hitsLabel =
-    totalHits !== undefined ? `${totalHits} offre${totalHits > 1 ? 's' : ''}` : undefined;
+    totalHits !== undefined
+      ? totalHits === 1
+        ? t('estimate.offerCountOne', { count: totalHits })
+        : t('estimate.offersCount', { count: totalHits })
+      : undefined;
+  const confSuffix = confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : '';
 
   const estimatedEx = estimate?.estimatedExalted;
   const parsedChance = parseChanceInput(chanceText);
@@ -137,7 +148,7 @@ function ComboEstimateAndEvBar({
         {estimate?.status === 'loading' ? (
           <span className="well-price-loading">
             <span className="loading-spinner well-spinner" />
-            <span>Estimation Trade2…</span>
+            <span>{t('recomb.estimating')}</span>
           </span>
         ) : estimate?.status === 'done' ? (
           <div className="well-price-group">
@@ -147,15 +158,15 @@ function ComboEstimateAndEvBar({
               }`}
               title={
                 isLowReliability
-                  ? `Peu d'offres comparables (${hitsLabel ?? '?'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''})`
-                  : `Estimation Trade2 (${hitsLabel ?? '?'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''})`
+                  ? t('recomb.lowCompTitle', { hits: hitsLabel ?? '?', conf: confSuffix })
+                  : t('recomb.estTitle', { hits: hitsLabel ?? '?', conf: confSuffix })
               }
             >
               <span className="well-price-val">{estimate.displayPrice}</span>
               {isLowReliability ? (
                 <span className="well-price-hits well-price-hits-warn">
                   <AlertTriangleIcon size={11} />
-                  <span>{hitsLabel ?? 'faible'}</span>
+                  <span>{hitsLabel ?? t('well.lowLabel')}</span>
                 </span>
               ) : (
                 hitsLabel && <span className="well-price-hits">· {hitsLabel}</span>
@@ -165,8 +176,8 @@ function ComboEstimateAndEvBar({
               <button
                 type="button"
                 className="well-trade-link-btn"
-                title="Ouvrir cette recherche Trade2 simulée dans le navigateur"
-                aria-label="Ouvrir sur Trade2"
+                title={t('recomb.openTradeTitle')}
+                aria-label={t('well.openTradeAria')}
                 onClick={() => onOpenTrade(estimate.tradeUrl!)}
               >
                 ↗
@@ -180,32 +191,32 @@ function ComboEstimateAndEvBar({
             disabled={!evaluation.valid}
             title={
               estimate?.status === 'error' && estimate.error
-                ? `${estimate.error} — Cliquer pour réessayer`
-                : 'Estimer ce combo sur Trade2 (1 seule passe, à la demande)'
+                ? t('well.errorRetryTitle', { error: estimate.error })
+                : t('recomb.estimateTitle')
             }
             onClick={onEstimate}
           >
             {estimate?.status === 'error' ? (
-              '↻ Réessayer'
+              t('common.retry')
             ) : (
               <>
                 <EstimateCoinIcon size={12} />
-                <span>Estimer</span>
+                <span>{t('well.estimateBtn')}</span>
               </>
             )}
           </button>
         )}
 
         {estimate?.status === 'done' && estimatedEx !== undefined && (
-          <label className="recomb-chance-field" title="Saisir le % de succès affiché dans le Recombinateur en jeu">
-            <span className="recomb-chance-label">% succès (jeu)</span>
+          <label className="recomb-chance-field" title={t('recomb.chanceTitle')}>
+            <span className="recomb-chance-label">{t('recomb.chanceLabel')}</span>
             <input
               type="text"
               inputMode="decimal"
               className="recomb-chance-input mono"
-              placeholder="ex. 35"
+              placeholder="35"
               value={chanceText}
-              aria-label="% succès (jeu)"
+              aria-label={t('recomb.chanceLabel')}
               onChange={(e) => onChanceChange(e.target.value)}
             />
           </label>
@@ -215,13 +226,19 @@ function ComboEstimateAndEvBar({
       {evResult && (
         <div
           className={`recomb-ev-pill mono recomb-ev-${evResult.verdict}`}
-          title={`EV = ${formatAmountNumber(evResult.estimatedEx, 'exalted')} ex × ${evResult.successChancePct}% = ${evResult.expectedValueEx} ex · Coût A+B = ${evResult.totalCostEx} ex`}
+          title={t('recomb.evTitle', {
+            est: formatAmountNumber(evResult.estimatedEx, 'exalted'),
+            pct: evResult.successChancePct,
+            ev: evResult.expectedValueEx,
+            cost: evResult.totalCostEx,
+          })}
         >
           <span>EV ~{formatExValue(evResult.expectedValueEx)}</span>
           <span aria-hidden="true">·</span>
           <span>
-            Net {evResult.netProfitEx >= 0 ? '+' : ''}
-            {formatExValue(evResult.netProfitEx)}
+            {t('recomb.evNet', {
+              val: `${evResult.netProfitEx >= 0 ? '+' : ''}${formatExValue(evResult.netProfitEx)}`,
+            })}
           </span>
         </div>
       )}
@@ -239,6 +256,7 @@ export function RecombinatorPanel({
   onOpenTrade,
   onClose,
 }: RecombinatorPanelProps) {
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<RecombinatorTab>('suggestions');
   const [chanceByKey, setChanceByKey] = useState<Record<string, string>>({});
   const [customSelAIds, setCustomSelAIds] = useState<string[]>([]);
@@ -342,13 +360,13 @@ export function RecombinatorPanel({
         className="recombinator-panel"
         role="dialog"
         aria-modal="true"
-        aria-label="Analyseur Recombinateur"
+        aria-label={t('recomb.ariaLabel')}
       >
         <header className="inspector-header recomb-header">
           <div className="recomb-title-wrap">
             <span className="recomb-title">
               <RecombinatorIcon size={14} />
-              <span>Analyseur Recombinateur</span>
+              <span>{t('recomb.title')}</span>
             </span>
             <span className="recomb-subtitle mono">{analysis.compatibility.itemCategory}</span>
           </div>
@@ -356,8 +374,8 @@ export function RecombinatorPanel({
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="Fermer le Recombinateur"
-            title="Fermer (Échap)"
+            aria-label={t('common.close')}
+            title={t('common.closeEsc')}
           >
             <CloseIcon size={14} />
           </button>
@@ -389,7 +407,7 @@ export function RecombinatorPanel({
                   <select
                     className="recomb-partner-select"
                     value={itemB.rawText}
-                    aria-label="Choisir l'item partenaire"
+                    aria-label={t('recomb.partnerAria')}
                     onChange={(e) => onSelectPartner(e.target.value)}
                   >
                     {distinctPartners.map((p) => (
@@ -414,11 +432,7 @@ export function RecombinatorPanel({
             </div>
           </div>
 
-          {hasMissingCost && (
-            <div className="recomb-info-note">
-              Coût d&apos;entrée manquant sur l&apos;un des items (compté 0 ex dans le calcul EV Net).
-            </div>
-          )}
+          {hasMissingCost && <div className="recomb-info-note">{t('recomb.missingCost')}</div>}
 
           {analysis.compatibility.warnings.length > 0 && (
             <div className="recomb-warnings-box">
@@ -440,7 +454,7 @@ export function RecombinatorPanel({
               className={`recomb-tab-btn ${activeTab === 'suggestions' ? 'recomb-tab-active' : ''}`}
               onClick={() => setActiveTab('suggestions')}
             >
-              Suggestions (Top {Math.max(1, analysis.suggestions.length)})
+              {t('recomb.tabSuggestions', { count: Math.max(1, analysis.suggestions.length) })}
             </button>
             <button
               type="button"
@@ -449,22 +463,20 @@ export function RecombinatorPanel({
               className={`recomb-tab-btn ${activeTab === 'custom' ? 'recomb-tab-active' : ''}`}
               onClick={() => setActiveTab('custom')}
             >
-              Personnalisé
+              {t('recomb.tabCustom')}
             </button>
           </div>
 
           {activeTab === 'suggestions' && (
             <div className="recomb-suggestions-list">
               {analysis.suggestions.length === 0 ? (
-                <div className="recomb-empty-msg">
-                  Aucune combinaison valide trouvée entre ces deux objets (mods insuffisants ou tous en conflit).
-                </div>
+                <div className="recomb-empty-msg">{t('recomb.noCombos')}</div>
               ) : (
                 analysis.suggestions.map((sug) => {
                   const ev = sug.evaluation;
                   const key = buildComboKey(itemA.rawText, itemB.rawText, ev);
                   const estimate = estimatesByComboKey[key];
-                  const statsChips = formatAggregatedHighlights(ev.aggregatedStats);
+                  const statsChips = formatAggregatedHighlights(ev.aggregatedStats, locale);
                   const allMods = [...ev.selectedA, ...ev.selectedB];
 
                   return (
@@ -484,14 +496,14 @@ export function RecombinatorPanel({
                             {sug.badge}
                           </span>
                           <span className="recomb-score-badge mono">
-                            Score {ev.totalScore.toFixed(1)}
+                            {t('recomb.scoreBadge', { score: ev.totalScore.toFixed(1) })}
                           </span>
                           {ev.synergySum > 0.05 && (
                             <span
                               className="well-synergy-badge well-synergy-pos"
                               title={ev.synergiesDetected.map((s) => s.reason).join(' · ')}
                             >
-                              Synergie +{ev.synergySum.toFixed(1)}
+                              {t('filter.synergy')} +{ev.synergySum.toFixed(1)}
                             </span>
                           )}
                           {ev.conflictsDetected.length > 0 && (
@@ -499,7 +511,7 @@ export function RecombinatorPanel({
                               className="well-synergy-badge well-synergy-neg"
                               title={ev.conflictsDetected.map((c) => c.reason).join(' · ')}
                             >
-                              Hors-build {ev.synergySum.toFixed(1)}
+                              {t('filter.offBuild')} {ev.synergySum.toFixed(1)}
                             </span>
                           )}
                         </div>
@@ -553,10 +565,10 @@ export function RecombinatorPanel({
                         </div>
                       )}
 
-                      {ev.warnings.some((w) => w.includes('consomme') || w.includes('Conflit potentiel')) && (
+                      {ev.warnings.some((w) => /consomme|Conflit potentiel|takes .* slot|Potential conflict/i.test(w)) && (
                         <div className="recomb-combo-alerts">
                           {ev.warnings
-                            .filter((w) => w.includes('consomme') || w.includes('Conflit potentiel'))
+                            .filter((w) => /consomme|Conflit potentiel|takes .* slot|Potential conflict/i.test(w))
                             .map((w) => (
                               <span key={w} className="recomb-combo-alert-line">
                                 <AlertTriangleIcon size={11} className="recomb-inline-icon" />
@@ -616,23 +628,25 @@ export function RecombinatorPanel({
                       >
                         {col.source}
                       </span>
-                      <span className="recomb-pool-title">Mods sélectionnables ({col.pool.length})</span>
+                      <span className="recomb-pool-title">
+                        {t('recomb.selectableMods', { count: col.pool.length })}
+                      </span>
                     </div>
 
                     {col.fractured.map((frac) => (
                       <div
                         key={frac.id}
                         className="recomb-pool-row recomb-pool-fractured"
-                        title="Mod fracturé : non sélectionnable, suit sa base si conservée"
+                        title={t('recomb.fracTitle')}
                       >
                         <span className="mod-badge mod-badge-fractured">Frac</span>
                         <span className="recomb-mod-text">{frac.rawText}</span>
-                        <span className="recomb-frac-note">suit base</span>
+                        <span className="recomb-frac-note">{t('recomb.fracNote')}</span>
                       </div>
                     ))}
 
                     {col.pool.length === 0 ? (
-                      <div className="recomb-pool-empty">Aucun mod éligible</div>
+                      <div className="recomb-pool-empty">{t('recomb.noEligibleMod')}</div>
                     ) : (
                       col.pool.map((pm) => {
                         const checked = col.selectedIds.includes(pm.poolId);
@@ -646,8 +660,8 @@ export function RecombinatorPanel({
                             } ${blockedByOpposite ? 'recomb-pool-row-blocked' : ''}`}
                             title={
                               blockedByOpposite
-                                ? 'Stat identique ou exclusive déjà sélectionnée sur l’autre base'
-                                : `Score de base ${pm.baseScore.toFixed(1)}`
+                                ? t('recomb.blockedConflict')
+                                : t('recomb.baseScore', { score: pm.baseScore.toFixed(1) })
                             }
                           >
                             <input
@@ -702,16 +716,16 @@ export function RecombinatorPanel({
                       {customEvaluation.valid && (
                         <>
                           <span className="recomb-score-badge mono">
-                            Score {customEvaluation.totalScore.toFixed(1)}
+                            {t('recomb.scoreBadge', { score: customEvaluation.totalScore.toFixed(1) })}
                           </span>
                           {customEvaluation.synergySum > 0.05 && (
                             <span className="well-synergy-badge well-synergy-pos">
-                              Synergie +{customEvaluation.synergySum.toFixed(1)}
+                              {t('filter.synergy')} +{customEvaluation.synergySum.toFixed(1)}
                             </span>
                           )}
                           {customEvaluation.conflictsDetected.length > 0 && (
                             <span className="well-synergy-badge well-synergy-neg">
-                              Hors-build ({customEvaluation.conflictsDetected.length})
+                              {t('filter.offBuild')} ({customEvaluation.conflictsDetected.length})
                             </span>
                           )}
                         </>
@@ -731,9 +745,9 @@ export function RecombinatorPanel({
 
                   {customEvaluation.valid && (
                     <>
-                      {formatAggregatedHighlights(customEvaluation.aggregatedStats).length > 0 && (
+                      {formatAggregatedHighlights(customEvaluation.aggregatedStats, locale).length > 0 && (
                         <div className="recomb-stats-row">
-                          {formatAggregatedHighlights(customEvaluation.aggregatedStats).map(
+                          {formatAggregatedHighlights(customEvaluation.aggregatedStats, locale).map(
                             (chip) => (
                               <span key={chip} className="well-delta-chip mono">
                                 {chip}
@@ -743,7 +757,7 @@ export function RecombinatorPanel({
                         </div>
                       )}
                       {customEvaluation.warnings
-                        .filter((w) => w.includes('consomme') || w.includes('Conflit potentiel'))
+                        .filter((w) => /consomme|Conflit potentiel|takes .* slot|Potential conflict/i.test(w))
                         .map((w) => (
                           <div key={w} className="recomb-combo-alert-line">
                             <AlertTriangleIcon size={11} className="recomb-inline-icon" />

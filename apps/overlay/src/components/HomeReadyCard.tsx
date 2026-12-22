@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n/index.js';
 import { BalanceIcon, SettingsIcon } from './Icons.js';
 
 interface HomeReadyCardProps {
@@ -39,15 +40,16 @@ export function HomeReadyCard({
   onOpenExchange,
   onOpenSettings,
 }: HomeReadyCardProps) {
+  const { t } = useI18n();
   const rawPriceKey = priceHotkey || 'Alt+E';
   const formattedPriceKey = formatHotkeyLabel(rawPriceKey);
   const formattedExchangeKey = formatHotkeyLabel(exchangeHotkey || 'Alt+C');
   const liveParts = getLiveOrderbookShortcutParts(rawPriceKey);
 
   return (
-    <section className="home-ready-card" aria-label="Mode d'emploi rapide">
+    <section className="home-ready-card" aria-label={t('home.ariaLabel')}>
       <div className="home-ready-intro">
-        <span className="home-ready-lead">Raccourcis globaux en jeu</span>
+        <span className="home-ready-lead">{t('home.lead')}</span>
       </div>
 
       <ul className="home-ready-list">
@@ -55,23 +57,24 @@ export function HomeReadyCard({
           <div className="home-ready-keys">
             <kbd>{formattedPriceKey}</kbd>
           </div>
-          <div className="home-ready-desc">
-            En survolant un objet ou un stack en jeu -&gt; estimation instantanée (Équipement,
-            Currencies, Fragments).
-          </div>
+          <div className="home-ready-desc">{t('home.priceDesc')}</div>
         </li>
 
         <li className="home-ready-item">
           <div className="home-ready-keys">
-            <kbd>{liveParts.hasAlt ? 'Alt (maint.)' : 'Alt'}</kbd>
+            <kbd>{liveParts.hasAlt ? t('home.altHold') : 'Alt'}</kbd>
             <span className="home-ready-plus">+</span>
             <kbd>{liveParts.remainderLabel}</kbd>
           </div>
           <div className="home-ready-desc">
-            Maintenir <kbd className="kbd-inline">Alt</kbd> sur <strong>Market Ratio</strong> chez
-            Alva/Ange puis <kbd className="kbd-inline">{liveParts.remainderLabel}</kbd> -&gt;{' '}
-            <strong>Offres Live</strong> (savoir s&apos;il vaut mieux acheter direct ou placer une
-            offre).
+            {t('home.liveDescBefore')}
+            <kbd className="kbd-inline">Alt</kbd>
+            {t('home.liveDescMid1')}
+            <strong>Market Ratio</strong>
+            {t('home.liveDescMid2')}
+            <kbd className="kbd-inline">{liveParts.remainderLabel}</kbd> -&gt;{' '}
+            <strong>{t('home.liveOffersStrong')}</strong>
+            {t('home.liveDescAfter')}
           </div>
         </li>
 
@@ -80,19 +83,26 @@ export function HomeReadyCard({
             <kbd>{formattedExchangeKey}</kbd>
           </div>
           <div className="home-ready-desc">
-            Ouvre le panneau <strong>Currency Exchange</strong> (Échanges en 2 étapes, Marché,
-            Achat / Vente).
+            {t('home.exchangeDescBefore')}
+            <strong>Currency Exchange</strong>
+            {t('home.exchangeDescAfter')}
           </div>
         </li>
 
         <li className="home-ready-item home-ready-item-subtle">
           <div className="home-ready-keys">
-            <span className="home-context-pill">En jeu</span>
+            <span className="home-context-pill">{t('home.ingamePill')}</span>
           </div>
           <div className="home-ready-desc">
-            Détection auto au <strong>Puits des Âmes</strong> et sur les faveurs{' '}
-            <strong>Ritual</strong> avec <kbd className="kbd-inline">{formattedPriceKey}</kbd>, et{' '}
-            <strong>Recombinateur</strong> dans l&apos;en-tête dès 2 objets compatibles scannés.
+            {t('home.ingameDescBefore')}
+            <strong>{t('home.ingameWell')}</strong>
+            {t('home.ingameDescMid1')}
+            <strong>{t('home.ingameRitual')}</strong>
+            {t('home.ingameDescMid2')}
+            <kbd className="kbd-inline">{formattedPriceKey}</kbd>
+            {t('home.ingameDescMid3')}
+            <strong>{t('home.ingameRecomb')}</strong>
+            {t('home.ingameDescAfter')}
           </div>
         </li>
       </ul>
@@ -104,11 +114,7 @@ export function HomeReadyCard({
         role="status"
       >
         <span className="home-status-dot" aria-hidden="true" />
-        <span>
-          {poe2Running
-            ? 'Path of Exile 2 détecté — raccourcis actifs'
-            : 'En attente de Path of Exile 2'}
-        </span>
+        <span>{poe2Running ? t('home.poe2Detected') : t('home.poe2Waiting')}</span>
       </div>
 
       <div className="home-ready-actions">
@@ -118,7 +124,7 @@ export function HomeReadyCard({
           onClick={onOpenExchange}
         >
           <BalanceIcon size={13} />
-          <span>Ouvrir Currency Exchange</span>
+          <span>{t('home.openExchange')}</span>
         </button>
         <button
           type="button"
@@ -126,7 +132,7 @@ export function HomeReadyCard({
           onClick={onOpenSettings}
         >
           <SettingsIcon size={13} />
-          <span>Paramètres</span>
+          <span>{t('home.openSettings')}</span>
         </button>
       </div>
     </section>
