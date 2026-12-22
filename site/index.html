@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#0b0a09" />
   <meta name="google-site-verification" content="aaDUZ91SMukOdAk7x19e9H5WKotE7w5_h652kyEqSIs" />
   <link rel="canonical" href="https://kariamoss.github.io/poe2-pricecheck/" />
-  <link rel="icon" type="image/png" href="./assets/icon.png" />
-  <link rel="apple-touch-icon" href="./assets/icon.png" />
+  <link rel="icon" type="image/png" sizes="128x128" href="./icon-128.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
@@ -29,10 +29,33 @@
   <meta name="twitter:image" content="https://kariamoss.github.io/poe2-pricecheck/assets/social-preview.jpg" />
   <meta name="twitter:image:alt" content="PoE2 Pricecheck overlay in Path of Exile 2" />
 
-  <!-- Fonts -->
+  <!-- Fonts (SIL OFL) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Marcellus+SC&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <script>
+    (() => {
+      try {
+        const saved = window.localStorage.getItem('poe2-pricecheck-site-lang');
+        const nav = Array.isArray(window.navigator.languages) && window.navigator.languages.length > 0
+          ? window.navigator.languages[0]
+          : window.navigator.language;
+        const lang = saved === 'fr' || (saved !== 'en' && typeof nav === 'string' && nav.toLowerCase().startsWith('fr'))
+          ? 'fr'
+          : 'en';
+        window.__POE2_SITE_LANG__ = lang;
+        document.documentElement.lang = lang;
+        const preload = document.createElement('link');
+        preload.rel = 'preload';
+        preload.as = 'image';
+        preload.href = lang === 'fr' ? './assets/fr/preview.jpg' : './assets/preview.jpg';
+        document.head.appendChild(preload);
+      } catch {
+        window.__POE2_SITE_LANG__ = 'en';
+      }
+    })();
+  </script>
 
   <link rel="stylesheet" href="./styles.css" />
 
@@ -121,23 +144,23 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="#top">
-        <img class="brand-icon" src="./assets/icon.png" alt="" width="30" height="30" />
+        <img class="brand-icon" src="./icon-128.png" alt="" width="30" height="30" />
         <span class="brand-name">PoE2 Pricecheck</span>
       </a>
 
-      <nav class="site-nav" aria-label="Primary">
+      <nav class="site-nav" aria-label="Primary" data-aria-label-en="Primary" data-aria-label-fr="Navigation principale">
         <a href="#features" data-i18n="navFeatures">Features</a>
         <a href="#shortcuts" data-i18n="navShortcuts">Shortcuts</a>
         <a href="#faq" data-i18n="navFaq">FAQ</a>
       </nav>
 
       <div class="header-actions">
-        <div class="lang-switch" role="group" aria-label="Language">
+        <div class="lang-switch" role="group" aria-label="Language" data-aria-label-en="Language" data-aria-label-fr="Langue">
           <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
           <span class="lang-sep" aria-hidden="true">/</span>
           <button type="button" class="lang-btn" data-lang="fr" aria-pressed="false">FR</button>
         </div>
-        <a class="btn btn-header-gh" href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-header-gh" href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria-label-en="GitHub repository" data-aria-label-fr="Dépôt GitHub">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.91-2.78.62-3.37-1.2-3.37-1.2-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.9 1.56 2.35 1.11 2.92.85.09-.66.35-1.11.63-1.36-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.81 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></svg>
           <span>GitHub</span>
         </a>
@@ -148,49 +171,73 @@
   <main id="main">
     <!-- Hero -->
     <section id="top" class="hero">
-      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="hero-embers" aria-hidden="true">
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+        <span class="ember"></span>
+      </div>
       <div class="container hero-grid">
         <div class="hero-copy">
-          <h1 class="hero-title" data-i18n="heroTitle">Fast, 100% Local Price Check Overlay for Path of Exile 2</h1>
+          <h1 class="hero-title" data-i18n="heroTitle">Free, Local Price Check Overlay for Path of Exile 2</h1>
           <p class="hero-subtitle" data-i18n="heroSubtitle">Native Windows overlay with meta-calibrated item filters, instant currency pricing, 2-step Alva/Ange routing, and live orderbook OCR — built with Tauri v2, zero bloat, and automatic sleep when PoE2 closes.</p>
 
-          <ul class="trust-badges" aria-label="Highlights">
-            <li data-i18n="badgeNoOverwolf">No Overwolf</li>
-            <li data-i18n="badgeLocal">100% Local</li>
-            <li data-i18n="badgeOpenSource">Open Source</li>
-            <li data-i18n="badgeUpdates">1-Click Updates</li>
+          <ul class="hero-specs" aria-label="Highlights" data-aria-label-en="Highlights" data-aria-label-fr="Points clés">
+            <li data-i18n="specFree">Free</li>
+            <li data-i18n="specNoOverwolf">No Overwolf</li>
+            <li data-i18n="specLocal">100% Local</li>
+            <li data-i18n="specOpenSource">Open Source</li>
+            <li data-i18n="specUpdates">1-Click Updates</li>
           </ul>
 
           <div class="hero-cta-group">
             <div class="download-stack">
               <a id="download-btn" class="btn btn-primary" href="https://github.com/kariamoss/poe2-pricecheck/releases/latest">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
                 <span data-i18n="downloadCta">Download for Windows</span>
               </a>
-              <p id="release-meta" class="release-meta" aria-live="polite" data-i18n="releaseMetaFallback">Windows 10/11 (x64) · Latest GitHub Release</p>
+              <div class="release-meta-row">
+                <p id="release-meta" class="release-meta" aria-live="polite" data-i18n="releaseMetaFallback">Windows 10/11 (x64) · Opens GitHub Releases</p>
+                <span class="release-meta-sep" aria-hidden="true">·</span>
+                <a id="release-notes-link" class="release-notes-link" href="https://github.com/kariamoss/poe2-pricecheck/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="releaseNotesLink">Release notes</a>
+              </div>
             </div>
-            <a class="btn btn-secondary" href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4.5 1.4-4.5-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
-              <span data-i18n="githubCta">View on GitHub</span>
+            <a class="btn btn-secondary" href="#shortcuts">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+              <span data-i18n="quickStartCta">Quick Start &amp; Shortcuts</span>
             </a>
           </div>
         </div>
 
         <div class="hero-visual">
           <figure class="shot-frame shot-hero">
-            <button type="button" class="shot-trigger" data-lightbox data-caption-en="In-game rare bow price check with meta-calibrated filters and market tier grouping" data-caption-fr="Price-check d'arc rare en jeu avec filtres calibrés sur la méta et paliers de marché" aria-label="Enlarge overlay preview screenshot">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="In-game rare bow price check with meta-calibrated filters and market tier grouping" data-caption-fr="Price-check d’arc rare en jeu avec filtres calibrés sur la méta et paliers de marché" aria-label="Enlarge overlay preview screenshot" data-aria-label-en="Enlarge overlay preview screenshot" data-aria-label-fr="Agrandir la capture d’aperçu de l’overlay">
               <img
-                src="./assets/preview.jpg"
                 data-src-en="./assets/preview.jpg"
                 data-src-fr="./assets/fr/preview.jpg"
+                data-width-en="738"
+                data-height-en="1078"
+                data-width-fr="740"
+                data-height-fr="1168"
                 alt="PoE2 Pricecheck overlay showing a live price check for a rare Artillery Bow in Path of Exile 2"
                 data-alt-en="PoE2 Pricecheck overlay showing a live price check for a rare Artillery Bow in Path of Exile 2"
-                data-alt-fr="Overlay PoE2 Pricecheck affichant le price-check en direct d'un arc rare dans Path of Exile 2"
+                data-alt-fr="Overlay PoE2 Pricecheck affichant le price-check en direct d’un arc rare dans Path of Exile 2"
                 width="738"
                 height="1078"
                 loading="eager"
                 decoding="async"
+                fetchpriority="high"
               />
+              <noscript>
+                <img src="./assets/preview.jpg" alt="PoE2 Pricecheck overlay showing a live price check for a rare Artillery Bow in Path of Exile 2" width="738" height="1078" />
+              </noscript>
               <span class="shot-zoom-hint" aria-hidden="true">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
               </span>
@@ -203,7 +250,7 @@
     <div class="divider" aria-hidden="true"></div>
 
     <!-- Features -->
-    <section id="features" class="section">
+    <section id="features" class="section section-obsidian">
       <div class="container">
         <div class="section-head">
           <h2 class="section-title" data-i18n="featuresTitle">Built for how Path of Exile 2 actually trades</h2>
@@ -225,12 +272,12 @@
             </ul>
           </div>
           <figure class="shot-frame feature-media-wide">
-            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Equipment price check alongside the native PoE2 item tooltip in-game" data-caption-fr="Price-check d'équipement affiché à côté de l'infobulle native PoE2 en jeu" aria-label="Enlarge equipment price check screenshot">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Equipment price check alongside the native PoE2 item tooltip in-game" data-caption-fr="Price-check d’équipement affiché à côté de l’infobulle native PoE2 en jeu" aria-label="Enlarge equipment price check screenshot" data-aria-label-en="Enlarge equipment price check screenshot" data-aria-label-fr="Agrandir la capture de price-check d’équipement">
               <img
                 src="./assets/preview-ingame.jpg"
                 alt="PoE2 Pricecheck rare quiver estimate positioned next to the native Path of Exile 2 tooltip"
                 data-alt-en="PoE2 Pricecheck rare quiver estimate positioned next to the native Path of Exile 2 tooltip"
-                data-alt-fr="Estimation d'un carquois rare PoE2 Pricecheck à côté de l'infobulle Path of Exile 2"
+                data-alt-fr="Estimation d’un carquois rare PoE2 Pricecheck à côté de l’infobulle Path of Exile 2"
                 width="1539"
                 height="1021"
                 loading="lazy"
@@ -250,7 +297,11 @@
           <div class="feature-copy feature-copy-centered">
             <div class="feature-heading-row feature-heading-centered">
               <h3 class="feature-title" data-i18n="f2Title">Currency Card &amp; 2-Step Exchange</h3>
-              <kbd class="hotkey">Alt + C</kbd>
+              <span class="hotkey-pair">
+                <kbd class="hotkey">Alt + E</kbd>
+                <span class="hotkey-sep" aria-hidden="true">/</span>
+                <kbd class="hotkey">Alt + C</kbd>
+              </span>
             </div>
             <p class="feature-lead" data-i18n="f2Lead">Instant currency valuation with zero Trade2 quota usage, paired with a dedicated Alva/Ange exchange router that finds cheaper 2-step conversions including Gold fees.</p>
             <ul class="feature-points feature-points-inline">
@@ -261,11 +312,14 @@
           </div>
           <div class="dual-shots">
             <figure class="shot-frame">
-              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Instant Currency Card showing Vaal Orb ratio, 7-day trend vs Divine, and Gold cost" data-caption-fr="Fiche Currency instantanée : ratio Vaal Orb, courbe 7j face à la Divine et coût en Gold" aria-label="Enlarge Currency Card screenshot">
+              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Instant Currency Card showing Vaal Orb ratio, 7-day trend vs Divine, and Gold cost" data-caption-fr="Fiche Currency instantanée : ratio Vaal Orb, courbe 7j face à la Divine et coût en Gold" aria-label="Enlarge Currency Card screenshot" data-aria-label-en="Enlarge Currency Card screenshot" data-aria-label-fr="Agrandir la capture de la Fiche Currency">
                 <img
-                  src="./assets/currency-card.jpg"
                   data-src-en="./assets/currency-card.jpg"
                   data-src-fr="./assets/fr/currency-card.jpg"
+                  data-width-en="848"
+                  data-height-en="716"
+                  data-width-fr="738"
+                  data-height-fr="569"
                   alt="PoE2 Pricecheck instant Currency Card for Vaal Orb with 7-day trend and Gold comparator"
                   data-alt-en="PoE2 Pricecheck instant Currency Card for Vaal Orb with 7-day trend and Gold comparator"
                   data-alt-fr="Fiche Currency instantanée PoE2 Pricecheck pour Vaal Orb avec tendance 7j et comparateur Gold"
@@ -274,6 +328,9 @@
                   loading="lazy"
                   decoding="async"
                 />
+                <noscript>
+                  <img src="./assets/currency-card.jpg" alt="PoE2 Pricecheck instant Currency Card for Vaal Orb with 7-day trend and Gold comparator" width="848" height="716" />
+                </noscript>
                 <span class="shot-zoom-hint" aria-hidden="true">
                   <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
                 </span>
@@ -282,11 +339,14 @@
             </figure>
 
             <figure class="shot-frame">
-              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Currency Exchange companion comparing Direct vs 2-step Via Chaos routes" data-caption-fr="Compagnon Currency Exchange comparant l'échange direct et la route en 2 étapes via Chaos" aria-label="Enlarge Currency Exchange screenshot">
+              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Currency Exchange companion comparing Direct vs 2-step Via Chaos routes" data-caption-fr="Compagnon Currency Exchange comparant l’échange direct et la route en 2 étapes via Chaos" aria-label="Enlarge Currency Exchange screenshot" data-aria-label-en="Enlarge Currency Exchange screenshot" data-aria-label-fr="Agrandir la capture du Currency Exchange">
                 <img
-                  src="./assets/currency-exchange.jpg"
                   data-src-en="./assets/currency-exchange.jpg"
                   data-src-fr="./assets/fr/currency-exchange.jpg"
+                  data-width-en="733"
+                  data-height-en="634"
+                  data-width-fr="739"
+                  data-height-fr="628"
                   alt="PoE2 Currency Exchange companion showing a profitable 2-step trade route via Chaos Orb"
                   data-alt-en="PoE2 Currency Exchange companion showing a profitable 2-step trade route via Chaos Orb"
                   data-alt-fr="Compagnon Currency Exchange affichant un échange rentable en 2 étapes via Chaos Orb"
@@ -295,6 +355,9 @@
                   loading="lazy"
                   decoding="async"
                 />
+                <noscript>
+                  <img src="./assets/currency-exchange.jpg" alt="PoE2 Currency Exchange companion showing a profitable 2-step trade route via Chaos Orb" width="733" height="634" />
+                </noscript>
                 <span class="shot-zoom-hint" aria-hidden="true">
                   <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
                 </span>
@@ -309,11 +372,14 @@
         <!-- Feature 3 -->
         <article class="feature-block feature-reverse">
           <figure class="shot-frame feature-media-square">
-            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Live orderbook OCR analysis positioned neatly beside the Alva/Ange exchange panel" data-caption-fr="Analyse OCR du carnet d'ordres en direct placée à côté de la fenêtre Alva/Ange" aria-label="Enlarge Live Orderbook Offers screenshot">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Live orderbook OCR analysis positioned neatly beside the Alva/Ange exchange panel" data-caption-fr="Analyse OCR du carnet d’ordres en direct placée à côté de la fenêtre Alva/Ange" aria-label="Enlarge Live Orderbook Offers screenshot" data-aria-label-en="Enlarge Live Orderbook Offers screenshot" data-aria-label-fr="Agrandir la capture des Offres Live">
               <img
-                src="./assets/live-offers.jpg"
                 data-src-en="./assets/live-offers.jpg"
                 data-src-fr="./assets/fr/offres-live.jpg"
+                data-width-en="851"
+                data-height-en="933"
+                data-width-fr="733"
+                data-height-fr="776"
                 alt="PoE2 Pricecheck Live Offers analysis reading Available and Competing Trades with wall detection"
                 data-alt-en="PoE2 Pricecheck Live Offers analysis reading Available and Competing Trades with wall detection"
                 data-alt-fr="Analyse des Offres Live PoE2 lisant Available et Competing Trades avec détection des murs"
@@ -322,6 +388,9 @@
                 loading="lazy"
                 decoding="async"
               />
+              <noscript>
+                <img src="./assets/live-offers.jpg" alt="PoE2 Pricecheck Live Offers analysis reading Available and Competing Trades with wall detection" width="851" height="933" />
+              </noscript>
               <span class="shot-zoom-hint" aria-hidden="true">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
               </span>
@@ -378,11 +447,14 @@
             </ul>
           </div>
           <figure class="shot-frame feature-media-full">
-            <button type="button" class="shot-trigger" data-lightbox data-caption-en="The Well of Souls local OCR ranking 3 Desecrated choices on a quiver with simulated pricing" data-caption-fr="OCR local du Puits des Âmes classant les 3 choix Desecrated avec estimation de prix simulée" aria-label="Enlarge Well of Souls and Endgame Tools screenshot">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="The Well of Souls local OCR ranking 3 Desecrated choices on a quiver with simulated pricing" data-caption-fr="OCR local du Puits des Âmes classant les 3 choix Desecrated avec estimation de prix simulée" aria-label="Enlarge Well of Souls and Endgame Tools screenshot" data-aria-label-en="Enlarge Well of Souls and Endgame Tools screenshot" data-aria-label-fr="Agrandir la capture des outils Endgame et Puits des Âmes">
               <img
-                src="./assets/endgame-tools.jpg"
                 data-src-en="./assets/endgame-tools.jpg"
                 data-src-fr="./assets/fr/endgame-tools.jpg"
+                data-width-en="1593"
+                data-height-en="1170"
+                data-width-fr="1575"
+                data-height-fr="831"
                 alt="PoE2 Pricecheck ranking three Desecrated choices from The Well of Souls using local Windows OCR"
                 data-alt-en="PoE2 Pricecheck ranking three Desecrated choices from The Well of Souls using local Windows OCR"
                 data-alt-fr="PoE2 Pricecheck classant trois choix Desecrated du Puits des Âmes par OCR local Windows"
@@ -391,6 +463,9 @@
                 loading="lazy"
                 decoding="async"
               />
+              <noscript>
+                <img src="./assets/endgame-tools.jpg" alt="PoE2 Pricecheck ranking three Desecrated choices from The Well of Souls using local Windows OCR" width="1593" height="1170" />
+              </noscript>
               <span class="shot-zoom-hint" aria-hidden="true">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
               </span>
@@ -403,7 +478,7 @@
     <div class="divider" aria-hidden="true"></div>
 
     <!-- Quick Start & Shortcuts -->
-    <section id="shortcuts" class="section">
+    <section id="shortcuts" class="section section-stone">
       <div class="container">
         <div class="section-head">
           <h2 class="section-title" data-i18n="quickTitle">Quick Start &amp; In-Game Shortcuts</h2>
@@ -439,30 +514,31 @@
             </thead>
             <tbody>
               <tr>
-                <td data-i18n="sc1Action">Price check item, currency, Ritual, or Well of Souls</td>
+                <td class="cell-action" data-i18n="sc1Action">Price check item, currency, Ritual, or Well of Souls</td>
                 <td class="cell-muted" data-i18n="sc1Ctx">Hover item in inventory, stash, Ritual, or Desecrated panel</td>
                 <td class="cell-key"><kbd class="hotkey">Alt + E</kbd></td>
               </tr>
               <tr>
-                <td data-i18n="sc2Action">Analyze live orderbook offers</td>
+                <td class="cell-action" data-i18n="sc2Action">Analyze live orderbook offers</td>
                 <td class="cell-muted" data-i18n="sc2Ctx">Hover Market Ratio inside Alva / Ange Currency Exchange</td>
                 <td class="cell-key"><kbd class="hotkey" data-i18n="hotkeyHold">Hold Alt + E</kbd></td>
               </tr>
               <tr>
-                <td data-i18n="sc3Action">Open Currency Exchange companion</td>
+                <td class="cell-action" data-i18n="sc3Action">Open Currency Exchange companion</td>
                 <td class="cell-muted" data-i18n="sc3Ctx">Anytime while Path of Exile 2 is focused</td>
                 <td class="cell-key"><kbd class="hotkey">Alt + C</kbd></td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p class="shortcuts-note" data-i18n="shortcutsNote">All shortcuts can be customized in Settings.</p>
       </div>
     </section>
 
     <div class="divider" aria-hidden="true"></div>
 
     <!-- FAQ -->
-    <section id="faq" class="section">
+    <section id="faq" class="section section-obsidian">
       <div class="container faq-container">
         <div class="section-head">
           <h2 class="section-title" data-i18n="faqTitle">Frequently Asked Questions</h2>
@@ -527,11 +603,11 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
-        <img src="./assets/icon.png" alt="" width="24" height="24" loading="lazy" />
+        <img src="./icon-128.png" alt="" width="24" height="24" loading="lazy" />
         <span>PoE2 Pricecheck</span>
       </div>
 
-      <nav class="footer-links" aria-label="Footer">
+      <nav class="footer-links" aria-label="Footer" data-aria-label-en="Footer" data-aria-label-fr="Pied de page">
         <a href="https://github.com/kariamoss/poe2-pricecheck/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="footerReleases">Releases</a>
         <a href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer" data-i18n="footerSource">Source code</a>
         <a href="https://github.com/kariamoss/poe2-pricecheck/issues" target="_blank" rel="noopener noreferrer" data-i18n="footerBug">Report a bug</a>
@@ -539,7 +615,7 @@
 
       <div class="footer-credits">
         <span class="footer-credits-label" data-i18n="creditsLabel">Built with &amp; thanks to</span>
-        <ul class="footer-credits-list" aria-label="Acknowledgements">
+        <ul class="footer-credits-list" aria-label="Acknowledgements" data-aria-label-en="Acknowledgements" data-aria-label-fr="Remerciements">
           <li>
             <a href="https://poe.ninja" target="_blank" rel="noopener noreferrer">poe.ninja</a>
             <span data-i18n="creditNinja">economy rates &amp; 7d trends</span>
@@ -564,10 +640,10 @@
   </footer>
 
   <!-- Fullscreen Lightbox -->
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" hidden>
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" data-aria-label-en="Screenshot preview" data-aria-label-fr="Aperçu de la capture d’écran" hidden>
     <div class="lightbox-backdrop" data-lightbox-close></div>
     <div class="lightbox-panel">
-      <button type="button" class="lightbox-close" data-lightbox-close aria-label="Close preview">
+      <button type="button" class="lightbox-close" data-lightbox-close aria-label="Close preview" data-aria-label-en="Close preview" data-aria-label-fr="Fermer l’aperçu">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
       <div id="lightbox-media" class="lightbox-media"></div>

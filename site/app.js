@@ -2,28 +2,34 @@
   'use strict';
 
   const RELEASE_API = 'https://api.github.com/repos/kariamoss/poe2-pricecheck/releases/latest';
-  const RELEASE_CACHE_KEY = 'poe2-pricecheck-latest-release-v1';
+  const RELEASES_LATEST_URL = 'https://github.com/kariamoss/poe2-pricecheck/releases/latest';
+  const RELEASE_CACHE_KEY = 'poe2-pricecheck-latest-release-v2';
   const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
   const LANG_STORAGE_KEY = 'poe2-pricecheck-site-lang';
 
   const TRANSLATIONS = {
     en: {
+      docTitle: 'PoE2 Pricecheck — Free Local Path of Exile 2 Price Check Overlay (No Overwolf)',
       skip: 'Skip to content',
       navFeatures: 'Features',
       navShortcuts: 'Shortcuts',
       navFaq: 'FAQ',
-      heroTitle: 'Fast, 100% Local Price Check Overlay for Path of Exile 2',
+      heroTitle: 'Free, Local Price Check Overlay for Path of Exile 2',
       heroSubtitle:
         'Native Windows overlay with meta-calibrated item filters, instant currency pricing, 2-step Alva/Ange routing, and live orderbook OCR — built with Tauri v2, zero bloat, and automatic sleep when PoE2 closes.',
-      badgeNoOverwolf: 'No Overwolf',
-      badgeLocal: '100% Local',
-      badgeOpenSource: 'Open Source',
-      badgeUpdates: '1-Click Updates',
+      specFree: 'Free',
+      specNoOverwolf: 'No Overwolf',
+      specLocal: '100% Local',
+      specOpenSource: 'Open Source',
+      specUpdates: '1-Click Updates',
       downloadCta: 'Download for Windows',
-      githubCta: 'View on GitHub',
-      releaseMetaFallback: 'Windows 10/11 (x64) · Latest GitHub Release',
+      quickStartCta: 'Quick Start & Shortcuts',
+      releaseMetaFallback: 'Windows 10/11 (x64) · Opens GitHub Releases',
+      releaseMetaApiError: 'Windows 10/11 (x64) · API unavailable — opens GitHub Releases',
+      releaseMetaNoAsset: '{version} · Windows 10/11 (x64) · Opens GitHub Releases',
       releaseMetaFormat: '{version} · Windows 10/11 (x64) · {size}',
       releaseMetaNoSize: '{version} · Windows 10/11 (x64)',
+      releaseNotesLink: 'Release notes',
       featuresTitle: 'Built for how Path of Exile 2 actually trades',
       featuresDesc:
         'Every view stays compact, legible, and grounded in real GGG market data — respecting API quotas with a 90-second cache and zero background noise.',
@@ -83,6 +89,7 @@
       sc2Ctx: 'Hover Market Ratio inside Alva / Ange Currency Exchange',
       sc3Action: 'Open Currency Exchange companion',
       sc3Ctx: 'Anytime while Path of Exile 2 is focused',
+      shortcutsNote: 'All shortcuts can be customized in Settings.',
       faqTitle: 'Frequently Asked Questions',
       faqDesc:
         'Everything to know about safety, Overwolf, SmartScreen, and optional Trade2 settings before installing.',
@@ -107,22 +114,27 @@
       footerLegal: 'Not affiliated with or endorsed by Grinding Gear Games.',
     },
     fr: {
+      docTitle: 'PoE2 Pricecheck — Overlay de Price-Check Gratuit et Local pour Path of Exile 2',
       skip: 'Aller au contenu',
       navFeatures: 'Fonctionnalités',
       navShortcuts: 'Raccourcis',
       navFaq: 'FAQ',
-      heroTitle: 'Overlay de price-check rapide et 100 % local pour Path of Exile 2',
+      heroTitle: 'Price\u2011check gratuit et local pour Path of Exile 2',
       heroSubtitle:
         'Overlay Windows natif avec filtres calibrés sur la méta, estimation instantanée des devises, échanges en 2 étapes chez Alva/Ange et OCR local du carnet d’ordres — conçu avec Tauri v2, sans pub et en veille auto dès que PoE2 est fermé.',
-      badgeNoOverwolf: 'Sans Overwolf',
-      badgeLocal: '100 % Local',
-      badgeOpenSource: 'Open Source',
-      badgeUpdates: 'MàJ en 1 clic',
+      specFree: 'Gratuit',
+      specNoOverwolf: 'Sans Overwolf',
+      specLocal: '100 % Local',
+      specOpenSource: 'Open Source',
+      specUpdates: 'MàJ en 1 clic',
       downloadCta: 'Télécharger pour Windows',
-      githubCta: 'Voir sur GitHub',
-      releaseMetaFallback: 'Windows 10/11 (x64) · Dernière version GitHub',
+      quickStartCta: 'Démarrage rapide',
+      releaseMetaFallback: 'Windows 10/11 (x64) · Ouvre GitHub Releases',
+      releaseMetaApiError: 'Windows 10/11 (x64) · API indisponible — ouvre GitHub Releases',
+      releaseMetaNoAsset: '{version} · Windows 10/11 (x64) · Ouvre GitHub Releases',
       releaseMetaFormat: '{version} · Windows 10/11 (x64) · {size}',
       releaseMetaNoSize: '{version} · Windows 10/11 (x64)',
+      releaseNotesLink: 'Notes de version',
       featuresTitle: 'Pensé pour l’économie réelle de Path of Exile 2',
       featuresDesc:
         'Chaque panneau reste compact, lisible et appuyé sur les vraies données GGG — respectueux des quotas API avec un cache de 90 s et zéro processus superflu.',
@@ -160,10 +172,10 @@
         'Scoring dédié et OCR local pour les mécaniques endgame de Path of Exile 2 où chaque choix compte.',
       f4p1: '<strong>Waystones, Tablettes, Reliques &amp; Charmes :</strong> filtres dédiés Tier, Corrupted, Pack Size, Rarity et Revives.',
       f4p2: '<strong>Faveurs Ritual :</strong> valorisation instantanée des Omens, invitations et stacks (0 requête Trade2), ratio ex / 1 000 Tribute, verdict et coût de Defer (Patient Devotion pris en charge).',
-      f4p3: '<strong>The Well of Souls / Puits des Âmes :</strong> lecture OCR locale des 3 choix Desecrated, classement par poids méta et synergie, et estimation de prix simulée à la demande.',
+      f4p3: '<strong>Puits des Âmes :</strong> lecture OCR locale des 3 choix Desecrated, classement par poids méta et synergie, et estimation de prix simulée à la demande.',
       quickTitle: 'Démarrage rapide & Raccourcis en jeu',
       quickDesc:
-        'Path of Exile 2 doit tourner en mode Windowed Fullscreen (ou Windowed) avec le client du jeu en English. L’interface de l’overlay bascule librement entre anglais et français.',
+        'Path of Exile 2 doit tourner en mode Windowed Fullscreen (ou Windowed) avec le client du jeu en anglais. L’interface de l’overlay bascule librement entre anglais et français.',
       step1Title: 'Télécharger l’installateur',
       step1Desc:
         'Récupérer le dernier installeur Windows x64 (.exe) via le bouton ci-dessus ou GitHub Releases. Sans Overwolf ni droits administrateur.',
@@ -182,6 +194,7 @@
       sc2Ctx: 'Survol de Market Ratio dans le Currency Exchange d’Alva / Ange',
       sc3Action: 'Ouvrir le compagnon Currency Exchange',
       sc3Ctx: 'À tout moment lorsque Path of Exile 2 est actif',
+      shortcutsNote: 'Tous les raccourcis sont personnalisables dans les réglages.',
       faqTitle: 'Questions fréquentes',
       faqDesc:
         'Sécurité, absence d’Overwolf, alerte SmartScreen et réglages Trade2 optionnels avant installation.',
@@ -192,7 +205,7 @@
       q3: 'Pourquoi Windows SmartScreen affiche-t-il un avertissement à la première installation ?',
       a3: 'Cet outil gratuit et open source n’étant pas signé par un certificat commercial Authenticode, Windows peut afficher « Windows a protégé votre ordinateur » lors du premier lancement de l’installateur. Il suffit de cliquer sur Informations complémentaires puis Exécuter quand même. Ensuite, les mises à jour intégrées en 1 clic sont signées cryptographiquement et vérifiées automatiquement sans réinstallation.',
       q4: 'Quels sont les prérequis système et en jeu ?',
-      a4: 'Windows 10 ou Windows 11 (64 bits) avec Path of Exile 2 en mode Windowed Fullscreen ou Windowed afin que l’overlay puisse s’afficher au-dessus du jeu. La langue du client PoE2 doit être réglée sur English pour la lecture des objets ; l’interface de l’overlay est disponible en anglais et en français.',
+      a4: 'Windows 10 ou Windows 11 (64 bits) avec Path of Exile 2 en mode Windowed Fullscreen ou Windowed afin que l’overlay puisse s’afficher au-dessus du jeu. La langue du client PoE2 doit être réglée sur anglais pour la lecture des objets ; l’interface de l’overlay est disponible en anglais et en français.',
       q5: 'Faut-il configurer un POESESSID ?',
       a5: 'Non, le POESESSID est entièrement optionnel. L’estimation des devises et le compagnon Currency Exchange fonctionnent sans aucune requête Trade2, et les recherches d’équipement fonctionnent sans session. Ajouter un POESESSID dans les réglages augmente simplement le quota officiel Trade2 lors de grosses sessions ; il reste stocké en local et n’est envoyé qu’à pathofexile.com.',
       footerReleases: 'Versions',
@@ -207,7 +220,7 @@
     },
   };
 
-  let currentLang = 'en';
+  let currentLang = window.__POE2_SITE_LANG__ === 'fr' ? 'fr' : 'en';
   let latestReleaseData = null;
 
   function formatSize(bytes) {
@@ -222,25 +235,40 @@
   function renderReleaseMeta() {
     const metaEl = document.getElementById('release-meta');
     const downloadBtn = document.getElementById('download-btn');
+    const notesLink = document.getElementById('release-notes-link');
     if (!metaEl || !downloadBtn) return;
 
     const dict = TRANSLATIONS[currentLang];
-    if (!latestReleaseData || !latestReleaseData.tag) {
+    if (!latestReleaseData) {
+      downloadBtn.href = RELEASES_LATEST_URL;
+      if (notesLink) notesLink.href = RELEASES_LATEST_URL;
       metaEl.textContent = dict.releaseMetaFallback;
       return;
     }
 
-    if (latestReleaseData.url) {
-      downloadBtn.href = latestReleaseData.url;
+    if (latestReleaseData.error || !latestReleaseData.tag) {
+      downloadBtn.href = RELEASES_LATEST_URL;
+      if (notesLink) notesLink.href = RELEASES_LATEST_URL;
+      metaEl.textContent = dict.releaseMetaApiError;
+      return;
     }
 
-    const sizeText = formatSize(latestReleaseData.size);
-    if (sizeText) {
-      metaEl.textContent = dict.releaseMetaFormat
-        .replace('{version}', latestReleaseData.tag)
-        .replace('{size}', sizeText);
+    const releasePageUrl = latestReleaseData.releaseUrl || RELEASES_LATEST_URL;
+    if (notesLink) notesLink.href = releasePageUrl;
+
+    if (latestReleaseData.url) {
+      downloadBtn.href = latestReleaseData.url;
+      const sizeText = formatSize(latestReleaseData.size);
+      if (sizeText) {
+        metaEl.textContent = dict.releaseMetaFormat
+          .replace('{version}', latestReleaseData.tag)
+          .replace('{size}', sizeText);
+      } else {
+        metaEl.textContent = dict.releaseMetaNoSize.replace('{version}', latestReleaseData.tag);
+      }
     } else {
-      metaEl.textContent = dict.releaseMetaNoSize.replace('{version}', latestReleaseData.tag);
+      downloadBtn.href = releasePageUrl;
+      metaEl.textContent = dict.releaseMetaNoAsset.replace('{version}', latestReleaseData.tag);
     }
   }
 
@@ -250,6 +278,8 @@
     document.documentElement.lang = lang;
 
     const dict = TRANSLATIONS[lang];
+    document.title = dict.docTitle;
+
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const key = el.getAttribute('data-i18n');
       if (!key || !(key in dict)) return;
@@ -261,8 +291,23 @@
       }
     });
 
+    document.querySelectorAll('[data-aria-label-en]').forEach((el) => {
+      const label =
+        lang === 'fr'
+          ? el.getAttribute('data-aria-label-fr') || el.getAttribute('data-aria-label-en')
+          : el.getAttribute('data-aria-label-en');
+      if (label) {
+        el.setAttribute('aria-label', label);
+      }
+    });
+
     document.querySelectorAll('img[data-src-en]').forEach((img) => {
       const targetSrc = lang === 'fr' ? img.getAttribute('data-src-fr') : img.getAttribute('data-src-en');
+      const targetW = lang === 'fr' ? img.getAttribute('data-width-fr') : img.getAttribute('data-width-en');
+      const targetH = lang === 'fr' ? img.getAttribute('data-height-fr') : img.getAttribute('data-height-en');
+
+      if (targetW) img.setAttribute('width', targetW);
+      if (targetH) img.setAttribute('height', targetH);
       if (targetSrc && img.getAttribute('src') !== targetSrc) {
         img.setAttribute('src', targetSrc);
       }
@@ -315,13 +360,8 @@
       saved = null;
     }
 
-    if (saved === 'fr') {
-      applyLanguage('fr', false);
-    } else if (saved === 'en') {
-      return;
-    } else if (detectBrowserLanguage() === 'fr') {
-      applyLanguage('fr', false);
-    }
+    const initial = saved === 'fr' || saved === 'en' ? saved : detectBrowserLanguage();
+    applyLanguage(initial, false);
   }
 
   function readCachedRelease() {
@@ -360,9 +400,17 @@
       const response = await fetch(RELEASE_API, {
         headers: { Accept: 'application/vnd.github+json' },
       });
-      if (!response.ok) return;
+      if (!response.ok) {
+        latestReleaseData = { error: true };
+        renderReleaseMeta();
+        return;
+      }
       const payload = await response.json();
-      if (!payload || typeof payload.tag_name !== 'string') return;
+      if (!payload || typeof payload.tag_name !== 'string') {
+        latestReleaseData = { error: true };
+        renderReleaseMeta();
+        return;
+      }
 
       const assets = Array.isArray(payload.assets) ? payload.assets : [];
       const setupAsset = assets.find(
@@ -376,20 +424,31 @@
       latestReleaseData = {
         tag: payload.tag_name,
         url: setupAsset ? setupAsset.browser_download_url : null,
+        releaseUrl: typeof payload.html_url === 'string' ? payload.html_url : RELEASES_LATEST_URL,
         size: setupAsset && typeof setupAsset.size === 'number' ? setupAsset.size : null,
       };
       writeCachedRelease(latestReleaseData);
       renderReleaseMeta();
     } catch {
-      // Leave fallback GitHub Releases link untouched.
+      latestReleaseData = { error: true };
+      renderReleaseMeta();
     }
+  }
+
+  function getFocusableElements(container) {
+    return Array.from(
+      container.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el instanceof HTMLElement && el.offsetParent !== null);
   }
 
   function initLightbox() {
     const lightbox = document.getElementById('lightbox');
+    const lightboxPanel = lightbox ? lightbox.querySelector('.lightbox-panel') : null;
     const lightboxMedia = document.getElementById('lightbox-media');
     const lightboxCaption = document.getElementById('lightbox-caption');
-    if (!lightbox || !lightboxMedia || !lightboxCaption) return;
+    if (!lightbox || !lightboxPanel || !lightboxMedia || !lightboxCaption) return;
 
     const closeBtn = lightbox.querySelector('.lightbox-close');
     let lastTrigger = null;
@@ -434,13 +493,79 @@
     });
 
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !lightbox.hidden) {
+      if (lightbox.hidden) return;
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
         closeLightbox();
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const focusables = getFocusableElements(lightboxPanel);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (!lightboxPanel.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  function initScrollReveal() {
+    const targets = Array.from(
+      document.querySelectorAll('.feature-block, .step-card, .table-wrap, .faq-list'),
+    );
+    if (targets.length === 0) return;
+
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced || typeof window.IntersectionObserver !== 'function') {
+      return;
+    }
+
+    document.documentElement.classList.add('has-reveal');
+    targets.forEach((el) => el.classList.add('reveal-item'));
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-revealed');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -24px 0px' },
+    );
+
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    targets.forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < vh * 0.96 && rect.bottom > 0) {
+        el.classList.add('is-revealed');
+      } else {
+        observer.observe(el);
       }
     });
   }
 
   initLanguageSwitcher();
   initLightbox();
+  initScrollReveal();
   loadLatestRelease();
 })();
