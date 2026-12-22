@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PoE2 Pricecheck — Free Local Path of Exile 2 Price Check Overlay (No Overwolf)</title>
+  <meta name="description" content="Fast, lightweight, 100% local Path of Exile 2 price check overlay for Windows. No Overwolf, no ads. Instant currency pricing, 2-step Currency Exchange router, live Alva/Ange orderbook OCR, Ritual and Well of Souls helpers." />
+  <meta name="theme-color" content="#0b0a09" />
+  <link rel="canonical" href="https://kariamoss.github.io/poe2-pricecheck/" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="apple-touch-icon" href="./assets/icon.png" />
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="PoE2 Pricecheck" />
+  <meta property="og:url" content="https://kariamoss.github.io/poe2-pricecheck/" />
+  <meta property="og:title" content="PoE2 Pricecheck — Free Local Path of Exile 2 Price Check Overlay (No Overwolf)" />
+  <meta property="og:description" content="Lightweight, open-source, 100% local Path of Exile 2 price check overlay &amp; Currency Exchange companion for Windows. No Overwolf, no ads, 1-click signed updates." />
+  <meta property="og:image" content="https://kariamoss.github.io/poe2-pricecheck/assets/social-preview.jpg" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="PoE2 Pricecheck — 100% local Path of Exile 2 price check overlay and live orderbook companion" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="PoE2 Pricecheck — Free Local Path of Exile 2 Price Check Overlay (No Overwolf)" />
+  <meta name="twitter:description" content="Lightweight, open-source, 100% local Path of Exile 2 price check overlay &amp; Currency Exchange companion for Windows. No Overwolf, no ads." />
+  <meta name="twitter:image" content="https://kariamoss.github.io/poe2-pricecheck/assets/social-preview.jpg" />
+  <meta name="twitter:image:alt" content="PoE2 Pricecheck overlay in Path of Exile 2" />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Structured Data: SoftwareApplication + FAQPage -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "PoE2 Pricecheck",
+        "operatingSystem": "Windows 10, Windows 11",
+        "applicationCategory": "GameApplication",
+        "description": "Fast, lightweight, 100% local Path of Exile 2 price check overlay and Currency Exchange companion for Windows. No Overwolf, no ads, open source.",
+        "url": "https://kariamoss.github.io/poe2-pricecheck/",
+        "downloadUrl": "https://github.com/kariamoss/poe2-pricecheck/releases/latest",
+        "image": "https://kariamoss.github.io/poe2-pricecheck/assets/social-preview.jpg",
+        "softwareRequirements": "Windows 10/11 (x64), Path of Exile 2 in Windowed Fullscreen or Windowed mode with English client language",
+        "inLanguage": ["en", "fr"],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "100% local Path of Exile 2 price check overlay without Overwolf",
+          "Meta-calibrated auto-filters, anti price-fixer pricing, competitor inspection, and Recombinator analyzer",
+          "Instant Currency Card and 2-step Currency Exchange router for Alva and Ange",
+          "Live orderbook OCR analysis with stock wall detection and three order strategies",
+          "Endgame helpers for Waystones, Precursor Tablets, Sanctum Relics, Ritual Tribute, and The Well of Souls",
+          "English and French overlay interface with 1-click signed in-app updates"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is it safe? Does it violate Grinding Gear Games' Terms of Service?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "PoE2 Pricecheck is 100% local, open source, and contains no ads, telemetry, or third-party account requirements. It only reads your clipboard or a local screen region via Windows OCR when you press an explicit hotkey, never modifies game memory or files, never automates gameplay inputs, and strictly respects official Path of Exile Trade2 API rate limits with a 90-second cache."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why does it not use Overwolf?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Overwolf adds background services, ads, and unnecessary memory overhead. PoE2 Pricecheck is built directly with Tauri v2 as a lightweight native Windows desktop overlay that uses minimal resources and automatically enters standby mode whenever Path of Exile 2 is closed."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why does Windows SmartScreen show a warning on the first install?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Because this free open-source tool is not signed with a paid commercial Authenticode certificate, Windows may display \"Windows protected your PC\" the first time you run the installer. Click More info, then Run anyway. Afterwards, 1-click in-app updates are cryptographically signed and verified automatically without reinstalling."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What are the system and in-game requirements?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "You need Windows 10 or Windows 11 (64-bit) with Path of Exile 2 running in Windowed Fullscreen or Windowed mode so the overlay can appear on top of the game. The PoE2 game client language must be set to English for item parsing; the overlay interface itself supports both English and French."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Do I need to configure a POESESSID?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No, POESESSID is completely optional. Currency pricing and Currency Exchange views work with zero Trade2 queries, and equipment searches work without authentication. Adding your POESESSID in Settings only grants higher official Trade2 rate limits during heavy price-checking sessions; it is stored locally on your PC and sent solely to pathofexile.com."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="./assets/icon.png" alt="" width="30" height="30" />
+        <span class="brand-name">PoE2 Pricecheck</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#shortcuts" data-i18n="navShortcuts">Shortcuts</a>
+        <a href="#faq" data-i18n="navFaq">FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+          <span class="lang-sep" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-lang="fr" aria-pressed="false">FR</button>
+        </div>
+        <a class="btn btn-header-gh" href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.91-2.78.62-3.37-1.2-3.37-1.2-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.9 1.56 2.35 1.11 2.92.85.09-.66.35-1.11.63-1.36-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.81 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section id="top" class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title" data-i18n="heroTitle">Fast, 100% Local Price Check Overlay for Path of Exile 2</h1>
+          <p class="hero-subtitle" data-i18n="heroSubtitle">Native Windows overlay with meta-calibrated item filters, instant currency pricing, 2-step Alva/Ange routing, and live orderbook OCR — built with Tauri v2, zero bloat, and automatic sleep when PoE2 closes.</p>
+
+          <ul class="trust-badges" aria-label="Highlights">
+            <li data-i18n="badgeNoOverwolf">No Overwolf</li>
+            <li data-i18n="badgeLocal">100% Local</li>
+            <li data-i18n="badgeOpenSource">Open Source</li>
+            <li data-i18n="badgeUpdates">1-Click Updates</li>
+          </ul>
+
+          <div class="hero-cta-group">
+            <div class="download-stack">
+              <a id="download-btn" class="btn btn-primary" href="https://github.com/kariamoss/poe2-pricecheck/releases/latest">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+                <span data-i18n="downloadCta">Download for Windows</span>
+              </a>
+              <p id="release-meta" class="release-meta" aria-live="polite" data-i18n="releaseMetaFallback">Windows 10/11 (x64) · Latest GitHub Release</p>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4.5 1.4-4.5-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+              <span data-i18n="githubCta">View on GitHub</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <figure class="shot-frame shot-hero">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="In-game rare bow price check with meta-calibrated filters and market tier grouping" data-caption-fr="Price-check d'arc rare en jeu avec filtres calibrés sur la méta et paliers de marché" aria-label="Enlarge overlay preview screenshot">
+              <img
+                src="./assets/preview.jpg"
+                data-src-en="./assets/preview.jpg"
+                data-src-fr="./assets/fr/preview.jpg"
+                alt="PoE2 Pricecheck overlay showing a live price check for a rare Artillery Bow in Path of Exile 2"
+                data-alt-en="PoE2 Pricecheck overlay showing a live price check for a rare Artillery Bow in Path of Exile 2"
+                data-alt-fr="Overlay PoE2 Pricecheck affichant le price-check en direct d'un arc rare dans Path of Exile 2"
+                width="738"
+                height="1078"
+                loading="eager"
+                decoding="async"
+              />
+              <span class="shot-zoom-hint" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </button>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider" aria-hidden="true"></div>
+
+    <!-- Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="featuresTitle">Built for how Path of Exile 2 actually trades</h2>
+          <p class="section-desc" data-i18n="featuresDesc">Every view stays compact, legible, and grounded in real GGG market data — respecting API quotas with a 90-second cache and zero background noise.</p>
+        </div>
+
+        <!-- Feature 1 -->
+        <article class="feature-block feature-wide-split">
+          <div class="feature-copy">
+            <div class="feature-heading-row">
+              <h3 class="feature-title" data-i18n="f1Title">Equipment, Uniques &amp; Crafting</h3>
+              <kbd class="hotkey">Alt + E</kbd>
+            </div>
+            <p class="feature-lead" data-i18n="f1Lead">Price-check rares, uniques, jewels, flasks, and crafting bases in one keypress with transparent filters tailored to the active league meta.</p>
+            <ul class="feature-points">
+              <li data-i18n="f1p1">Meta-calibrated auto-filters fold contributing mods into unified stats (pDPS, total life, elemental resistance) and update automatically without reinstalling.</li>
+              <li data-i18n="f1p2">Anti price-fixer floor estimation displays the actual listing currency (Exalted, Chaos, Divine, Alchemy), confidence score, 1-click ~price copy, and direct Trade2 link.</li>
+              <li data-i18n="f1p3">Full competitor item tooltip inspection, roll tightening presets (Exact to -15%), base/iLvl/Empty Prefix &amp; Suffix craft filters, and a built-in Recombinator analyzer comparing two items from recent history.</li>
+            </ul>
+          </div>
+          <figure class="shot-frame feature-media-wide">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Equipment price check alongside the native PoE2 item tooltip in-game" data-caption-fr="Price-check d'équipement affiché à côté de l'infobulle native PoE2 en jeu" aria-label="Enlarge equipment price check screenshot">
+              <img
+                src="./assets/preview-ingame.jpg"
+                alt="PoE2 Pricecheck rare quiver estimate positioned next to the native Path of Exile 2 tooltip"
+                data-alt-en="PoE2 Pricecheck rare quiver estimate positioned next to the native Path of Exile 2 tooltip"
+                data-alt-fr="Estimation d'un carquois rare PoE2 Pricecheck à côté de l'infobulle Path of Exile 2"
+                width="1539"
+                height="1021"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="shot-zoom-hint" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </button>
+          </figure>
+        </article>
+
+        <div class="divider divider-subtle" aria-hidden="true"></div>
+
+        <!-- Feature 2 -->
+        <article class="feature-block feature-stacked">
+          <div class="feature-copy feature-copy-centered">
+            <div class="feature-heading-row feature-heading-centered">
+              <h3 class="feature-title" data-i18n="f2Title">Currency Card &amp; 2-Step Exchange</h3>
+              <kbd class="hotkey">Alt + C</kbd>
+            </div>
+            <p class="feature-lead" data-i18n="f2Lead">Instant currency valuation with zero Trade2 quota usage, paired with a dedicated Alva/Ange exchange router that finds cheaper 2-step conversions including Gold fees.</p>
+            <ul class="feature-points feature-points-inline">
+              <li data-i18n="f2p1"><strong>Currency Card (Alt + E):</strong> unit and stack value, 7-day trend vs Divine (or vs Exalt and Mirror for Divine Orbs), league-cycle alerts, and Exalt / Chaos / Divine comparator.</li>
+              <li data-i18n="f2p2"><strong>Trades:</strong> compares direct swaps against 2-step routes (Step 1 / Step 2 integer quantities) with real Gold fee estimates.</li>
+              <li data-i18n="f2p3"><strong>Market &amp; Buy / Sell:</strong> ranks liquid stores of value by budget tier and surfaces the widest hourly spreads.</li>
+            </ul>
+          </div>
+          <div class="dual-shots">
+            <figure class="shot-frame">
+              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Instant Currency Card showing Vaal Orb ratio, 7-day trend vs Divine, and Gold cost" data-caption-fr="Fiche Currency instantanée : ratio Vaal Orb, courbe 7j face à la Divine et coût en Gold" aria-label="Enlarge Currency Card screenshot">
+                <img
+                  src="./assets/currency-card.jpg"
+                  data-src-en="./assets/currency-card.jpg"
+                  data-src-fr="./assets/fr/currency-card.jpg"
+                  alt="PoE2 Pricecheck instant Currency Card for Vaal Orb with 7-day trend and Gold comparator"
+                  data-alt-en="PoE2 Pricecheck instant Currency Card for Vaal Orb with 7-day trend and Gold comparator"
+                  data-alt-fr="Fiche Currency instantanée PoE2 Pricecheck pour Vaal Orb avec tendance 7j et comparateur Gold"
+                  width="848"
+                  height="716"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <span class="shot-zoom-hint" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                </span>
+              </button>
+              <figcaption data-i18n="f2cap1">Instant Currency Card — Alt + E</figcaption>
+            </figure>
+
+            <figure class="shot-frame">
+              <button type="button" class="shot-trigger" data-lightbox data-caption-en="Currency Exchange companion comparing Direct vs 2-step Via Chaos routes" data-caption-fr="Compagnon Currency Exchange comparant l'échange direct et la route en 2 étapes via Chaos" aria-label="Enlarge Currency Exchange screenshot">
+                <img
+                  src="./assets/currency-exchange.jpg"
+                  data-src-en="./assets/currency-exchange.jpg"
+                  data-src-fr="./assets/fr/currency-exchange.jpg"
+                  alt="PoE2 Currency Exchange companion showing a profitable 2-step trade route via Chaos Orb"
+                  data-alt-en="PoE2 Currency Exchange companion showing a profitable 2-step trade route via Chaos Orb"
+                  data-alt-fr="Compagnon Currency Exchange affichant un échange rentable en 2 étapes via Chaos Orb"
+                  width="733"
+                  height="634"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <span class="shot-zoom-hint" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                </span>
+              </button>
+              <figcaption data-i18n="f2cap2">2-Step Exchange Router — Alt + C</figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <div class="divider divider-subtle" aria-hidden="true"></div>
+
+        <!-- Feature 3 -->
+        <article class="feature-block feature-reverse">
+          <figure class="shot-frame feature-media-square">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="Live orderbook OCR analysis positioned neatly beside the Alva/Ange exchange panel" data-caption-fr="Analyse OCR du carnet d'ordres en direct placée à côté de la fenêtre Alva/Ange" aria-label="Enlarge Live Orderbook Offers screenshot">
+              <img
+                src="./assets/live-offers.jpg"
+                data-src-en="./assets/live-offers.jpg"
+                data-src-fr="./assets/fr/offres-live.jpg"
+                alt="PoE2 Pricecheck Live Offers analysis reading Available and Competing Trades with wall detection"
+                data-alt-en="PoE2 Pricecheck Live Offers analysis reading Available and Competing Trades with wall detection"
+                data-alt-fr="Analyse des Offres Live PoE2 lisant Available et Competing Trades avec détection des murs"
+                width="851"
+                height="933"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="shot-zoom-hint" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </button>
+          </figure>
+
+          <div class="feature-copy">
+            <div class="feature-heading-row">
+              <h3 class="feature-title" data-i18n="f3Title">Live Orderbook Offers at Alva / Ange</h3>
+              <kbd class="hotkey" data-i18n="hotkeyHold">Hold Alt + E</kbd>
+            </div>
+            <p class="feature-lead" data-i18n="f3Lead">Hover Market Ratio, hold Alt, and press E to read the live Available / Competing Trades panel locally via Windows OCR — docked beside the exchange window so every input stays visible.</p>
+            <p class="feature-note" data-i18n="f3Note">Calculates the true top-of-book gap (ignoring misleading extreme offers) and flags major stock walls automatically.</p>
+
+            <div class="strategies" role="list">
+              <div class="strategy-item" role="listitem">
+                <div class="strategy-head">
+                  <span class="strategy-name" data-i18n="s1Name">Instant Buy</span>
+                  <span class="strategy-tag" data-i18n="s1Tag">Fastest</span>
+                </div>
+                <p data-i18n="s1Desc">Fills immediately at the best available ratio with live slippage simulation for your quantity.</p>
+              </div>
+              <div class="strategy-item strategy-advised" role="listitem">
+                <div class="strategy-head">
+                  <span class="strategy-name" data-i18n="s2Name">Short-term Order</span>
+                  <span class="strategy-tag strategy-tag-gold" data-i18n="s2Tag">Balanced</span>
+                </div>
+                <p data-i18n="s2Desc">Skips negligible micro-offers at the top to jump directly ahead of the real competing queue.</p>
+              </div>
+              <div class="strategy-item" role="listitem">
+                <div class="strategy-head">
+                  <span class="strategy-name" data-i18n="s3Name">Long-term Order</span>
+                  <span class="strategy-tag" data-i18n="s3Tag">Max savings</span>
+                </div>
+                <p data-i18n="s3Desc">Places your order right in front of the main stock wall while you run maps.</p>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <div class="divider divider-subtle" aria-hidden="true"></div>
+
+        <!-- Feature 4 -->
+        <article class="feature-block feature-stacked">
+          <div class="feature-copy feature-copy-centered">
+            <div class="feature-heading-row feature-heading-centered">
+              <h3 class="feature-title" data-i18n="f4Title">Endgame Helpers: Waystones, Ritual &amp; The Well of Souls</h3>
+            </div>
+            <p class="feature-lead" data-i18n="f4Lead">Dedicated scoring and local OCR tooling for late-game Path of Exile 2 mechanics where quick decisions matter most.</p>
+            <ul class="feature-points feature-points-inline">
+              <li data-i18n="f4p1"><strong>Waystones, Tablets, Relics &amp; Charms:</strong> dedicated filters covering Tier, Corrupted, Pack Size, Rarity, and Revives.</li>
+              <li data-i18n="f4p2"><strong>Ritual Tribute Analyzer:</strong> instant valuation of Omens, keys, and stacks with 0 Trade2 queries, ex / 1,000 Tribute ratio, verdict, and Defer cost (Patient Devotion supported).</li>
+              <li data-i18n="f4p3"><strong>The Well of Souls:</strong> local OCR reads all 3 Desecrated choices, ranks them by meta weight and synergy, and runs on-demand simulated price checks.</li>
+            </ul>
+          </div>
+          <figure class="shot-frame feature-media-full">
+            <button type="button" class="shot-trigger" data-lightbox data-caption-en="The Well of Souls local OCR ranking 3 Desecrated choices on a quiver with simulated pricing" data-caption-fr="OCR local du Puits des Âmes classant les 3 choix Desecrated avec estimation de prix simulée" aria-label="Enlarge Well of Souls and Endgame Tools screenshot">
+              <img
+                src="./assets/endgame-tools.jpg"
+                data-src-en="./assets/endgame-tools.jpg"
+                data-src-fr="./assets/fr/endgame-tools.jpg"
+                alt="PoE2 Pricecheck ranking three Desecrated choices from The Well of Souls using local Windows OCR"
+                data-alt-en="PoE2 Pricecheck ranking three Desecrated choices from The Well of Souls using local Windows OCR"
+                data-alt-fr="PoE2 Pricecheck classant trois choix Desecrated du Puits des Âmes par OCR local Windows"
+                width="1593"
+                height="1170"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="shot-zoom-hint" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </button>
+          </figure>
+        </article>
+      </div>
+    </section>
+
+    <div class="divider" aria-hidden="true"></div>
+
+    <!-- Quick Start & Shortcuts -->
+    <section id="shortcuts" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="quickTitle">Quick Start &amp; In-Game Shortcuts</h2>
+          <p class="section-desc" data-i18n="quickDesc">Run Path of Exile 2 in Windowed Fullscreen (or Windowed) mode with the game client language set to English. The overlay interface switches freely between English and French.</p>
+        </div>
+
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-index" aria-hidden="true">1</span>
+            <h3 data-i18n="step1Title">Download the installer</h3>
+            <p data-i18n="step1Desc">Grab the latest Windows x64 NSIS setup (.exe) directly from the download button above or GitHub Releases. No Overwolf or admin rights needed.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-index" aria-hidden="true">2</span>
+            <h3 data-i18n="step2Title">Launch alongside PoE2</h3>
+            <p data-i18n="step2Desc">Start PoE2 Pricecheck once. It sleeps automatically whenever the game is closed and stays ready in the Windows system tray.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-index" aria-hidden="true">3</span>
+            <h3 data-i18n="step3Title">Hover &amp; press a hotkey</h3>
+            <p data-i18n="step3Desc">Point at any item, currency stack, Ritual reward, or Well of Souls prompt and press Alt + E. Future updates install in 1 click inside Settings.</p>
+          </li>
+        </ol>
+
+        <div class="table-wrap">
+          <table class="shortcuts-table">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="thAction">Action</th>
+                <th scope="col" data-i18n="thContext">Context</th>
+                <th scope="col" data-i18n="thHotkey">Hotkey</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="sc1Action">Price check item, currency, Ritual, or Well of Souls</td>
+                <td class="cell-muted" data-i18n="sc1Ctx">Hover item in inventory, stash, Ritual, or Desecrated panel</td>
+                <td class="cell-key"><kbd class="hotkey">Alt + E</kbd></td>
+              </tr>
+              <tr>
+                <td data-i18n="sc2Action">Analyze live orderbook offers</td>
+                <td class="cell-muted" data-i18n="sc2Ctx">Hover Market Ratio inside Alva / Ange Currency Exchange</td>
+                <td class="cell-key"><kbd class="hotkey" data-i18n="hotkeyHold">Hold Alt + E</kbd></td>
+              </tr>
+              <tr>
+                <td data-i18n="sc3Action">Open Currency Exchange companion</td>
+                <td class="cell-muted" data-i18n="sc3Ctx">Anytime while Path of Exile 2 is focused</td>
+                <td class="cell-key"><kbd class="hotkey">Alt + C</kbd></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider" aria-hidden="true"></div>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+      <div class="container faq-container">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="faqTitle">Frequently Asked Questions</h2>
+          <p class="section-desc" data-i18n="faqDesc">Everything to know about safety, Overwolf, SmartScreen, and optional Trade2 settings before installing.</p>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="q1">Is it safe? Does it violate Grinding Gear Games' Terms of Service?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </summary>
+            <div class="faq-answer">
+              <p data-i18n="a1">PoE2 Pricecheck is 100% local, open source, and contains no ads, telemetry, or third-party account requirements. It only reads your clipboard or a local screen region via Windows OCR when you press an explicit hotkey, never modifies game memory or files, never automates gameplay inputs, and strictly respects official Path of Exile Trade2 API rate limits with a 90-second cache.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="q2">Why does it not use Overwolf?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </summary>
+            <div class="faq-answer">
+              <p data-i18n="a2">Overwolf adds background services, ads, and unnecessary memory overhead. PoE2 Pricecheck is built directly with Tauri v2 as a lightweight native Windows desktop overlay that uses minimal resources and automatically enters standby mode whenever Path of Exile 2 is closed.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="q3">Why does Windows SmartScreen show a warning on the first install?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </summary>
+            <div class="faq-answer">
+              <p data-i18n="a3">Because this free open-source tool is not signed with a paid commercial Authenticode certificate, Windows may display "Windows protected your PC" the first time you run the installer. Click More info, then Run anyway. Afterwards, 1-click in-app updates are cryptographically signed and verified automatically without reinstalling.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="q4">What are the system and in-game requirements?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </summary>
+            <div class="faq-answer">
+              <p data-i18n="a4">You need Windows 10 or Windows 11 (64-bit) with Path of Exile 2 running in Windowed Fullscreen or Windowed mode so the overlay can appear on top of the game. The PoE2 game client language must be set to English for item parsing; the overlay interface itself supports both English and French.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="q5">Do I need to configure a POESESSID?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </summary>
+            <div class="faq-answer">
+              <p data-i18n="a5">No, POESESSID is completely optional. Currency pricing and Currency Exchange views work with zero Trade2 queries, and equipment searches work without authentication. Adding your POESESSID in Settings only grants higher official Trade2 rate limits during heavy price-checking sessions; it is stored locally on your PC and sent solely to pathofexile.com.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/icon.png" alt="" width="24" height="24" loading="lazy" />
+        <span>PoE2 Pricecheck</span>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/kariamoss/poe2-pricecheck/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="footerReleases">Releases</a>
+        <a href="https://github.com/kariamoss/poe2-pricecheck" target="_blank" rel="noopener noreferrer" data-i18n="footerSource">Source code</a>
+        <a href="https://github.com/kariamoss/poe2-pricecheck/issues" target="_blank" rel="noopener noreferrer" data-i18n="footerBug">Report a bug</a>
+      </nav>
+
+      <p class="footer-legal" data-i18n="footerLegal">Not affiliated with or endorsed by Grinding Gear Games.</p>
+    </div>
+  </footer>
+
+  <!-- Fullscreen Lightbox -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" hidden>
+    <div class="lightbox-backdrop" data-lightbox-close></div>
+    <div class="lightbox-panel">
+      <button type="button" class="lightbox-close" data-lightbox-close aria-label="Close preview">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+      <div id="lightbox-media" class="lightbox-media"></div>
+      <p id="lightbox-caption" class="lightbox-caption"></p>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

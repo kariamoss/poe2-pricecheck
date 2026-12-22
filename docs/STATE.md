@@ -977,3 +977,56 @@ npm run dev:overlay
 - **Tests & vérifications** :
   - Nouveaux tests unitaires : `apps/overlay/test/update-service.test.ts` (`7` tests) et `apps/overlay/test/generate-updater-manifest.test.ts` (`3` tests).
   - `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `271/271` (`34/34` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `38/38` OK (0 warning).
+
+### Support bilingue Anglais / Français (`en` / `fr`) avec détection auto (Terminée)
+- **Système i18n typé sans dépendance & persistance** (`apps/overlay/src/i18n/`, `apps/overlay/src/services/user-settings.ts`, `apps/overlay/src-tauri/src/settings.rs`) :
+  - Ajout du réglage `language: 'auto' | 'en' | 'fr'` (défaut `'auto'`) fusionné proprement avec les anciens fichiers `user-settings.json` côté TS et Rust (`#[serde(default = "default_language")]` avec préservation de `extra`).
+  - `resolveLocale(setting, navigatorLang?)` : `fr*` -> `'fr'`, tout le reste -> `'en'` par défaut.
+  - Dictionnaires strictement typés `en.ts` et `fr.ts` (`Record<TranslationKey, string>`), interpolation `{param}`, helpers de formatage compacts (`1.2k`, `3.4M`, `2.5Mg`, `3h`, `7d` / `7j`), et contexte React léger `I18nProvider` / `useI18n()` pour bascule à chaud sans redémarrer l'overlay.
+  - Aucun glyphe absent de Fontin (`>=`/`<=`/`x`/`->` utilisés à la place) ni emoji système dans les dictionnaires.
+- **Localisation de `packages/core/`** (`packages/core/src/i18n.ts` + modules `pricing/`, `scoring/`, `parser/`, `trade/`) :
+  - Export de `CoreLocale`, `DEFAULT_CORE_LOCALE = 'en'` et `getLiquidityLabel` en pur TypeScript (`tsconfig.pure.json`, `types: []` intact).
+  - Paramètre optionnel `locale: 'en' | 'fr' = 'en'` propagé sur `currency-priors`, `currency-advisor`, `currency-router`, `orderbook-ocr`, `ritual`, `affix-summary`, `price-estimator`, `search-ladder`, `well-of-souls` et `recombinator` sans casser les signatures existantes ; messages par défaut de `InvalidPoE2ItemError` et `query-builder` / `synergy` passés en anglais.
+- **Traduction complète de l'interface overlay & Tray Rust** (`apps/overlay/src/`, `apps/overlay/src-tauri/src/lib.rs`) :
+  - Tous les écrans et composants traduits via `t(...)` (`HomeReadyCard`, `HeaderBar`, `FooterBar`, `OnboardingCard`, `UpdateBanner`, `CurrencyConverterPopover`, `CurrencyQuickSearch`, `EstimateBanner`, `ItemFilterCard`, `MarketListings`, `ListingInspector`, `RitualFavourBanner`, `WellOfSoulsPanel`, `CurrencyCard`, `CurrencyExchangePanel`, `OrderbookCard`, `RecombinatorPanel`, `SettingsDrawer`, `InspectorWindowApp`, `App.tsx`).
+  - Sélecteur **Language / Langue** (`Auto` | `English` | `Français`) placé tout en haut de `SettingsDrawer` avec effet et persistance immédiats, synchronisant à chaud `pricecheckService`, `UpdateService`, la fenêtre d'inspection et les libellés du menu Tray Rust via la commande Tauri `set_tray_locale`.
+- **Tests & vérifications** :
+  - Nouveaux tests : `apps/overlay/src/i18n/__tests__/i18n.test.ts` (`7` tests : parité stricte clés/`{placeholders}`, absence de glyphes Fontin interdits et d'émojis, `resolveLocale`, formatters) et `packages/core/test/i18n-core.test.ts` (`5` tests : zéro fuite française en mode `en`, bascule `fr` vérifiée).
+  - `vitest.config.ts` étendu pour inclure `apps/*/src/**/__tests__/**/*.test.ts`.
+  - Tests existants mis à jour pour passer `'fr'` explicitement lorsqu'ils vérifient des chaînes françaises (`filter-state`, `item-comparison`, `rate-limit-display`, `update-service`, `orderbook-ocr`, `recombinator`, etc.).
+  - `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `283/283` (`36/36` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `38/38` OK.
+
+### Échelle UI v2 (`115%` promu en `100%`), étalon `Divine Orb` & refonte des 3 stratégies `Offres Live` (Terminée)
+- **Nouvelle échelle de base `1.15x` & migration douce `uiScaleVersion: 2`** (`apps/overlay/src/styles.css`, `services/user-settings.ts`, `SettingsDrawer.tsx`, `App.tsx`, `InspectorWindowApp.tsx`, `src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs`, `src-tauri/src/settings.rs`) :
+  - Police racine portée de `14px` à `16.1px` (`calc(16.1px * var(--ui-scale))`) afin que le défaut `100%` reproduise exactement l'ancien rendu `115%`.
+  - Fenêtre principale portée à `600x700` (inspecteur `442x480`, borne max `640px` à `130%`) pour éviter tout débordement horizontal ou scrollbar parasite au nouveau défaut.
+  - Paliers `Settings / Réglages` alignés sur `85%`, `100%` (défaut), `115%`, `130%`.
+  - Migration unique automatique si `uiScaleVersion < 2` : `1.15 -> 1`, `1.3 -> 1.15`, `0.9 -> 0.85`, `1 -> 1`, persistée dans `user-settings.json` dès le chargement (`uiScaleVersion: 2`).
+- **Traitement dédié de la `Divine Orb` en étalon du marché** (`packages/core/src/pricing/currency-advisor.ts`, `apps/overlay/src/components/CurrencyCard.tsx`, `styles.css`, `i18n/`) :
+  - Suppression définitive de `Stable vs Div` et `+0.0% 7d vs Div` sur la fiche de la `Divine Orb` (`delta7dVsDiv: null`, `relativeSeries: []`).
+  - Utilisation de la vraie courbe 7j en Exalted Orbs (`sparkline` brute `poe.ninja`) pour la sparkline SVG et le delta sous la courbe (`7j vs Ex` / `7d vs Ex`).
+  - Calcul complémentaire du pouvoir d'achat 7j de la Divine face au **Mirror of Kalandra** (fallback **Hinekora's Lock** si indisponible) par inversion de la variation 7j du Mirror en Divines.
+  - Bandeau dédié doré `REF` : FR `Étalon du marché` · `Référence liquide : <deltaEx> vs Exalt · <deltaMirror> vs Mirror (7j)` / EN `Market benchmark` · `Liquid benchmark: <deltaEx> vs Exalt · <deltaMirror> vs Mirror (7d)` (partie Mirror omise si indisponible).
+- **Refonte des 3 stratégies `Offres Live` avec saut de poussière & ancrage sur mur** (`packages/core/src/pricing/orderbook-ocr.ts`, `apps/overlay/src/components/OrderbookCard.tsx`, `styles.css`, `i18n/`) :
+  - Remplacement de `Rapide / Balanced` par 3 cartes ordonnées du plus rapide au plus lent : **Achat direct** (`instant`), **Offre court terme** (`short`) et **Offre long terme** (`long`).
+  - Saut des mini-offres en tête de `COMPETING` (`findShortTermAnchor`) : ignore un palier de tête si un palier non-queue subsiste derrière, le stock cumulé ignoré est `<= 4%` du total non-queue, le stock est `<= 25` u (ou `< wantQty`), et (si `wantUnitExalted` est connu) la valeur totale du palier est `< 50 ex`. Expose `skippedDustStock` (affiché `Ignore {n} u en tête` / `Skips {n} u dust`) et recalcule `spreadPct` et la recommandation globale sur `shortTermAnchor`.
+  - Ancrage `Offre long terme` (`findLongTermAnchor`) sur le premier mur détecté (ou le plus gros palier `>= 25%` du stock non-queue) strictement après `shortTermAnchor`, actif uniquement si son économie dépasse d'au moins `+2.0%` l'`Offre court terme` (sinon `Pas de mur plus rentable plus bas` / `No better wall deeper in queue`). Affiche `Derrière {ahead} u · devant {wall} u` / `Behind {ahead} u · ahead of {wall} u`.
+  - Élargissement de `findIntegerOrderInBand` (passe secondaire `h = 26..120` si `1..25` ne trouve rien) pour couvrir les paliers profonds serrés (`1.96:1..2:1`).
+- **Tests & vérifications** :
+  - `packages/core/test/orderbook-ocr.test.ts` (`17` tests : scénarios réels `Exalted <-> Vaal Orb`, `Exalted <-> Blacksmith's Whetstone`, `Omen of Sanctification <-> Chaos`).
+  - `packages/core/test/currency-advisor.test.ts` (`21` tests : étalon `Divine Orb` vs Exalt, Mirror, fallback `Hinekora's Lock`, et sans courbe Mirror/Lock).
+  - `apps/overlay/test/user-settings.test.ts` (`9` tests : migration unique `uiScaleVersion: 2`).
+  - `packages/core/test/i18n-core.test.ts` (`5` tests) et `apps/overlay/src/i18n/__tests__/i18n.test.ts` (`7` tests : parité stricte `en.ts`/`fr.ts`, zéro glyphe interdit Fontin/emoji).
+  - `npm run build:core` OK, `npm run typecheck` OK (`tsconfig.pure.json` intact), `npm test` `286/286` (`36/36` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `38/38` OK (0 warning).
+
+### Page vitrine statique GitHub Pages & SEO (`site/` + `.github/workflows/pages.yml`) (Terminée)
+- **URL cible GitHub Pages** : `https://kariamoss.github.io/poe2-pricecheck/` (sans exposer `docs/`).
+- **Vitrine statique légère** (`site/index.html`, `site/styles.css`, `site/app.js`) :
+  - Palette sombre/or alignée sur l'overlay (`#0b0a09`, `#dfcf99`, `#c8a253`, accent `#69c779`), polices `Cinzel` + `Inter`, responsive desktop/mobile, zéro dépendance lourde.
+  - En-tête fixe sobre (`icon.png`, ancres `Features` / `Shortcuts` / `FAQ`, sélecteur `EN / FR` avec bascule de textes et captures `./assets/fr/...`, bouton `GitHub`).
+  - Hero avec bouton principal `Download for Windows` (fallback vers `releases/latest`, résolution dynamique de l'asset `_x64-setup.exe` via API GitHub mise en cache `sessionStorage` 15 min + affichage version/taille).
+  - 4 blocs de fonctionnalités illustrés avec les captures réelles (`preview-ingame.jpg`, `currency-card.jpg`, `currency-exchange.jpg`, `live-offers.jpg`, `endgame-tools.jpg`), lightbox plein écran (`Esc` / clic extérieur), Quick Start (3 étapes), tableau des raccourcis et FAQ native `<details>`.
+- **SEO & déploiement CI** (`site/robots.txt`, `site/sitemap.xml`, `.github/workflows/pages.yml`) :
+  - Balises `<title>`, `<meta name="description">`, `canonical`, Open Graph / Twitter Card (`social-preview.jpg` `1280×640`), favicon (`./assets/icon.png`), JSON-LD `SoftwareApplication` + `FAQPage` aligné mot pour mot sur la FAQ anglaise visible.
+  - Workflow GitHub Pages assemblant `_site/` (`site/*` + `assets/` + `.nojekyll`) avec permissions minimales (`contents: read`, `pages: write`, `id-token: write`) et déploiement sur push `main` (`site/**`, `assets/**`, `.github/workflows/pages.yml`) + `workflow_dispatch`.
+- **Vérifications** : `12/12` chemins `./assets/...` présents, parité EN/FR (`80/80` clés) et JSON-LD/HTML FAQ (`5/5`), `site/app.js` syntaxe OK, `site/sitemap.xml` XML valide, `npm run typecheck` OK, `npm test` `286/286` (`36/36` fichiers) OK. Aucune modification dans `packages/core` ni `apps/overlay`.
