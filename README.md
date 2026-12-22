@@ -10,7 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kariamoss/poe2-pricecheck/releases/latest"><strong>Download for Windows</strong></a>
+  <a href="https://kariamoss.github.io/poe2-pricecheck/"><strong>Website &amp; Download</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/kariamoss/poe2-pricecheck/releases/latest">Releases</a>
   &nbsp;·&nbsp;
   <a href="./README.fr.md">Version française</a>
 </p>
