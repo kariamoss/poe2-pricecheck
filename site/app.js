@@ -282,6 +282,14 @@
     }
   }
 
+  function detectBrowserLanguage() {
+    const preferred =
+      Array.isArray(window.navigator.languages) && window.navigator.languages.length > 0
+        ? window.navigator.languages[0]
+        : window.navigator.language;
+    return typeof preferred === 'string' && preferred.toLowerCase().startsWith('fr') ? 'fr' : 'en';
+  }
+
   function initLanguageSwitcher() {
     document.querySelectorAll('.lang-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -290,13 +298,19 @@
       });
     });
 
+    let saved = null;
     try {
-      const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
-      if (saved === 'fr') {
-        applyLanguage('fr', false);
-      }
+      saved = window.localStorage.getItem(LANG_STORAGE_KEY);
     } catch {
-      // Keep default EN.
+      saved = null;
+    }
+
+    if (saved === 'fr') {
+      applyLanguage('fr', false);
+    } else if (saved === 'en') {
+      return;
+    } else if (detectBrowserLanguage() === 'fr') {
+      applyLanguage('fr', false);
     }
   }
 
