@@ -41,9 +41,8 @@
   * **Achat / Vente** : repère les meilleurs écarts horaires sur les paires liquides.
 
 <p align="center">
-  <img src="./assets/currency-card.jpg" alt="Fiche Currency instantanée" width="360" />
-  &nbsp;
-  <img src="./assets/currency-exchange.jpg" alt="Compagnon Currency Exchange en 2 étapes" width="360" />
+  <img src="./assets/currency-card.jpg" alt="Fiche Currency instantanée" width="49%" />
+  <img src="./assets/currency-exchange.jpg" alt="Compagnon Currency Exchange en 2 étapes" width="49%" />
 </p>
 
 ---
@@ -65,7 +64,7 @@ En maintenant `Alt` sur **Market Ratio** puis en appuyant sur `E`, l'overlay lit
 * ***The Well of Souls* / Puits des Âmes (`Alt + E`)** : lecture locale des 3 choix *Desecrated*, classement par poids méta, gains de stats (`+Vie`, `+eDPS`…) et estimation de prix simulée.
 
 <p align="center">
-  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="540" />
+  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="680" />
 </p>
 
 ---
