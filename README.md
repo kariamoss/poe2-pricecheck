@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/preview.jpg" alt="Price-check d'un équipement en jeu" width="520" />
+  <img src="./assets/preview.jpg" alt="Price-check d'un équipement en jeu" width="440" />
 </p>
 
 ---
@@ -41,9 +41,9 @@
   * **Achat / Vente** : repère les meilleurs écarts horaires sur les paires liquides.
 
 <p align="center">
-  <img src="./assets/currency-card.png" alt="Fiche Currency instantanée" width="420" />
+  <img src="./assets/currency-card.jpg" alt="Fiche Currency instantanée" width="360" />
   &nbsp;
-  <img src="./assets/currency-exchange.png" alt="Compagnon Currency Exchange en 2 étapes" width="420" />
+  <img src="./assets/currency-exchange.jpg" alt="Compagnon Currency Exchange en 2 étapes" width="360" />
 </p>
 
 ---
@@ -54,7 +54,7 @@ En maintenant `Alt` sur **Market Ratio** puis en appuyant sur `E`, l'overlay lit
 * **3 ordres prêts à saisir** : *Instantané*, *Devancer la file* (1er rang en attente) et *Compromis* (~50 % de l'écart), avec économie réelle et coût en Gold.
 
 <p align="center">
-  <img src="./assets/offres-live.jpg" alt="Lecture des Offres Live chez Ange" width="680" />
+  <img src="./assets/offres-live.jpg" alt="Lecture des Offres Live chez Ange" width="540" />
 </p>
 
 ---
@@ -65,7 +65,7 @@ En maintenant `Alt` sur **Market Ratio** puis en appuyant sur `E`, l'overlay lit
 * ***The Well of Souls* / Puits des Âmes (`Alt + E`)** : lecture locale des 3 choix *Desecrated*, classement par poids méta, gains de stats (`+Vie`, `+eDPS`…) et estimation de prix simulée.
 
 <p align="center">
-  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="680" />
+  <img src="./assets/endgame-tools.jpg" alt="Lecture des choix du Well of Souls" width="540" />
 </p>
 
 ---
