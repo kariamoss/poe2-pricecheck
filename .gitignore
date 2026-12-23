@@ -8,4 +8,6 @@ apps/overlay/src-tauri/target/
 apps/overlay/src-tauri/gen/
 social-preview.html
 _site/
+ocr-debug/
+audit-reports/
 
