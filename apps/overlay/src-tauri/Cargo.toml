@@ -1,6 +1,6 @@
 [package]
 name = "poe2-local-pricecheck-overlay"
-version = "1.8.0"
+version = "1.9.0"
 description = "Overlay Tauri v2 local pour le pricecheck Path of Exile 2"
 edition = "2021"
 

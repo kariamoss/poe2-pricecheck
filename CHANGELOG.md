@@ -2,6 +2,21 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.9.0
+
+### Améliorations
+- **Évaluation plus fiable des mods « (Local) », « (Armour) » et « (Jewellery) »** : les variantes locales et globales d'une même stat sont désormais distinguées selon la catégorie de l'objet (arme, armure, bouclier, focus, accessoire, joyau…), ce qui corrige les mauvaises correspondances sur les *Forgememarks*, les bottes, les bagues et les arcanes.
+- **Meilleure lecture des objets rares et uniques** : les collisions de stats non annotées par GGG (dégâts sortilègs, critique, emplacements de charme, attributs) sont résolues vers le bon stat selon l'arme ou l'objet examiné.
+- **Reliques Sanctum** : les mods au pluriel (« 2 additional Rooms are revealed… ») et les singularisations (« Has 2 Charm Slots ») sont maintenant reconnus correctement.
+- **Nouveaux types d'objets pris en charge** : les *Wombgift* (ornés ou non) sont classés et évalués comme il faut.
+- **Recherche rapide de devises affinée** : icônes et mise en page retravaillées pour une lecture plus rapide en jeu.
+- **Capture de debug OCR** : un outil permet d'enregistrer les captures d'écran analysées par l'OCR afin d'aider au support et d'améliorer la reconnaissance.
+
+### Corrections
+- **Comptage des emplacements d'affixes** : les plafonds de Paliers d'Affixe sont corrigés pour les Reliques, les Flasques et les Charmes (plus de compteurs faux sur les objets à 1 ou 2 mods).
+- **Reconnaissance OCR des devises** : la lecture des montants et des noms de devises dans les captures d'écran est plus robuste.
+- **Tests de non-régression** : des fixtures clipboard et OCR rejouent automatiquement les cas réels corrigés lors des prochaines versions.
+
 ## v1.8.0
 
 ### Nouveautés
