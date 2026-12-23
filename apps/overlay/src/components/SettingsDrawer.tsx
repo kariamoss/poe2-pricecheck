@@ -129,6 +129,7 @@ export function SettingsDrawer({
   const [showDetailedAffixBar, setShowDetailedAffixBar] = useState<boolean>(
     settings.showDetailedAffixBar,
   );
+  const [ocrDebug, setOcrDebug] = useState<boolean>(settings.ocrDebug ?? false);
   const [autostart, setAutostart] = useState<boolean>(initialAutostartEnabled);
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(initialOpenAdvanced);
@@ -272,6 +273,7 @@ export function SettingsDrawer({
       autoEstimateWellChoice1,
       ritualPatientDevotion,
       showDetailedAffixBar,
+      ocrDebug,
       hasCompletedOnboarding: settings.hasCompletedOnboarding,
       launchWithWindows: autostart,
     };
@@ -758,6 +760,19 @@ export function SettingsDrawer({
                         {weightsFeedback.message}
                       </div>
                     )}
+                  </div>
+
+                  <div className="setting-field">
+                    <label className="setting-toggle-row" htmlFor="set-ocr-debug">
+                      <input
+                        id="set-ocr-debug"
+                        type="checkbox"
+                        checked={ocrDebug}
+                        onChange={(e) => setOcrDebug(e.target.checked)}
+                      />
+                      <span>{t('settings.ocrDebugLabel')}</span>
+                    </label>
+                    <div className="setting-hint">{t('settings.ocrDebugHint')}</div>
                   </div>
                 </div>
               )}

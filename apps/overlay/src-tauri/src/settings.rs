@@ -87,6 +87,8 @@ pub struct PersistedUserSettings {
     pub auto_estimate_well_choice1: bool,
     pub ritual_patient_devotion: bool,
     pub show_detailed_affix_bar: bool,
+    #[serde(default)]
+    pub ocr_debug: bool,
     pub has_completed_onboarding: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dismissed_update_version: Option<String>,
@@ -121,6 +123,7 @@ impl Default for PersistedUserSettings {
             auto_estimate_well_choice1: true,
             ritual_patient_devotion: false,
             show_detailed_affix_bar: false,
+            ocr_debug: false,
             has_completed_onboarding: false,
             dismissed_update_version: None,
             price_hotkey: default_price_hotkey(),

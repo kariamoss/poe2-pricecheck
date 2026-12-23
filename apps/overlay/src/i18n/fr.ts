@@ -605,6 +605,9 @@ export const fr: Record<TranslationKey, string> = {
   'settings.detailedAffixLabel': 'Afficher le détail Préfixes / Suffixes',
   'settings.detailedAffixHint':
     "Affiche les scores de craft Préfixes et Suffixes au-dessus des affixes (sinon résumés en pastille dans l'en-tête).",
+  'settings.ocrDebugLabel': 'Debug OCR (sauver les captures)',
+  'settings.ocrDebugHint':
+    'Enregistre la fenêtre, les zones découpées, l’image annotée et le texte OCR brut dans ocr-debug/ (ou POE2_OCR_DEBUG=1).',
   'settings.ritualPatientLabel': 'Ritual : Patient Devotion (-50 % sur le report)',
   'settings.ritualPatientHint':
     'À activer si ce nœud est actif sur l’arbre Atlas : divise par deux le coût de report (Defer) estimé.',

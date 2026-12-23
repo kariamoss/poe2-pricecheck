@@ -62,6 +62,8 @@ export interface UserSettings {
   ritualPatientDevotion: boolean;
   /** Whether to show the full-width Prefix/Suffix balance bar above mods (off by default) */
   showDetailedAffixBar: boolean;
+  /** Whether to dump OCR debug artifacts into `ocr-debug/<timestamp>_<mode>/` (off by default) */
+  ocrDebug?: boolean;
   /** Whether the user has completed or bypassed the initial onboarding check */
   hasCompletedOnboarding: boolean;
   /** Release version whose top update banner was dismissed by the user (e.g. "1.4.0") */
@@ -89,6 +91,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   autoEstimateWellChoice1: true,
   ritualPatientDevotion: false,
   showDetailedAffixBar: false,
+  ocrDebug: false,
   hasCompletedOnboarding: false,
   priceHotkey: 'Alt+E',
   exchangeHotkey: 'Alt+C',
@@ -323,6 +326,11 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
       ? obj['showDetailedAffixBar']
       : DEFAULT_USER_SETTINGS.showDetailedAffixBar;
 
+  const ocrDebug =
+    typeof obj['ocrDebug'] === 'boolean'
+      ? obj['ocrDebug']
+      : DEFAULT_USER_SETTINGS.ocrDebug;
+
   const hasCompletedOnboarding =
     typeof obj['hasCompletedOnboarding'] === 'boolean'
       ? obj['hasCompletedOnboarding']
@@ -351,6 +359,7 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
     autoEstimateWellChoice1,
     ritualPatientDevotion,
     showDetailedAffixBar,
+    ocrDebug: ocrDebug ?? false,
     hasCompletedOnboarding,
     isPinned: isPinned ?? false,
   };

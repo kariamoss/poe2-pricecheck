@@ -1,4 +1,5 @@
 pub mod http;
+pub mod ocr_debug;
 pub mod ritual;
 pub mod settings;
 pub mod storage;
@@ -1636,6 +1637,37 @@ pub fn run() {
                                                 if scan_res.detected {
                                                     detected_well_rect = Some(well_rect);
                                                 }
+                                                let setting_debug = settings::resolve_settings_dir(&app_handle)
+                                                    .ok()
+                                                    .and_then(|d| settings::load_settings_with_migration(&d).ok())
+                                                    .is_some_and(|(s, _)| s.ocr_debug);
+                                                if ocr_debug::is_ocr_debug_enabled(setting_debug) {
+                                                    let win_bmp = ocr_debug::capture_poe2_rect_bgra(game_rect)
+                                                        .unwrap_or_else(|_| bmp.clone());
+                                                    let rel_rect = win32::WindowRect {
+                                                        left: well_ocr_rect.left - game_rect.left,
+                                                        top: well_ocr_rect.top - game_rect.top,
+                                                        right: well_ocr_rect.right - game_rect.left,
+                                                        bottom: well_ocr_rect.bottom - game_rect.top,
+                                                    };
+                                                    let zones = vec![ocr_debug::DebugCropZone {
+                                                        name: "well-ocr".to_string(),
+                                                        rect: rel_rect,
+                                                        color_rgb: [105, 200, 120],
+                                                        bitmap: bmp.clone(),
+                                                    }];
+                                                    let raw_dump = ocr_debug::format_ocr_lines_raw(&ocr_rects);
+                                                    let parsed_json = serde_json::to_value(&scan_res)
+                                                        .unwrap_or_else(|_| serde_json::json!({}));
+                                                    let _ = ocr_debug::dump_ocr_debug_bundle(
+                                                        std::path::Path::new("ocr-debug"),
+                                                        "well-of-souls",
+                                                        &win_bmp,
+                                                        &zones,
+                                                        &raw_dump,
+                                                        &parsed_json,
+                                                    );
+                                                }
                                                 if let Ok(mut guard) = app_handle
                                                     .state::<OverlayState>()
                                                     .pending_well_scan
@@ -1748,10 +1780,60 @@ pub fn run() {
                                                 capture_height: crop.height() as f64,
                                                 capture_origin_x: crop.left as f64,
                                                 capture_origin_y: crop.top as f64,
-                                                lines: rect_lines,
-                                                raw_text: joined,
-                                                debug_note,
+                                                lines: rect_lines.clone(),
+                                                raw_text: joined.clone(),
+                                                debug_note: debug_note.clone(),
                                             });
+                                            let setting_debug = settings::resolve_settings_dir(&app_handle)
+                                                .ok()
+                                                .and_then(|d| settings::load_settings_with_migration(&d).ok())
+                                                .is_some_and(|(s, _)| s.ocr_debug);
+                                            if ocr_debug::is_ocr_debug_enabled(setting_debug) {
+                                                let win_bmp = capture
+                                                    .game_rect
+                                                    .and_then(|gr| ocr_debug::capture_poe2_rect_bgra(gr).ok())
+                                                    .unwrap_or_else(|| bmp.clone());
+                                                let rel_rect = match capture.game_rect {
+                                                    Some(gr) => win32::WindowRect {
+                                                        left: crop.left - gr.left,
+                                                        top: crop.top - gr.top,
+                                                        right: crop.right - gr.left,
+                                                        bottom: crop.bottom - gr.top,
+                                                    },
+                                                    None => win32::WindowRect {
+                                                        left: 0,
+                                                        top: 0,
+                                                        right: bmp.width,
+                                                        bottom: bmp.height,
+                                                    },
+                                                };
+                                                let zones = vec![ocr_debug::DebugCropZone {
+                                                    name: "orderbook".to_string(),
+                                                    rect: rel_rect,
+                                                    color_rgb: [230, 185, 75],
+                                                    bitmap: bmp.clone(),
+                                                }];
+                                                let raw_dump = ocr_debug::format_ocr_lines_raw(&rect_lines);
+                                                let parsed_json = serde_json::json!({
+                                                    "mode": "live-offers",
+                                                    "cursorRelX": cursor_rel_x,
+                                                    "cursorRelY": cursor_rel_y,
+                                                    "crop": crop,
+                                                    "gameRect": capture.game_rect,
+                                                    "debugNote": debug_note,
+                                                    "lines": rect_lines,
+                                                });
+                                                if let Ok(dir) = ocr_debug::dump_ocr_debug_bundle(
+                                                    std::path::Path::new("ocr-debug"),
+                                                    "live-offers",
+                                                    &win_bmp,
+                                                    &zones,
+                                                    &raw_dump,
+                                                    &parsed_json,
+                                                ) {
+                                                    eprintln!("[CurrencyOCR] debug dump saved to {}", dir.display());
+                                                }
+                                            }
                                         }
                                     }
                                 }

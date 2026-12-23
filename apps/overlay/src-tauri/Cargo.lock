@@ -2709,6 +2709,7 @@ dependencies = [
 name = "poe2-local-pricecheck-overlay"
 version = "1.8.0"
 dependencies = [
+ "png",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

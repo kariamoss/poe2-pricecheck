@@ -589,6 +589,9 @@ export const en = {
   'settings.detailedAffixLabel': 'Show Prefix / Suffix breakdown bar',
   'settings.detailedAffixHint':
     'Shows Prefix and Suffix craft scores above mods (otherwise summarized as a header pill).',
+  'settings.ocrDebugLabel': 'Debug OCR (save captures)',
+  'settings.ocrDebugHint':
+    'Saves window, crops, annotated image, and raw OCR text to ocr-debug/ (or set POE2_OCR_DEBUG=1).',
   'settings.ritualPatientLabel': 'Ritual: Patient Devotion (-50% Defer cost)',
   'settings.ritualPatientHint':
     'Enable if this Atlas passive is allocated: halves the estimated Defer cost.',
