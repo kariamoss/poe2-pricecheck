@@ -101,6 +101,13 @@ const ARMOUR_LOCAL_BASE_STATS = new Set([
   'stat_2481353198', // #% increased Block chance (Local)
 ]);
 
+// Identical-text duplicate explicit stats in GGG's PoE2 catalog (no `(Local)` suffix in API text)
+const WEAPON_LOCAL_CRIT_STAT = 'stat_2375316951'; // #% increased Critical Hit Chance (weapon local)
+const GLOBAL_CRIT_STAT = 'stat_587431675'; // #% increased Critical Hit Chance (global)
+const WAND_MORE_SPELL_STAT = 'stat_586295982'; // #% more Spell Damage (wand)
+const FOCUS_MORE_SPELL_STAT = 'stat_3217704906'; // #% more Spell Damage (focus)
+const STAFF_MORE_SPELL_STAT = 'stat_2886964002'; // #% more Spell Damage (staff)
+
 const CATEGORY_ALIASES: Record<string, StatSectionCategory> = {
   explicit: 'explicit',
   implicit: 'implicit',
@@ -311,7 +318,8 @@ function compileTemplatePattern(templateText: string): {
     // Dodge Roll stats use `# metre` while in-game uses `+0.3 metres`
     return compiled
       .replace(/ use remaining$/i, ' uses? remaining')
-      .replace(/\bmetre\b/i, 'metres?');
+      .replace(/\bmetre\b/i, 'metres?')
+      .replace(/ Charm Slot$/i, ' Charm Slots?');
   });
   const pattern = `^${compiledLines.join('\\n')}$`;
 
@@ -358,6 +366,22 @@ function computeScopeAdjustment(
 ): number {
   if (!itemCategory) {
     return scopeTag === 'local' ? 0.02 : 0;
+  }
+  // Explicit disambiguation for duplicate-text stats lacking `(Local)` in GGG's catalog
+  if (baseStatId === WEAPON_LOCAL_CRIT_STAT) {
+    return itemCategory.startsWith('weapon.') ? 0.25 : -0.25;
+  }
+  if (baseStatId === GLOBAL_CRIT_STAT) {
+    return itemCategory.startsWith('weapon.') ? -0.1 : 0.1;
+  }
+  if (baseStatId === WAND_MORE_SPELL_STAT) {
+    return itemCategory === 'weapon.wand' ? 0.25 : -0.15;
+  }
+  if (baseStatId === FOCUS_MORE_SPELL_STAT) {
+    return itemCategory === 'armour.focus' ? 0.25 : -0.15;
+  }
+  if (baseStatId === STAFF_MORE_SPELL_STAT) {
+    return itemCategory === 'weapon.staff' ? 0.25 : -0.15;
   }
   if (scopeTag === 'local') {
     return isLocalForStat(baseStatId, itemCategory) ? 0.25 : -0.25;
@@ -509,6 +533,29 @@ export class StatMatcher {
       const flipped = flipSignKeyword(glossaryCleaned);
       if (flipped) {
         candidates = this.findCandidates(flipped, strippedLines.length, searchOrder, context, true);
+      }
+    }
+
+    // 4. Fallback: Sanctum "N additional Rooms are revealed on the Trial Map" -> "An additional Room is revealed on the Trial Map"
+    if (candidates.length === 0) {
+      const roomsMatch = /^(\d+)\s+additional\s+Rooms?\s+(?:are|is)\s+revealed\s+on\s+the\s+Trial\s+Map$/i.exec(
+        glossaryCleaned,
+      );
+      if (roomsMatch) {
+        const count = Number(roomsMatch[1]);
+        const singularCandidates = this.findCandidates(
+          'An additional Room is revealed on the Trial Map',
+          1,
+          searchOrder,
+          context,
+          false,
+        );
+        if (singularCandidates.length > 0 && Number.isFinite(count)) {
+          candidates = singularCandidates.map((c) => ({
+            ...c,
+            values: [{ value: count, min: null, max: null }],
+          }));
+        }
       }
     }
 

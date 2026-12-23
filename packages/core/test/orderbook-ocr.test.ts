@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   analyzeLiveOrderbook,
+  cleanExchangeOcrText,
+  collectExchangeCandidates,
   isLiveOrderbookSpreadPlausible,
   matchCurrencyFromOcrLines,
+  matchCurrencyFromOcrText,
   parseExchangeOrderbookFromOcr,
   parseOrderbookRatio,
   parseOrderbookStock,
+  searchExchangeCatalog,
   simulateInstantFill,
+  type CurrencyRatesSnapshot,
   type CursorOcrPayload,
   type ExchangeCandidateItem,
+  type TradeStaticCategory,
 } from '../src/index.js';
 
 const MOCK_CATALOG: ExchangeCandidateItem[] = [
@@ -797,5 +803,173 @@ describe('orderbook-ocr parser & live analyzer', () => {
     expect(isLiveOrderbookSpreadPlausible(1 / 5113, 1 / 5.2)).toBe(false);
     expect(isLiveOrderbookSpreadPlausible(1 / 4.87, 1 / 5.2)).toBe(true);
     expect(isLiveOrderbookSpreadPlausible(1 / 25, 1 / 24, 1 / 5)).toBe(false);
+  });
+
+  it('cleans UI labels and tier badges for multi-line Greater Orb of Augmentation OCR and returns null on bare I WANT', () => {
+    const tieredCatalog: ExchangeCandidateItem[] = [
+      ...MOCK_CATALOG,
+      { id: 'aug', name: 'Orb of Augmentation', category: 'Currency', valueInExalted: 0.24 },
+      { id: 'greater-orb-of-augmentation', name: 'Greater Orb of Augmentation', category: 'Currency', valueInExalted: 0.74 },
+      { id: 'greater-orb-of-transmutation', name: 'Greater Orb of Transmutation', category: 'Currency', valueInExalted: 1.03 },
+    ];
+
+    expect(cleanExchangeOcrText('Greater Orb of\nII Augmentation')).toBe('Greater Orb of Augmentation');
+    expect(cleanExchangeOcrText('I WANT\nGreater Orb of\n11 Augmentation')).toBe('Greater Orb of Augmentation');
+    expect(cleanExchangeOcrText('I WANT\nMARKET RATIO\nPLACE ORDER')).toBe('');
+    expect(cleanExchangeOcrText('Uncut Skill Gem (Level 11)')).toBe('Uncut Skill Gem (Level 11)');
+
+    const m1 = matchCurrencyFromOcrText('Greater Orb of\nII Augmentation', tieredCatalog);
+    expect(m1?.id).toBe('greater-orb-of-augmentation');
+    expect(m1?.name).toBe('Greater Orb of Augmentation');
+
+    const m2 = matchCurrencyFromOcrText('I WANT\nGreater Orb of\n11 Augmentation', tieredCatalog);
+    expect(m2?.id).toBe('greater-orb-of-augmentation');
+    expect(m2?.name).toBe('Greater Orb of Augmentation');
+
+    const m3 = matchCurrencyFromOcrText('Greater Orb of\nI Augmentation', tieredCatalog);
+    expect(m3?.id).toBe('greater-orb-of-augmentation');
+
+    const m4 = matchCurrencyFromOcrText('Greater Orb of\nll\nAugmentation', tieredCatalog);
+    expect(m4?.id).toBe('greater-orb-of-augmentation');
+
+    const m5 = matchCurrencyFromOcrText('Greater Orb of || Augmentation', tieredCatalog);
+    expect(m5?.id).toBe('greater-orb-of-augmentation');
+
+    // Tolerant multi-line fuzzy / missing short word fallback
+    const mFuzzy = matchCurrencyFromOcrText('Greater 0rb\nAugmentat1on', tieredCatalog);
+    expect(mFuzzy?.id).toBe('greater-orb-of-augmentation');
+
+    // UI chrome alone must never resolve to anything
+    expect(matchCurrencyFromOcrText('I WANT', tieredCatalog)).toBeNull();
+    expect(matchCurrencyFromOcrText('I HAVE', tieredCatalog)).toBeNull();
+    expect(matchCurrencyFromOcrText('MARKET RATIO\nPLACE ORDER', tieredCatalog)).toBeNull();
+
+    // Full spatial orderbook capture with 3-line split ("Greater Orb of" / "II" / "Augmentation")
+    const payload: CursorOcrPayload = {
+      cursorRelX: 520,
+      cursorRelY: 160,
+      captureWidth: 1200,
+      captureHeight: 700,
+      lines: [
+        { text: 'I WANT', x: 100, y: 40, width: 65, height: 18 },
+        { text: 'Greater Orb of', x: 80, y: 74, width: 130, height: 20 },
+        { text: 'II', x: 136, y: 96, width: 18, height: 16 },
+        { text: 'Augmentation', x: 88, y: 114, width: 116, height: 20 },
+        { text: 'I HAVE', x: 900, y: 40, width: 62, height: 18 },
+        { text: 'Chaos Orb', x: 888, y: 80, width: 98, height: 20 },
+        { text: 'AVAILABLE TRADES', x: 430, y: 200, width: 185, height: 20 },
+        { text: 'Ratio', x: 400, y: 230, width: 52, height: 18 },
+        { text: 'Stock', x: 610, y: 230, width: 54, height: 18 },
+        { text: '1 : 2', x: 400, y: 260, width: 50, height: 18 },
+        { text: '42', x: 620, y: 260, width: 24, height: 18 },
+        { text: 'COMPETING TRADES', x: 430, y: 310, width: 185, height: 20 },
+        { text: 'Ratio', x: 400, y: 340, width: 52, height: 18 },
+        { text: 'Stock', x: 610, y: 340, width: 54, height: 18 },
+        { text: '1 : 1', x: 400, y: 370, width: 50, height: 18 },
+        { text: '85', x: 620, y: 370, width: 24, height: 18 },
+      ],
+    };
+
+    const parsed = parseExchangeOrderbookFromOcr(payload, tieredCatalog);
+    expect(parsed?.wantCurrency?.id).toBe('greater-orb-of-augmentation');
+    expect(parsed?.wantCurrency?.name).toBe('Greater Orb of Augmentation');
+    expect(parsed?.haveCurrency?.id).toBe('chaos');
+  });
+
+  it('keeps all static Currency Exchange orbs selectable regardless of low/missing price and prioritizes orbs for "great"', () => {
+    const staticData: TradeStaticCategory[] = [
+      {
+        id: 'Currency',
+        entries: [
+          { id: 'exalted', text: 'Exalted Orb', image: '/ex.png' },
+          { id: 'chaos', text: 'Chaos Orb', image: '/c.png' },
+          { id: 'divine', text: 'Divine Orb', image: '/div.png' },
+          { id: 'greater-orb-of-augmentation', text: 'Greater Orb of Augmentation', image: '/g-aug.png' },
+          { id: 'perfect-orb-of-augmentation', text: 'Perfect Orb of Augmentation', image: '/p-aug.png' },
+          { id: 'greater-orb-of-transmutation', text: 'Greater Orb of Transmutation', image: '/g-trans.png' },
+          { id: 'perfect-orb-of-transmutation', text: 'Perfect Orb of Transmutation', image: '/p-trans.png' },
+          { id: 'greater-chaos-orb', text: 'Greater Chaos Orb', image: '/g-chaos.png' },
+          { id: 'greater-exalted-orb', text: 'Greater Exalted Orb', image: '/g-ex.png' },
+          { id: 'greater-regal-orb', text: 'Greater Regal Orb', image: '/g-reg.png' },
+          { id: 'greater-jewellers-orb', text: "Greater Jeweller's Orb", image: '/g-jew.png' },
+        ],
+      },
+      {
+        id: 'Runes',
+        entries: [
+          { id: 'greater-iron-rune', text: 'Greater Iron Rune', image: '/g-iron.png' },
+          { id: 'greater-body-rune', text: 'Greater Body Rune', image: '/g-body.png' },
+          { id: 'greater-mind-rune', text: 'Greater Mind Rune', image: '/g-mind.png' },
+          { id: 'greater-ward-rune', text: 'Greater Ward Rune', image: '/g-ward.png' },
+          { id: 'greater-storm-rune', text: 'Greater Storm Rune', image: '/g-storm.png' },
+          { id: 'the-greatwolfs-rune-of-claws', text: "The Greatwolf's Rune of Claws", image: '/gw.png' },
+        ],
+      },
+    ];
+
+    const rates: CurrencyRatesSnapshot = {
+      league: 'Standard',
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 25,
+        divine: 300,
+        // Intentionally low (< 1 ex) and intentionally missing for `greater-orb-of-transmutation`
+        'greater-orb-of-augmentation': 0.2,
+        'greater-chaos-orb': 40,
+        'greater-iron-rune': 5,
+        'greater-body-rune': 3,
+        'greater-mind-rune': 0.8,
+        'greater-ward-rune': 3.7,
+        'greater-storm-rune': 1.3,
+        'the-greatwolfs-rune-of-claws': 10,
+      },
+      divineInExalted: 300,
+      chaosInExalted: 25,
+      divineInChaos: 12,
+      fetchedAt: Date.now(),
+      source: 'poe.ninja',
+      exchangeCatalog: {
+        'greatwolfs-bane': {
+          id: 'greatwolfs-bane',
+          name: "Greatwolf's Bane",
+          category: 'Misc',
+          primaryValue: 1,
+          valueInExalted: 300,
+          volumePrimaryValue: 5000,
+        },
+        'greater-iron-rune': {
+          id: 'greater-iron-rune',
+          name: 'Greater Iron Rune',
+          category: 'Runes',
+          primaryValue: 0.02,
+          valueInExalted: 5,
+          volumePrimaryValue: 2000,
+        },
+      },
+    };
+
+    const allCandidates = collectExchangeCandidates(rates, staticData);
+    expect(allCandidates.some((c) => c.id === 'greater-orb-of-augmentation')).toBe(true);
+    expect(allCandidates.some((c) => c.id === 'greater-orb-of-transmutation')).toBe(true);
+    expect(allCandidates.some((c) => c.id === 'perfect-orb-of-augmentation')).toBe(true);
+
+    const results = searchExchangeCatalog('great', rates, staticData, 8);
+    const ids = results.map((r) => r.id);
+    // All 6 Greater Currency orbs must appear in the top 6 before runes/secondary items
+    expect(ids.slice(0, 6)).toContain('greater-orb-of-augmentation');
+    expect(ids.slice(0, 6)).toContain('greater-orb-of-transmutation');
+    expect(ids.slice(0, 6)).toContain('greater-chaos-orb');
+    expect(ids.slice(0, 6)).toContain('greater-exalted-orb');
+    expect(ids.slice(0, 6)).toContain('greater-regal-orb');
+    expect(ids.slice(0, 6)).toContain('greater-jewellers-orb');
+
+    // `Greatwolf's Bane` (high volume, non-Currency, `great` prefix only via secondary word? Actually `Greatwolf's Bane` starts with `great`!)
+    // must still rank BELOW `Currency` orbs on tie of prefix match.
+    const augPos = ids.indexOf('greater-orb-of-augmentation');
+    const gwBanePos = results.findIndex((r) => r.id === 'greatwolfs-bane');
+    expect(augPos).toBeGreaterThanOrEqual(0);
+    if (gwBanePos >= 0) {
+      expect(augPos).toBeLessThan(gwBanePos);
+    }
   });
 });

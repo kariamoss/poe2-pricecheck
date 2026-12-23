@@ -3,6 +3,7 @@ import type { TradeStaticCategory } from '../data/trade-data.js';
 import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
 import { DEFAULT_GOLD_FEE_CONFIG, type GoldFeeConfig } from './currency-advisor.js';
 import {
+  cleanExchangeOcrText,
   collectExchangeCandidates,
   matchCurrencyFromOcrText,
   type CursorOcrPayload,
@@ -1027,15 +1028,6 @@ function filterSideSegmentsAnchoredToHeader(
   return below.length > 0 ? below : [...segments];
 }
 
-function stripTierBadgeTokens(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^(?:III|II|Il|lI|ll|111|11|\|{1,3}|I)\s+/g, '')
-    .replace(/\s+(?:III|II|Il|lI|ll|111|11|\|{1,3})\s+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
-
 function matchBestSideCurrency(
   segments: readonly OcrLineRect[],
   candidates: readonly ExchangeCandidateItem[],
@@ -1046,15 +1038,33 @@ function matchBestSideCurrency(
 
   const scoped = isHeaderFn ? filterSideSegmentsAnchoredToHeader(segments, isHeaderFn) : segments;
   const bands = groupSegmentsByVerticalBand(scoped, 12);
-  const bandMeta = bands.map((band) => ({
-    text: stripTierBadgeTokens(band.map((s) => s.text.trim()).join(' ')),
-    x: Math.min(...band.map((s) => s.x)),
-    y: Math.min(...band.map((s) => s.y)),
-  }));
+  const bandMeta = bands
+    .map((band) => {
+      const minX = Math.min(...band.map((s) => s.x));
+      const maxRight = Math.max(...band.map((s) => s.x + s.width));
+      return {
+        text: cleanExchangeOcrText(band.map((s) => s.text.trim()).join(' ')),
+        x: minX,
+        cx: (minX + maxRight) * 0.5,
+        y: Math.min(...band.map((s) => s.y)),
+      };
+    })
+    .filter((b) => b.text.length >= 2);
 
-  // Build single-line AND vertically stacked multi-line candidates inside the same box
-  // (`|x1 - x2| <= 80px` and `0 < y2 - y1 <= 36px`, e.g. `"Blacksmith's"` + `"Whetstone"`,
-  // or `"Perfect Orb of"` + `"III Transmutation"` -> `"Perfect Orb of Transmutation"`).
+  // Build single-line AND vertically stacked multi-line candidates inside the same box.
+  // Allow both left-aligned and centered PoE2 lines (`min(|x1-x2|, |cx1-cx2|) <= 90px`)
+  // and slightly larger gaps (`0 < dy <= 60px`) so 2-line names split by a tier badge
+  // (e.g. `"Greater Orb of"` + `"II"` + `"Augmentation"`) still recombine cleanly.
+  const isVerticallyStacked = (
+    a: { x: number; cx: number; y: number },
+    b: { x: number; cx: number; y: number },
+  ): boolean => {
+    const dy = b.y - a.y;
+    if (dy <= 0 || dy > 60) return false;
+    const alignDist = Math.min(Math.abs(a.x - b.x), Math.abs(a.cx - b.cx));
+    return alignDist <= 90;
+  };
+
   const candidateTexts: string[] = [];
   for (let i = 0; i < bandMeta.length; i++) {
     const b1 = bandMeta[i]!;
@@ -1063,16 +1073,14 @@ function matchBestSideCurrency(
     }
     if (i + 1 < bandMeta.length) {
       const b2 = bandMeta[i + 1]!;
-      const dx12 = Math.abs(b1.x - b2.x);
-      const dy12 = b2.y - b1.y;
-      if (dx12 <= 80 && dy12 > 0 && dy12 <= 36) {
-        candidateTexts.push(stripTierBadgeTokens(`${b1.text} ${b2.text}`));
+      if (isVerticallyStacked(b1, b2)) {
+        const joined12 = cleanExchangeOcrText(`${b1.text} ${b2.text}`);
+        if (joined12.length >= 3) candidateTexts.push(joined12);
         if (i + 2 < bandMeta.length) {
           const b3 = bandMeta[i + 2]!;
-          const dx23 = Math.abs(b2.x - b3.x);
-          const dy23 = b3.y - b2.y;
-          if (dx23 <= 80 && dy23 > 0 && dy23 <= 36) {
-            candidateTexts.push(stripTierBadgeTokens(`${b1.text} ${b2.text} ${b3.text}`));
+          if (isVerticallyStacked(b2, b3)) {
+            const joined123 = cleanExchangeOcrText(`${b1.text} ${b2.text} ${b3.text}`);
+            if (joined123.length >= 3) candidateTexts.push(joined123);
           }
         }
       }

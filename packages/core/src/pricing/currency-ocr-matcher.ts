@@ -135,9 +135,73 @@ export interface ExchangeCandidateItem {
   icon?: string;
 }
 
+const EXCHANGE_UI_LABEL_RE =
+  /\b(?:I\s+WANT|IWANT|L\s+WANT|I\s+HAVE|IHAVE|L\s+HAVE|MARKET\s+RATIO|PLACE\s+ORDER|AVAILABLE\s+TRADES|COMPETING\s+TRADES)\b/gi;
+
+const TIER_BADGE_TOKEN_RE = /^(?:III|II|Il|lI|ll|111|11|\|{1,3}|I)$/;
+
+const TIER_MODIFIER_WORDS = new Set(['greater', 'perfect', 'lesser']);
+
+const OVERLAP_STOPWORDS = new Set(['of', 'the', 'and', 'with', 'a', 'to', 'for', 'in']);
+
+/**
+ * Clean PoE2 Currency Exchange OCR text for item matching:
+ * - removes leaked game UI labels (`I WANT`, `I HAVE`, `MARKET RATIO`, `PLACE ORDER`, etc.)
+ * - strips isolated tier badge tokens (`I`, `II`, `III`, `Il`, `lI`, `ll`, `11`, `111`, `|`, `||`, `|||`)
+ *   while preserving real level/tier numbers such as `(Level 11)` or `(Tier 11)`
+ * - collapses newlines and repeated whitespace.
+ */
+export function cleanExchangeOcrText(raw: string): string {
+  if (!raw) return '';
+  const withoutLabels = raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(EXCHANGE_UI_LABEL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutLabels) return '';
+
+  const tokens = withoutLabels.split(' ');
+  const kept: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (TIER_BADGE_TOKEN_RE.test(tok)) {
+      const prev = i > 0 ? tokens[i - 1]!.toLowerCase().replace(/[^a-z]/g, '') : '';
+      const isRealNumber =
+        (tok === '11' || tok === '111') && (prev === 'level' || prev === 'tier');
+      if (!isRealNumber) {
+        continue;
+      }
+    }
+    kept.push(tok);
+  }
+  return kept.join(' ').trim();
+}
+
+function extractTierModifiers(tokens: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const tok of tokens) {
+    if (TIER_MODIFIER_WORDS.has(tok)) {
+      out.add(tok);
+    }
+  }
+  return out;
+}
+
+function sameTierModifiers(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
 /**
  * Collect deduplicated Exchange items from a `CurrencyRatesSnapshot` (catalog first,
  * falling back to `staticData` / `ratesInExalted`).
+ *
+ * Never filters out any Currency Exchange item by minimum price or volume:
+ * every official entry in Trade2 `staticData` category `"Currency"` is always retained
+ * even if its unit value is low (< 1 ex) or temporarily missing from poe.ninja.
  */
 export function collectExchangeCandidates(
   rates: CurrencyRatesSnapshot,
@@ -166,17 +230,25 @@ export function collectExchangeCandidates(
   if (staticData) {
     for (const cat of staticData) {
       if (cat.id === 'Waystones' || cat.id === 'Misc') continue;
+      const isCoreCurrencyCat = cat.id === 'Currency';
       for (const entry of cat.entries) {
         if (!entry.id || entry.id === 'sep' || !entry.text) continue;
         const id = entry.id.trim().toLowerCase();
-        if (byId.has(id)) continue;
+        const existing = byId.get(id);
+        if (existing) {
+          if (!existing.icon && entry.image) {
+            existing.icon = entry.image;
+          }
+          continue;
+        }
         const val = rates.ratesInExalted[id];
-        if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        const hasPositiveRate = typeof val === 'number' && Number.isFinite(val) && val > 0;
+        if (isCoreCurrencyCat || hasPositiveRate) {
           const item: ExchangeCandidateItem = {
             id,
             name: entry.text.trim(),
             category: cat.id,
-            valueInExalted: val,
+            valueInExalted: hasPositiveRate ? val : 0,
           };
           if (entry.image) item.icon = entry.image;
           byId.set(id, item);
@@ -258,15 +330,40 @@ export function matchCurrencyFromOcrText(
     return null;
   }
 
-  const rawLines = ocrText
+  const rawSplitLines = ocrText
     .split(/\r?\n+/)
-    .map((l) => l.trim())
+    .map((l) => cleanExchangeOcrText(l))
     .filter((l) => l.length >= 3);
-  if (rawLines.length === 0) {
+
+  const combinedText = cleanExchangeOcrText(ocrText);
+  const candidateLines: string[] = [];
+  const seenLines = new Set<string>();
+  const pushLine = (line: string) => {
+    const trimmed = line.trim();
+    if (trimmed.length < 3 || seenLines.has(trimmed)) return;
+    seenLines.add(trimmed);
+    candidateLines.push(trimmed);
+  };
+
+  if (combinedText) {
+    pushLine(combinedText);
+  }
+  for (let i = 0; i < rawSplitLines.length; i++) {
+    const l1 = rawSplitLines[i]!;
+    pushLine(l1);
+    if (i + 1 < rawSplitLines.length) {
+      pushLine(`${l1} ${rawSplitLines[i + 1]!}`);
+      if (i + 2 < rawSplitLines.length) {
+        pushLine(`${l1} ${rawSplitLines[i + 1]!} ${rawSplitLines[i + 2]!}`);
+      }
+    }
+  }
+
+  if (candidateLines.length === 0) {
     return null;
   }
 
-  const normalizedLines = rawLines.map((raw) => ({
+  const normalizedLines = candidateLines.map((raw) => ({
     raw,
     norm: normalizeCurrencyMatchText(raw),
     clean: cleanOcrConfusions(raw),
@@ -358,7 +455,8 @@ export function matchCurrencyFromOcrText(
     const candTokens = cand.clean.split(' ').filter(Boolean);
     const k = candTokens.length;
     if (k === 0) continue;
-    const maxDist = cand.clean.length >= 16 ? 2 : cand.clean.length >= 7 ? 1 : 0;
+    const maxDist =
+      cand.clean.length >= 24 ? 3 : cand.clean.length >= 16 ? 2 : cand.clean.length >= 7 ? 1 : 0;
     if (maxDist === 0) continue;
 
     for (let li = 0; li < normalizedLines.length; li++) {
@@ -411,7 +509,76 @@ export function matchCurrencyFromOcrText(
     }
   }
 
-  return bestFuzzy ? bestFuzzy.result : null;
+  if (bestFuzzy) {
+    return bestFuzzy.result;
+  }
+
+  // Pass 4: tolerant token-overlap match for multi-line OCR names with missing/corrupted short words
+  // (e.g. `"Greater Orb Augmentation"` or `"Greater 0rb Augmentat1on"`). Requires matching tier modifiers.
+  let bestOverlap: {
+    result: CurrencyOcrMatchResult;
+    score: number;
+    length: number;
+  } | null = null;
+
+  for (const cand of normalizedCandidates) {
+    if (cand.clean.length < 10) continue;
+    const candTokens = cand.clean.split(' ').filter(Boolean);
+    const candCore = candTokens.filter((tok) => !OVERLAP_STOPWORDS.has(tok));
+    if (candCore.length < 2) continue;
+    const candTiers = extractTierModifiers(candCore);
+
+    for (const line of normalizedLines) {
+      const lineCore = line.cleanTokens.filter((tok) => !OVERLAP_STOPWORDS.has(tok));
+      if (lineCore.length < 2) continue;
+      const lineTiers = extractTierModifiers(lineCore);
+      if (!sameTierModifiers(candTiers, lineTiers)) continue;
+
+      let matchedCount = 0;
+      const usedLine = new Set<number>();
+      for (const ct of candCore) {
+        for (let j = 0; j < lineCore.length; j++) {
+          if (usedLine.has(j)) continue;
+          const lt = lineCore[j]!;
+          const maxTokDist = ct.length >= 9 ? 2 : ct.length >= 5 ? 1 : 0;
+          if (ct === lt || (maxTokDist > 0 && levenshteinDistance(ct, lt) <= maxTokDist)) {
+            matchedCount++;
+            usedLine.add(j);
+            break;
+          }
+        }
+      }
+
+      const denom = Math.max(candCore.length, lineCore.length);
+      const overlap = matchedCount / denom;
+      if (overlap < 0.85 && !(candCore.length >= 3 && matchedCount === candCore.length && lineCore.length <= candCore.length + 1)) {
+        continue;
+      }
+      const conf = Math.min(0.89, Math.round(overlap * 0.9 * 100) / 100);
+      if (conf < 0.82) continue;
+
+      const isBetter =
+        !bestOverlap ||
+        conf > bestOverlap.score + 0.01 ||
+        (Math.abs(conf - bestOverlap.score) <= 0.01 && cand.clean.length > bestOverlap.length);
+      if (isBetter) {
+        bestOverlap = {
+          score: conf,
+          length: cand.clean.length,
+          result: {
+            id: cand.item.id,
+            name: cand.item.name,
+            category: cand.item.category,
+            confidence: conf,
+            matchKind: 'fuzzy',
+            matchedLine: line.raw,
+          },
+        };
+      }
+    }
+  }
+
+  return bestOverlap ? bestOverlap.result : null;
 }
 
 function mergeHorizontalBands(rawLines: readonly OcrLineRect[]): OcrLineRect[] {
@@ -679,20 +846,34 @@ export function searchExchangeCatalog(
     if (!queryTokens.every((tok) => normName.includes(tok))) {
       continue;
     }
-    let score = 1;
-    if (normName === normQuery) score = 100;
-    else if (normName.startsWith(normQuery)) score = 60;
-    else if (containsWholePhrase(normName, normQuery)) score = 40;
+
+    const nameTokens = normName.split(' ').filter(Boolean);
+    const allTokensPrefix = queryTokens.every((qt) => nameTokens.some((nt) => nt.startsWith(qt)));
+
+    // Prioritize exact > name prefix > word-prefix > whole-phrase > partial substring
+    let score = 100;
+    if (normName === normQuery) score = 1000;
+    else if (normName.startsWith(normQuery)) score = 500;
+    else if (allTokensPrefix) score = 300;
+    else if (containsWholePhrase(normName, normQuery)) score = 200;
+
+    // On same match tier, keep core Currency Exchange orbs ahead of secondary items (Runes/Essences/Omens)
+    if (item.category === 'Currency') {
+      score += 80;
+    }
     const pRank = PRIORITY_RANK_MAP.get(item.id);
-    if (pRank !== undefined) score += 8 - pRank * 0.5;
+    if (pRank !== undefined) {
+      score += 25 - pRank * 1.5;
+    }
+    const volumeBoost = Math.min(12, Math.log10(1 + Math.max(0, item.volumePrimaryValue ?? 0)) * 2.5);
     scored.push({
       entry: item,
-      score: score - normName.length * 0.05 + Math.min(5, (item.volumePrimaryValue ?? 0) / 1000),
+      score: score + volumeBoost - normName.length * 0.05,
     });
   }
 
   return scored
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
     .slice(0, limit)
     .map((x) => x.entry);
 }
