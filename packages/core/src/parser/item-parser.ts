@@ -205,7 +205,9 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   jewels: 'jewel',
   flasks: 'flask',
   'life flasks': 'flask.life',
+  'life flask': 'flask.life',
   'mana flasks': 'flask.mana',
+  'mana flask': 'flask.mana',
   charms: 'flask.charm',
   charm: 'flask.charm',
   waystones: 'map.waystone',
@@ -249,6 +251,9 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   relics: 'sanctum.relic',
   relic: 'sanctum.relic',
   'sanctum relics': 'sanctum.relic',
+  'sanctum relic': 'sanctum.relic',
+  wombgift: 'wombgift',
+  wombgifts: 'wombgift',
 };
 
 const DECORATOR_LINE_REGEX = /^\{(.+)\}$/;
@@ -403,6 +408,7 @@ export function normalizeItemCategory(itemClass: string, rarity: ItemRarity, typ
   if (/\buncut\s+(?:skill|spirit)\s+gem\b/i.test(typeLine)) return 'gem.activegem';
   if (/\bcharm\b/i.test(typeLine)) return 'flask.charm';
   if (/\brelic\b/i.test(typeLine) && !/\bkey\b/i.test(typeLine)) return 'sanctum.relic';
+  if (/\bwombgift\b/i.test(typeLine)) return 'wombgift';
   if (/\bbarya\b/i.test(typeLine)) return 'map.barya';
   if (/\binscribed\s+ultimatum\b/i.test(typeLine)) return 'map.ultimatum';
   if (/\blogbook\b/i.test(typeLine)) return 'map.logbook';
@@ -941,26 +947,62 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Item categories strictly limited to Magic rarity (1 Prefix / 1 Suffix max) in PoE2.
+ */
+export const MAGIC_ONLY_AFFIX_CATEGORIES: ReadonlySet<string> = new Set([
+  'sanctum.relic',
+  'flask',
+  'flask.life',
+  'flask.mana',
+  'flask.charm',
+]);
+
+/**
+ * Returns the maximum number of prefix and suffix slots for a given PoE2 item category and rarity.
+ */
+export function getMaxAffixSlots(
+  category: string,
+  rarity: ItemRarity,
+): { maxPrefixes: number; maxSuffixes: number } {
+  if (rarity !== 'Rare' && rarity !== 'Magic') {
+    return { maxPrefixes: 0, maxSuffixes: 0 };
+  }
+  if (MAGIC_ONLY_AFFIX_CATEGORIES.has(category)) {
+    return { maxPrefixes: 1, maxSuffixes: 1 };
+  }
+  if (rarity === 'Magic') {
+    return { maxPrefixes: 1, maxSuffixes: 1 };
+  }
+  if (category === 'jewel') {
+    return { maxPrefixes: 2, maxSuffixes: 2 };
+  }
+  return { maxPrefixes: 3, maxSuffixes: 3 };
+}
+
+function isCountableAffixMod(mod: ParsedMod, category: string): boolean {
+  if (
+    mod.section === 'explicit' ||
+    mod.section === 'fractured' ||
+    mod.section === 'desecrated' ||
+    mod.section === 'crafted'
+  ) {
+    return true;
+  }
+  return mod.section === 'sanctum' && category === 'sanctum.relic';
+}
+
 function computeAffixCounts(
   rarity: ItemRarity,
   category: string,
   mods: ParsedMod[],
   hasDecorators: boolean,
+  extraSlots: Array<{ affixGroupId: number; affixType: AffixType }> = [],
 ): AffixCounts {
-  let maxPrefixes = 0;
-  let maxSuffixes = 0;
-  if (rarity === 'Rare') {
-    if (category === 'jewel') {
-      maxPrefixes = 2;
-      maxSuffixes = 2;
-    } else {
-      maxPrefixes = 3;
-      maxSuffixes = 3;
-    }
-  } else if (rarity === 'Magic') {
-    maxPrefixes = 1;
-    maxSuffixes = 1;
-  }
+  const { maxPrefixes: baseMaxPrefixes, maxSuffixes: baseMaxSuffixes } = getMaxAffixSlots(
+    category,
+    rarity,
+  );
 
   const seenGroups = new Set<number>();
   let prefixes = 0;
@@ -968,12 +1010,7 @@ function computeAffixCounts(
   let explicitGroupCount = 0;
 
   for (const mod of mods) {
-    const isAffixSection =
-      mod.section === 'explicit' ||
-      mod.section === 'fractured' ||
-      mod.section === 'desecrated' ||
-      mod.section === 'crafted';
-    if (!isAffixSection) {
+    if (!isCountableAffixMod(mod, category)) {
       continue;
     }
     if (seenGroups.has(mod.affixGroupId)) {
@@ -989,13 +1026,65 @@ function computeAffixCounts(
     }
   }
 
-  const estimated = !hasDecorators && explicitGroupCount > 0 && prefixes === 0 && suffixes === 0;
-  const totalAffixes = hasDecorators ? prefixes + suffixes : explicitGroupCount;
+  // Stacked double-affix decorator headers (e.g. PoE2 merging two same-stat prefixes onto one line)
+  for (const slot of extraSlots) {
+    if (seenGroups.has(slot.affixGroupId)) {
+      continue;
+    }
+    seenGroups.add(slot.affixGroupId);
+    explicitGroupCount++;
+    if (slot.affixType === 'prefix') {
+      prefixes++;
+    } else if (slot.affixType === 'suffix') {
+      suffixes++;
+    }
+  }
+
+  // Corrupted Rare Waystones can hold up to 8 mods (4P/4S) instead of the standard 3P/3S.
+  const isCorruptedEightModWaystone =
+    category === 'map.waystone' &&
+    rarity === 'Rare' &&
+    (prefixes > baseMaxPrefixes || suffixes > baseMaxSuffixes || explicitGroupCount > 6);
+  const maxPrefixes = isCorruptedEightModWaystone ? Math.max(4, prefixes) : baseMaxPrefixes;
+  const maxSuffixes = isCorruptedEightModWaystone ? Math.max(4, suffixes) : baseMaxSuffixes;
   const maxTotal = maxPrefixes + maxSuffixes;
 
-  const emptyPrefixes = hasDecorators ? Math.max(0, maxPrefixes - prefixes) : 0;
-  const emptySuffixes = hasDecorators ? Math.max(0, maxSuffixes - suffixes) : 0;
+  let unclassifiedGroups = Math.max(0, explicitGroupCount - (prefixes + suffixes));
+
+  // On strictly 1P/1S items (Magic gear, Relics, Flasks, Charms), 2 explicit affix groups
+  // unambiguously occupy 1 Prefix and 1 Suffix even when P/S decorators are absent.
+  if (
+    maxPrefixes === 1 &&
+    maxSuffixes === 1 &&
+    explicitGroupCount >= maxTotal &&
+    unclassifiedGroups > 0
+  ) {
+    if (prefixes < maxPrefixes) {
+      const add = Math.min(maxPrefixes - prefixes, unclassifiedGroups);
+      prefixes += add;
+      unclassifiedGroups -= add;
+    }
+    if (suffixes < maxSuffixes && unclassifiedGroups > 0) {
+      const add = Math.min(maxSuffixes - suffixes, unclassifiedGroups);
+      suffixes += add;
+      unclassifiedGroups -= add;
+    }
+  }
+
+  const isAtOrOverTotalCap = maxTotal > 0 && explicitGroupCount >= maxTotal;
+  const hasUnknownSide = unclassifiedGroups > 0;
+  const estimated =
+    !isAtOrOverTotalCap &&
+    explicitGroupCount > 0 &&
+    ((!hasDecorators && prefixes === 0 && suffixes === 0) || hasUnknownSide);
+
+  const totalAffixes = Math.max(prefixes + suffixes, explicitGroupCount);
   const emptyAffixes = Math.max(0, maxTotal - totalAffixes);
+
+  const canComputeSideEmpties =
+    maxTotal > 0 && !isAtOrOverTotalCap && !hasUnknownSide && hasDecorators;
+  const emptyPrefixes = canComputeSideEmpties ? Math.max(0, maxPrefixes - prefixes) : 0;
+  const emptySuffixes = canComputeSideEmpties ? Math.max(0, maxSuffixes - suffixes) : 0;
 
   return {
     prefixes,
@@ -1060,6 +1149,7 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
   let hasAdvancedDecorators = false;
   let nextAffixGroupId = 1;
   const mods: ParsedMod[] = [];
+  const extraAffixSlots: Array<{ affixGroupId: number; affixType: AffixType }> = [];
   const unparsedLines: string[] = [];
 
   for (let sIdx = 1; sIdx < sections.length; sIdx++) {
@@ -1109,8 +1199,20 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
         }
       }
 
+      const decoratorGroupIds = new Map<string, number>();
       for (const block of blocks) {
-        const groupId = nextAffixGroupId++;
+        const dec = block.decorator;
+        const hasNamedTier = Boolean(dec.affixType && dec.modifierName && dec.tier?.current !== undefined);
+        const dedupeKey = hasNamedTier
+          ? `${dec.affixType}|${dec.modifierName!.toLowerCase()}|${dec.tier!.current}`
+          : null;
+        let groupId: number;
+        if (dedupeKey && decoratorGroupIds.has(dedupeKey)) {
+          groupId = decoratorGroupIds.get(dedupeKey)!;
+        } else {
+          groupId = nextAffixGroupId++;
+          if (dedupeKey) decoratorGroupIds.set(dedupeKey, groupId);
+        }
         let blockSection = block.decorator.section;
         if (blockSection === 'explicit') {
           for (const blockLine of block.lines) {
@@ -1131,6 +1233,19 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
           sectionCategory: blockSection,
           itemCategory: category,
         });
+
+        if (
+          matchedEntries.length === 0 &&
+          hasNamedTier &&
+          dec.affixType &&
+          (blockSection === 'explicit' ||
+            blockSection === 'fractured' ||
+            blockSection === 'desecrated' ||
+            blockSection === 'crafted' ||
+            (blockSection === 'sanctum' && category === 'sanctum.relic'))
+        ) {
+          extraAffixSlots.push({ affixGroupId: groupId, affixType: dec.affixType });
+        }
 
         for (const entry of matchedEntries) {
           const rawBlock = entry.rawLines.join('\n');
@@ -1333,7 +1448,13 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
   }
 
   const normalizedProperties = computeNormalizedProperties(properties, metaState.states);
-  const affixCounts = computeAffixCounts(header.rarity, category, mods, hasAdvancedDecorators);
+  const affixCounts = computeAffixCounts(
+    header.rarity,
+    category,
+    mods,
+    hasAdvancedDecorators,
+    extraAffixSlots,
+  );
 
   const parsed: ParsedItem = {
     rawText: normalizedRaw,

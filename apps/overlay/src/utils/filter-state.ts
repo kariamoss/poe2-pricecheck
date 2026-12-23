@@ -574,9 +574,21 @@ export function buildInitialFilterRows(
   }
 
   // 5. Clickable Empty Prefix / Empty Suffix crafter rows (Rare / Magic equipment)
-  if (!item.isUnique && (item.rarity === 'Rare' || item.rarity === 'Magic')) {
-    if (item.affixCounts.emptyPrefixes > 0) {
-      const n = item.affixCounts.emptyPrefixes;
+  const {
+    prefixes,
+    suffixes,
+    maxPrefixes,
+    maxSuffixes,
+    emptyPrefixes,
+    emptySuffixes,
+    totalAffixes,
+    estimated,
+  } = item.affixCounts;
+  const maxTotalAffixes = maxPrefixes + maxSuffixes;
+  const isAtAffixCap = maxTotalAffixes > 0 && totalAffixes >= maxTotalAffixes;
+  if (!item.isUnique && (item.rarity === 'Rare' || item.rarity === 'Magic') && !estimated && !isAtAffixCap) {
+    if (emptyPrefixes > 0 && prefixes < maxPrefixes) {
+      const n = emptyPrefixes;
       const appliedEmptyPref = appliedById.get('pseudo.pseudo_number_of_empty_prefix_mods');
       rows.push({
         rowKey: 'affix:empty_prefix',
@@ -594,8 +606,8 @@ export function buildInitialFilterRows(
           : 'Trade2 filter: minimum empty prefixes (pseudo_number_of_empty_prefix_mods)',
       });
     }
-    if (item.affixCounts.emptySuffixes > 0) {
-      const n = item.affixCounts.emptySuffixes;
+    if (emptySuffixes > 0 && suffixes < maxSuffixes) {
+      const n = emptySuffixes;
       const appliedEmptySuff = appliedById.get('pseudo.pseudo_number_of_empty_suffix_mods');
       rows.push({
         rowKey: 'affix:empty_suffix',

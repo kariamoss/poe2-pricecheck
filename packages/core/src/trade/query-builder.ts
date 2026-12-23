@@ -351,6 +351,7 @@ export const VALID_TRADE2_CATEGORIES: ReadonlySet<string> = new Set([
   'map.tablet',
   'card',
   'sanctum.relic',
+  'wombgift',
   'currency',
   'currency.omen',
   'currency.socketable',
@@ -406,6 +407,7 @@ const EXACT_BASE_ENDGAME_CATEGORIES = new Set([
   'map.barya',
   'map.ultimatum',
   'sanctum.relic',
+  'wombgift',
   'flask.charm',
   'flask.life',
   'flask.mana',
@@ -731,7 +733,15 @@ function resolveCandidateFromItem(
   }
 
   // Empty Prefix / Suffix / Affix pseudo-mods for crafters (verified against trade2-data-stats.json)
-  if (rawId === 'pseudo.pseudo_number_of_empty_prefix_mods' && item.affixCounts.emptyPrefixes > 0) {
+  const maxTotalAffixes = item.affixCounts.maxPrefixes + item.affixCounts.maxSuffixes;
+  const isAtAffixCap = maxTotalAffixes > 0 && item.affixCounts.totalAffixes >= maxTotalAffixes;
+  if (
+    rawId === 'pseudo.pseudo_number_of_empty_prefix_mods' &&
+    !item.affixCounts.estimated &&
+    !isAtAffixCap &&
+    item.affixCounts.emptyPrefixes > 0 &&
+    item.affixCounts.prefixes < item.affixCounts.maxPrefixes
+  ) {
     return {
       kind: 'pseudo',
       id: rawId,
@@ -741,7 +751,13 @@ function resolveCandidateFromItem(
       weightedSum: false,
     };
   }
-  if (rawId === 'pseudo.pseudo_number_of_empty_suffix_mods' && item.affixCounts.emptySuffixes > 0) {
+  if (
+    rawId === 'pseudo.pseudo_number_of_empty_suffix_mods' &&
+    !item.affixCounts.estimated &&
+    !isAtAffixCap &&
+    item.affixCounts.emptySuffixes > 0 &&
+    item.affixCounts.suffixes < item.affixCounts.maxSuffixes
+  ) {
     return {
       kind: 'pseudo',
       id: rawId,

@@ -410,4 +410,74 @@ Grants Skill: Level 12 Skeletal Warrior
     );
     expect(fallbackSkillRow?.badge).toEqual({ text: 'Skill', variant: 'implicit' });
   });
+
+  it('hides Empty Prefix / Empty Suffix rows on a full 1P+1S Magic Relic and shows only the open side for 1P', () => {
+    const relicMatcher = new StatMatcher([
+      {
+        id: 'sanctum',
+        label: 'Sanctum',
+        entries: [
+          {
+            id: 'sanctum.stat_3096543632',
+            text: '#% to Maximum Honour Resistance',
+            type: 'sanctum',
+          },
+          {
+            id: 'sanctum.stat_2287831219',
+            text: '#% to Honour Resistance',
+            type: 'sanctum',
+          },
+        ],
+      },
+    ]);
+
+    const fullRelic = parsePoE2Item(
+      [
+        'Item Class: Relics',
+        'Rarity: Magic',
+        'Fortified Urn Relic of Resistance',
+        '--------',
+        'Item Level: 79',
+        '--------',
+        '{ Prefix Modifier "Fortified" (Tier: 1) }',
+        '2(1-3)% to Maximum Honour Resistance',
+        '{ Suffix Modifier "of Resistance" (Tier: 1) }',
+        '32(25-35)% to Honour Resistance',
+      ].join('\n'),
+      relicMatcher,
+    );
+    const fullRanking = rankItemMods(fullRelic);
+    const fullRows = buildInitialFilterRows(fullRelic, fullRanking, [], 0, 'fr');
+    expect(fullRows.filter((r) => r.group === 'affix')).toEqual([]);
+
+    const onePrefixRelic = parsePoE2Item(
+      [
+        'Item Class: Relics',
+        'Rarity: Magic',
+        'Fortified Urn Relic',
+        '--------',
+        'Item Level: 79',
+        '--------',
+        '{ Prefix Modifier "Fortified" (Tier: 1) }',
+        '2(1-3)% to Maximum Honour Resistance',
+      ].join('\n'),
+      relicMatcher,
+    );
+    const onePrefixRanking = rankItemMods(onePrefixRelic);
+    const onePrefixRows = buildInitialFilterRows(onePrefixRelic, onePrefixRanking, [], 0, 'fr');
+    expect(onePrefixRows.find((r) => r.rowKey === 'affix:empty_prefix')).toBeUndefined();
+    expect(onePrefixRows.find((r) => r.rowKey === 'affix:empty_suffix')?.label).toBe('1 Empty Suffix');
+
+    // Defensive guard against stale empty counts when already at cap or estimated
+    const staleFullRelic = {
+      ...fullRelic,
+      affixCounts: {
+        ...fullRelic.affixCounts,
+        emptyPrefixes: 1,
+        emptySuffixes: 1,
+      },
+    };
+    const staleRows = buildInitialFilterRows(staleFullRelic, fullRanking, [], 0, 'fr');
+    expect(staleRows.filter((r) => r.group === 'affix')).toEqual([]);
+  });
 });

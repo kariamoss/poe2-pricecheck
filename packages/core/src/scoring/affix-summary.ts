@@ -1,5 +1,11 @@
 import { DEFAULT_CORE_LOCALE, type CoreLocale } from '../i18n.js';
-import type { AffixType, ParsedItem, ParsedMod } from '../parser/item-parser.js';
+import {
+  MAGIC_ONLY_AFFIX_CATEGORIES,
+  getMaxAffixSlots,
+  type AffixType,
+  type ParsedItem,
+  type ParsedMod,
+} from '../parser/item-parser.js';
 import type { RankedMod } from './mod-ranking.js';
 
 export interface AffixSideSummary {
@@ -72,17 +78,18 @@ function isCategoryEligibleForAffixBalance(item: ParsedItem): boolean {
 }
 
 function resolveMaxSlots(item: ParsedItem): { maxPrefixes: number; maxSuffixes: number } {
+  const cap = getMaxAffixSlots(item.category, item.rarity);
+  if (MAGIC_ONLY_AFFIX_CATEGORIES.has(item.category)) {
+    return cap;
+  }
   if (item.affixCounts.maxPrefixes > 0 && item.affixCounts.maxSuffixes > 0) {
     return {
       maxPrefixes: item.affixCounts.maxPrefixes,
       maxSuffixes: item.affixCounts.maxSuffixes,
     };
   }
-  if (item.rarity === 'Magic') {
-    return { maxPrefixes: 1, maxSuffixes: 1 };
-  }
-  if (item.category === 'jewel') {
-    return { maxPrefixes: 2, maxSuffixes: 2 };
+  if (cap.maxPrefixes > 0 && cap.maxSuffixes > 0) {
+    return cap;
   }
   return { maxPrefixes: 3, maxSuffixes: 3 };
 }
@@ -135,12 +142,13 @@ function buildCraftTooltip(
         : `${suffixes.open} open suffix${suffixes.open > 1 ? 'es' : ''}`,
     );
   }
+  const maxTotal = prefixes.max + suffixes.max;
   const openDesc =
     openParts.length > 0
       ? openParts.join(', ')
       : isFr
-        ? 'aucun slot libre (6/6)'
-        : 'no open slots (6/6)';
+        ? `aucun slot libre (${maxTotal}/${maxTotal})`
+        : `no open slots (${maxTotal}/${maxTotal})`;
 
   let advice = isFr
     ? 'Équilibre préfixes/suffixes (craft ou revente directe)'

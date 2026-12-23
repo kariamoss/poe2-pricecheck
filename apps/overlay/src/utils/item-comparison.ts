@@ -1,5 +1,7 @@
 import {
   evaluatePseudoMods,
+  getMaxAffixSlots,
+  type ItemRarity,
   type ItemRankingResult,
   type ParsedItem,
   type TradeListing,
@@ -148,17 +150,25 @@ function estimateListedOpenSlots(
   if (!details?.extendedMods) {
     return undefined;
   }
-  const rarity = details.rarity?.toLowerCase();
-  const maxAffixes =
-    rarity === 'magic' ? 2 : rarity === 'rare' ? (category === 'jewel' ? 4 : 6) : 0;
+  const rawRarity = details.rarity?.toLowerCase();
+  const normalizedRarity: ItemRarity | null =
+    rawRarity === 'magic' ? 'Magic' : rawRarity === 'rare' ? 'Rare' : null;
+  if (!normalizedRarity) {
+    return undefined;
+  }
+  const { maxPrefixes, maxSuffixes } = getMaxAffixSlots(category, normalizedRarity);
+  const maxAffixes = maxPrefixes + maxSuffixes;
   if (maxAffixes === 0) {
     return undefined;
   }
 
-  const affixSections = ['explicit', 'fractured', 'desecrated', 'crafted'] as const;
+  const affixSections = ['explicit', 'fractured', 'desecrated', 'crafted', 'sanctum'] as const;
   let usedAffixes = 0;
   let sawExtendedEntries = false;
   for (const sec of affixSections) {
+    if (sec === 'sanctum' && category !== 'sanctum.relic') {
+      continue;
+    }
     const entries = details.extendedMods[sec];
     if (Array.isArray(entries) && entries.length > 0) {
       sawExtendedEntries = true;

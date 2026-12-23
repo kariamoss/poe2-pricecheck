@@ -115,7 +115,9 @@ export {
 
 export {
   InvalidPoE2ItemError,
+  MAGIC_ONLY_AFFIX_CATEGORIES,
   computeNormalizedProperties,
+  getMaxAffixSlots,
   isValidPoE2ItemText,
   normalizeItemCategory,
   parsePoE2Item,
@@ -397,6 +399,7 @@ export {
 } from './pricing/currency-exchange-client.js';
 
 export {
+  cleanExchangeOcrText,
   collectExchangeCandidates,
   levenshteinDistance,
   matchCurrencyFromOcrLines,
