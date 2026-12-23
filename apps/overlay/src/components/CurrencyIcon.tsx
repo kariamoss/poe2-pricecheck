@@ -6,6 +6,8 @@ import { formatShortCurrency } from '../utils/filter-state.js';
 interface CurrencyIconProps {
   currency: string;
   staticData?: TradeStaticCategory[] | undefined;
+  /** Optional fallback icon URL (e.g. from poe.ninja catalog) when staticData has no entry */
+  fallbackUrl?: string | undefined;
   size?: number;
   title?: string;
   showFallbackText?: boolean;
@@ -13,15 +15,23 @@ interface CurrencyIconProps {
   reserveSlot?: boolean;
 }
 
+function normalizeIconUrl(raw: string | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return trimmed.startsWith('/') ? `https://web.poecdn.com${trimmed}` : `https://web.poecdn.com/${trimmed}`;
+}
+
 export function CurrencyIcon({
   currency,
   staticData,
+  fallbackUrl,
   size = 18,
   title,
   showFallbackText = false,
   reserveSlot = false,
 }: CurrencyIconProps) {
-  const url = resolveCurrencyIconUrl(currency, staticData);
+  const url = resolveCurrencyIconUrl(currency, staticData) ?? normalizeIconUrl(fallbackUrl);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

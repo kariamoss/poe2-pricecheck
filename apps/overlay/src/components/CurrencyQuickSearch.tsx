@@ -45,7 +45,7 @@ export function CurrencyQuickSearch({
 
   const results = useMemo(() => {
     if (!rates) return [];
-    return searchExchangeCatalog(query, rates, staticData, 8);
+    return searchExchangeCatalog(query, rates, staticData, 20);
   }, [query, rates, staticData]);
 
   return (
@@ -95,7 +95,13 @@ export function CurrencyQuickSearch({
               aria-selected={false}
             >
               <span className="cc-qs-item-left">
-                <CurrencyIcon currency={entry.id} staticData={staticData} size={14} />
+                <CurrencyIcon
+                  currency={entry.id}
+                  staticData={staticData}
+                  fallbackUrl={entry.icon}
+                  size={16}
+                  reserveSlot
+                />
                 <span className="cc-qs-item-name">{entry.name}</span>
               </span>
               <span className="cc-qs-item-val mono">{formatQuickEx(entry.valueInExalted)}</span>

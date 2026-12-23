@@ -2603,7 +2603,9 @@ export function App() {
   const isHomeMode =
     !onboardingOpen && !exchangeOpen && !orderbookOpen && !isPricing && !outcome && !errorBanner;
   const orderbookSubtitle = liveOrderbook
-    ? `${liveOrderbook.wantCurrency?.name ?? 'I WANT'} <-> ${liveOrderbook.haveCurrency?.name ?? 'I HAVE'}`
+    ? liveOrderbook.wantCurrency || liveOrderbook.haveCurrency
+      ? `${liveOrderbook.wantCurrency?.name ?? '?'} <-> ${liveOrderbook.haveCurrency?.name ?? '?'}`
+      : undefined
     : undefined;
   const frameRaritySlug = exchangeOpen || orderbookOpen || isHomeMode ? 'currency' : cardRaritySlug;
   const exchangeTabLabel = t('header.exchangeSubtitleDefault');
