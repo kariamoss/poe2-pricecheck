@@ -1,0 +1,10 @@
+Item Class: Relics
+Rarity: Magic
+Fortified Urn Relic of Resistance
+--------
+Item Level: 79
+--------
+{ Prefix Modifier "Fortified" (Tier: 1) }
+2(1-3)% to Maximum Honour Resistance
+{ Suffix Modifier "of Resistance" (Tier: 1) }
+32(25-35)% to Honour Resistance

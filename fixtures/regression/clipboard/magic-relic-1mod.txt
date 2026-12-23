@@ -1,0 +1,8 @@
+Item Class: Relics
+Rarity: Magic
+Enduring Seal Relic
+--------
+Item Level: 80
+--------
+{ Prefix Modifier "Enduring" (Tier: 1) }
+25(20-30)% increased maximum Honour

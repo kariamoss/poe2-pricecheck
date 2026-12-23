@@ -1,0 +1,16 @@
+{
+  "category": "sanctum.relic",
+  "rarity": "Magic",
+  "typeLine": "Fortified Urn Relic of Resistance",
+  "mode": "trade-search",
+  "tradeCategory": "sanctum.relic",
+  "tradeType": "Urn Relic",
+  "affixCounts": {
+    "prefixes": 1,
+    "suffixes": 1,
+    "maxPrefixes": 1,
+    "maxSuffixes": 1,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 0
+  }
+}

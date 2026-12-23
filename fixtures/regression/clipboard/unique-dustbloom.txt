@@ -1,0 +1,28 @@
+Item Class: Body Armours
+Rarity: Unique
+Dustbloom
+Studded Vest
+--------
+Evasion Rating: 431 (augmented)
+--------
+Requires: Level 26, 43 Dex
+--------
+Item Level: 26
+--------
+{ Unique Modifier — Evasion }
+122(100-150)% increased Evasion Rating
+{ Unique Modifier — Elemental, Cold, Resistance }
++29(20-30)% to Cold Resistance
+{ Unique Modifier — Energy Shield }
+23(10-50)% increased Energy Shield Recharge Rate
+{ Unique Modifier — Life, Mana }
+23(10-50)% increased Life and Mana Recovery from Flasks
+{ Unique Modifier }
+Gain 1 Fragile Regrowth each second
+{ Unique Modifier — Life, Mana }
+34(10-50)% increased Life and Mana Regeneration Rate
+{ Unique Modifier }
+31(10-50)% increased speed of Recoup Effects
+--------
+Wraeclast has suffered many great disasters,
+but life always springs back anew.

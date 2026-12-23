@@ -1,0 +1,15 @@
+{
+  "category": "map.waystone",
+  "rarity": "Rare",
+  "name": "Blighted Wasteland",
+  "typeLine": "Waystone (Tier 15)",
+  "mode": "trade-search",
+  "tradeCategory": "map.waystone",
+  "states": {
+    "corrupted": true
+  },
+  "affixCounts": {
+    "maxPrefixes": 3,
+    "maxSuffixes": 3
+  }
+}

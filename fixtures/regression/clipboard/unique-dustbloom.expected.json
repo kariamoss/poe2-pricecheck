@@ -1,0 +1,15 @@
+{
+  "category": "armour.chest",
+  "rarity": "Unique",
+  "name": "Dustbloom",
+  "typeLine": "Studded Vest",
+  "mode": "trade-search",
+  "tradeName": "Dustbloom",
+  "tradeType": "Studded Vest",
+  "affixCounts": {
+    "maxPrefixes": 0,
+    "maxSuffixes": 0,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 0
+  }
+}

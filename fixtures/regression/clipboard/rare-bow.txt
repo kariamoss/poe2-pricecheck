@@ -1,0 +1,25 @@
+Item Class: Bows
+Rarity: Rare
+Pain Blast
+Dualstring Bow
+--------
+Quality: +20% (augmented)
+Physical Damage: 120-210 (augmented)
+Critical Hit Chance: 6.50% (augmented)
+Attacks per Second: 1.44 (augmented)
+--------
+Requires: Level 72, 165 Dex
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+Bow Attacks fire 1 additional Arrow (implicit)
+--------
+{ Prefix Modifier "Merciless" (Tier: 1) — Damage, Physical, Attack }
+170(160-179)% increased Physical Damage
+{ Prefix Modifier "Flaring" (Tier: 1) — Damage, Physical, Attack }
+Adds 28(25-32) to 54(48-60) Physical Damage
+{ Suffix Modifier "of Celebration" (Tier: 1) — Attack, Speed }
+20(18-20)% increased Attack Speed
+{ Suffix Modifier "of the Sniper" (Tier: 1) — Attack }
+Bow Attacks fire 2 additional Arrows

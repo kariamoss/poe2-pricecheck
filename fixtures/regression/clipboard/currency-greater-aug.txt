@@ -1,0 +1,9 @@
+Item Class: Stackable Currency
+Rarity: Currency
+Greater Orb of Augmentation
+--------
+Stack Size: 5/20
+--------
+Augments a Magic item with a new random modifier
+Right click this item then left click a Magic item to apply it.
+Shift click to unstack.

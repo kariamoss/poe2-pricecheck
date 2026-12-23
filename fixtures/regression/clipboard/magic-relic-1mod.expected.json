@@ -1,0 +1,16 @@
+{
+  "category": "sanctum.relic",
+  "rarity": "Magic",
+  "typeLine": "Enduring Seal Relic",
+  "mode": "trade-search",
+  "tradeCategory": "sanctum.relic",
+  "tradeType": "Seal Relic",
+  "affixCounts": {
+    "prefixes": 1,
+    "suffixes": 0,
+    "maxPrefixes": 1,
+    "maxSuffixes": 1,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 1
+  }
+}

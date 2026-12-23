@@ -1,0 +1,16 @@
+{
+  "category": "flask.life",
+  "rarity": "Magic",
+  "typeLine": "Abundant Ultimate Life Flask of the Alchemist",
+  "mode": "trade-search",
+  "tradeCategory": "flask.life",
+  "tradeType": "Ultimate Life Flask",
+  "affixCounts": {
+    "prefixes": 1,
+    "suffixes": 1,
+    "maxPrefixes": 1,
+    "maxSuffixes": 1,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 0
+  }
+}

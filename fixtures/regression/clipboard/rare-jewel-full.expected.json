@@ -1,0 +1,16 @@
+{
+  "category": "jewel",
+  "rarity": "Rare",
+  "name": "Hypnotic Glimmer",
+  "typeLine": "Emerald",
+  "mode": "trade-search",
+  "tradeCategory": "jewel",
+  "affixCounts": {
+    "prefixes": 2,
+    "suffixes": 2,
+    "maxPrefixes": 2,
+    "maxSuffixes": 2,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 0
+  }
+}

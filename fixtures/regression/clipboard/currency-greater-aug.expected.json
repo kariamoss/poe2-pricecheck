@@ -1,0 +1,7 @@
+{
+  "category": "currency",
+  "rarity": "Currency",
+  "typeLine": "Greater Orb of Augmentation",
+  "mode": "direct-currency",
+  "directCurrencyId": "greater-orb-of-augmentation"
+}

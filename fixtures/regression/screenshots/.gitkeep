@@ -1,0 +1,2 @@
+# Drop real PoE2 PNG screenshots (<name>.png + <name>.expected.json) here.
+# Run `npm run test:ocr` on Windows to verify WinRT OCR extraction.

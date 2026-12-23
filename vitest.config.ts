@@ -14,6 +14,7 @@ export default defineConfig({
       'packages/*/test/**/*.test.ts',
       'apps/*/test/**/*.test.ts',
       'apps/*/src/**/__tests__/**/*.test.ts',
+      'scripts/**/*.test.mjs',
     ],
   },
 });

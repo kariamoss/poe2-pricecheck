@@ -1,0 +1,20 @@
+Item Class: Rings
+Rarity: Rare
+Blight Band
+Sapphire Ring
+--------
+Requires: Level 58
+--------
+Item Level: 80
+--------
+{ Implicit Modifier — Elemental, Cold, Resistance }
++25(20-30)% to Cold Resistance (implicit)
+--------
+{ Prefix Modifier "Vigorous" (Tier: 1) — Life }
++86(80-89) to maximum Life
+{ Prefix Modifier "Flaring" (Tier: 2) — Damage, Physical, Attack }
+Adds 12(10-14) to 22(18-24) Physical Damage to Attacks
+{ Suffix Modifier "of the Dragon" (Tier: 1) — Elemental, Fire, Resistance }
++40(36-40)% to Fire Resistance
+{ Suffix Modifier "of the Storm" (Tier: 1) — Elemental, Lightning, Resistance }
++38(36-40)% to Lightning Resistance

@@ -1,0 +1,17 @@
+{
+  "category": "weapon.bow",
+  "rarity": "Rare",
+  "name": "Pain Blast",
+  "typeLine": "Dualstring Bow",
+  "mode": "trade-search",
+  "tradeCategory": "weapon.bow",
+  "affixCounts": {
+    "prefixes": 2,
+    "suffixes": 2,
+    "maxPrefixes": 3,
+    "maxSuffixes": 3,
+    "emptyPrefixes": 1,
+    "emptySuffixes": 1
+  },
+  "requiredFilterIds": ["PDPS"]
+}

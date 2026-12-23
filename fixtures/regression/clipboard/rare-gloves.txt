@@ -1,0 +1,21 @@
+Item Class: Gloves
+Rarity: Rare
+Grim Knuckle
+Bolstered Mitts
+--------
+Armour: 75
+--------
+Requires: Level 27, 35 Str
+--------
+Sockets: S
+--------
+Item Level: 34
+--------
+{ Prefix Modifier "Humming" (Tier: 9) — Damage, Elemental, Lightning, Attack }
+Adds 1 to 6(4-6) Lightning damage to Attacks
+{ Prefix Modifier "Cerulean" (Tier: 5) — Mana }
++55(55-64) to maximum Mana
+{ Prefix Modifier "Honed" (Tier: 6) — Damage, Physical, Attack }
+Adds 4(4-6) to 11(8-11) Physical Damage to Attacks
+{ Suffix Modifier "of Conquest" (Tier: 5) — Life }
+Gain 19(19-28) Life per enemy killed

@@ -1,0 +1,22 @@
+Item Class: Waystones
+Rarity: Rare
+Blighted Wasteland
+Waystone (Tier 15)
+--------
+Waystone Tier: 15
+Revives Available: 4
+Item Quantity: +42%
+Item Rarity: +85%
+Monster Pack Size: +26%
+Rare Monsters: +48%
+Waystone Drop Chance: +140%
+--------
+Item Level: 81
+--------
+{ Enchant Modifier }
+Players in Area are 36% Delirious
+--------
+{ Prefix Modifier "Electrified" (Tier: 1) }
+Monsters deal 45% of Damage as Extra Lightning
+--------
+Corrupted

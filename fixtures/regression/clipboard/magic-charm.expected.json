@@ -1,0 +1,16 @@
+{
+  "category": "flask.charm",
+  "rarity": "Magic",
+  "typeLine": "Soaked Silver Charm of the Wide",
+  "mode": "trade-search",
+  "tradeCategory": "flask.charm",
+  "tradeType": "Silver Charm",
+  "affixCounts": {
+    "prefixes": 1,
+    "suffixes": 1,
+    "maxPrefixes": 1,
+    "maxSuffixes": 1,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 0
+  }
+}

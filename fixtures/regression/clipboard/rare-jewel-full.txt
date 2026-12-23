@@ -1,0 +1,15 @@
+Item Class: Jewels
+Rarity: Rare
+Hypnotic Glimmer
+Emerald
+--------
+Item Level: 79
+--------
+{ Prefix Modifier "Glacial" (Tier: 1) — Damage, Elemental, Cold }
+14(10-15)% increased Cold Damage
+{ Prefix Modifier "Vicious" (Tier: 1) — Damage, Attack }
+14(10-15)% increased Damage with Bow Skills
+{ Suffix Modifier "of Quickening" (Tier: 1) — Attack, Speed }
+4(3-5)% increased Attack Speed
+{ Suffix Modifier "of Piercing" (Tier: 1) — Critical }
+18(15-20)% increased Critical Damage Bonus

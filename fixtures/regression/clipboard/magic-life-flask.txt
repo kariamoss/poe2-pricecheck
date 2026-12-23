@@ -1,0 +1,14 @@
+Item Class: Life Flasks
+Rarity: Magic
+Abundant Ultimate Life Flask of the Alchemist
+--------
+Recovers 920 Life over 3 Seconds
+Consumes 10 of 75 Charges on use
+Currently has 75 Charges
+--------
+Item Level: 76
+--------
+{ Prefix Modifier "Abundant" (Tier: 1) — Flask }
+40(35-45)% increased Amount Recovered
+{ Suffix Modifier "of the Alchemist" (Tier: 1) — Flask }
+25(20-30)% increased Charges gained

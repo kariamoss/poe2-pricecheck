@@ -1,0 +1,22 @@
+Item Class: Charms
+Rarity: Magic
+Soaked Silver Charm of the Wide
+--------
+Lasts 3 Seconds
+Consumes 20 of 51 (augmented) Charges on use
+Currently has 51 Charges
+Your speed is unaffected by Slows
+--------
+Requires: Level 11
+--------
+Item Level: 15
+--------
+{ Implicit Modifier }
+Used when you are affected by a Slow
+--------
+{ Prefix Modifier "Soaked" (Tier: 7) — Charm, Mana }
+Recover 44(33-50) Mana when Used
+{ Suffix Modifier "of the Wide" (Tier: 6) }
+29(23-30)% increased maximum Charges
+--------
+Used automatically when condition is met. Can only hold charges while in belt. Refill at Wells or by killing monsters.

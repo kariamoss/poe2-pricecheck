@@ -1,0 +1,16 @@
+{
+  "category": "armour.gloves",
+  "rarity": "Rare",
+  "name": "Grim Knuckle",
+  "typeLine": "Bolstered Mitts",
+  "mode": "trade-search",
+  "tradeCategory": "armour.gloves",
+  "affixCounts": {
+    "prefixes": 3,
+    "suffixes": 1,
+    "maxPrefixes": 3,
+    "maxSuffixes": 3,
+    "emptyPrefixes": 0,
+    "emptySuffixes": 2
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "category": "accessory.ring",
+  "rarity": "Rare",
+  "name": "Blight Band",
+  "typeLine": "Sapphire Ring",
+  "mode": "trade-search",
+  "tradeCategory": "accessory.ring",
+  "affixCounts": {
+    "prefixes": 2,
+    "suffixes": 2,
+    "maxPrefixes": 3,
+    "maxSuffixes": 3,
+    "emptyPrefixes": 1,
+    "emptySuffixes": 1
+  },
+  "requiredFilterIds": ["pseudo.pseudo_total_elemental_resistance"]
+}

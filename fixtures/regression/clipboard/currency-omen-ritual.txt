@@ -1,0 +1,8 @@
+Item Class: Omens
+Rarity: Currency
+Omen of Sanctification
+--------
+Stack Size: 1/10
+--------
+While this item is active in your inventory when you finish a Ritual, it will be Sanctified.
+Right click to set active in your inventory.
