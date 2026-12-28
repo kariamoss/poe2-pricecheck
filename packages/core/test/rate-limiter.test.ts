@@ -573,4 +573,141 @@ describe('RateLimitGuard', () => {
     expect(clock.sleptMs).toHaveLength(1);
     expect(clock.sleptMs[0]).toBeGreaterThanOrEqual(300_000);
   });
+
+  it('computes exact monotonic wait time until utilization drops below background threshold', () => {
+    const clock = createFakeClock(30_000_000);
+    const guard = new RateLimitGuard({
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+
+    // 4/5 hits on a 10s window recorded at t=0
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '5:10:60',
+          'x-rate-limit-ip-state': '4:10:0',
+        },
+      },
+      'trade-search-request-limit',
+    );
+
+    const w1 = guard.getWaitUntilUtilizationBelow(['trade-search-request-limit'], 0.72);
+    expect(w1.waitMs).toBe(10_500);
+    expect(w1.blockingLabel).toBe('4/5 (10s)');
+
+    // Advance 4s -> wait strictly decreases by 4s (no 3s/4s bouncing!)
+    clock.advance(4_000);
+    const w2 = guard.getWaitUntilUtilizationBelow(['trade-search-request-limit'], 0.72);
+    expect(w2.waitMs).toBe(6_500);
+
+    // Advance 7s -> cleared
+    clock.advance(7_000);
+    const w3 = guard.getWaitUntilUtilizationBelow(['trade-search-request-limit'], 0.72);
+    expect(w3.waitMs).toBe(0);
+  });
+
+  it('tracks blockedUntil from Retry-After and skips auto-retry on HTTP 429 when skip429Retry=true', async () => {
+    const clock = createFakeClock(40_000_000);
+    const guard = new RateLimitGuard({
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+    let calls = 0;
+    const wrapped = guard.wrapTransport(
+      {
+        async request() {
+          calls++;
+          return {
+            status: 429,
+            headers: {
+              'x-rate-limit-policy': 'trade-search-request-limit',
+              'retry-after': '2',
+            },
+            body: JSON.stringify({ error: { message: 'Too Many Requests' } }),
+          };
+        },
+      },
+      () => 'trade-search-request-limit',
+      { retryOn429: true, max429RetryWaitMs: 5_000 },
+    );
+
+    const resp = await wrapped.request({
+      method: 'POST',
+      url: 'https://www.pathofexile.com/api/trade2/search/Standard',
+      skip429Retry: true,
+    });
+    expect(resp.status).toBe(429);
+    expect(calls).toBe(1);
+    expect(guard.getBlockedUntilMs(['trade-search-request-limit'])).toBe(40_000_000 + 2_000);
+    expect(clock.sleptMs).toHaveLength(0);
+
+    // Headerless 429 also sets conservative 10s blockedUntil
+    guard.recordResponse({ status: 429, headers: {} }, 'trade-fetch-request-limit');
+    expect(guard.getBlockedUntilMs(['trade-fetch-request-limit'])).toBe(40_000_000 + 10_000);
+  });
+
+  it('proactively waits on X-Rate-Limit-Ip-State when currentHits >= max - 1 on 60s/300s tiers or activePenalty > 0', () => {
+    const clock = createFakeClock(50_000_000);
+    const guard = new RateLimitGuard({
+      safetyMarginMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+
+    // 14/15 on 60s window and 20/30 on 300s window -> proactively waits on the 60s tier
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '5:10:60,15:60:300,30:300:600',
+          'x-rate-limit-ip-state': '1:10:0,14:60:0,20:300:0',
+        },
+      },
+      'trade-search-request-limit',
+    );
+
+    const w60 = guard.getWaitUntilUtilizationBelow(['trade-search-request-limit'], 0.72);
+    expect(w60.waitMs).toBeGreaterThanOrEqual(60_000);
+    expect(w60.blockingLabel).toBe('14/15 (60s)');
+
+    // 29/30 on 300s window -> proactively waits on the 300s tier even when 10s/60s are low
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '5:10:60,15:60:300,30:300:600',
+          'x-rate-limit-ip-state': '1:10:0,2:60:0,29:300:0',
+        },
+      },
+      'trade-search-request-limit',
+    );
+    const w300 = guard.getWaitUntilUtilizationBelow(['trade-search-request-limit'], 0.72);
+    expect(w300.waitMs).toBeGreaterThanOrEqual(300_000);
+    expect(w300.blockingLabel).toBe('29/30 (300s)');
+
+    // activePenalty > 0 immediately blocks until now + activePenalty
+    guard.recordResponse(
+      {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '5:10:60,15:60:300,30:300:600',
+          'x-rate-limit-ip-state': '2:10:0,5:60:0,29:300:600',
+        },
+      },
+      'trade-search-request-limit',
+    );
+    expect(guard.getBlockedUntilMs(['trade-search-request-limit'])).toBe(50_000_000 + 600_000);
+  });
 });

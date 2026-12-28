@@ -200,6 +200,40 @@ describe('POESESSID sanitization & passive Trade2 auth detection', () => {
     expect(client.getRateLimitStatus().authStatus).toBe('expired');
   });
 
+  it('logs idsCount and authDowngradedReason=missing-account-ratelimit-header in JSONL debug log', async () => {
+    const debugEntries: Array<Record<string, unknown>> = [];
+    const client = new TradeClient({
+      transport: {
+        async request(): Promise<HttpResponse> {
+          return {
+            status: 200,
+            headers: {
+              'x-rate-limit-policy': 'trade-search-request-limit',
+              'x-rate-limit-rules': 'Ip',
+              'x-rate-limit-ip': '5:10:60',
+              'x-rate-limit-ip-state': '1:10:0',
+            },
+            body: JSON.stringify({ id: 'q_ip', total: 91, result: ['a', 'b', 'c'] }),
+          };
+        },
+      },
+      rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
+      sessionCookie: 'stale_cookie_val',
+      onHttpDebugLog: (entry) => debugEntries.push(entry as unknown as Record<string, unknown>),
+    });
+
+    await client.search('Standard', {
+      query: { status: { option: 'any' }, filters: {} },
+      sort: { indexed: 'desc' },
+    });
+
+    expect(debugEntries).toHaveLength(1);
+    expect(debugEntries[0]!['total']).toBe(91);
+    expect(debugEntries[0]!['idsCount']).toBe(3);
+    expect(debugEntries[0]!['authDowngradedReason']).toBe('missing-account-ratelimit-header');
+    expect(JSON.stringify(debugEntries[0])).not.toContain('stale_cookie_val');
+  });
+
   it('marks authStatus as expired and retries guest fallback on HTTP 400 complex/login error', async () => {
     const seenBodies: Array<{ query: { stats: Array<{ type: string; filters: unknown[] }> } }> = [];
     const rawRing = `Item Class: Rings
@@ -367,5 +401,132 @@ Item Level: 82
     expect(searchFilterCounts[1]!).toBeLessThan(searchFilterCounts[0]!);
     expect(ladder.queryId).toBe('q_reduced');
     expect(ladder.relaxationReason).toContain('Session Trade2 expirée');
+  });
+
+  it('never marks session expired on Cloudflare 403 or 429, and falls back anonymously on 401 without re-sending expired cookie', async () => {
+    const cookiesSeen: Array<string | undefined> = [];
+    let callCount = 0;
+
+    const transport403: HttpTransport = {
+      async request(req): Promise<HttpResponse> {
+        cookiesSeen.push(req.headers?.['cookie']);
+        return {
+          status: 403,
+          headers: {},
+          body: '<html>Cloudflare challenge</html>',
+        };
+      },
+    };
+
+    const client403 = new TradeClient({
+      transport: transport403,
+      rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
+      sessionCookie: 'valid_token',
+    });
+    await expect(
+      client403.search('Standard', { query: { status: { option: 'any' }, filters: {} }, sort: { price: 'asc' } }),
+    ).rejects.toThrow();
+    expect(client403.getAuthStatus()).toBe('configured');
+
+    const fallbackCookies: Array<string | undefined> = [];
+    const transport401: HttpTransport = {
+      async request(req): Promise<HttpResponse> {
+        callCount++;
+        fallbackCookies.push(req.headers?.['cookie']);
+        if (callCount === 1) {
+          return {
+            status: 401,
+            headers: {},
+            body: JSON.stringify({ error: { message: 'Unauthorized' } }),
+          };
+        }
+        return {
+          status: 200,
+          headers: {
+            'x-rate-limit-policy': 'trade-search-request-limit',
+            'x-rate-limit-rules': 'Ip',
+            'x-rate-limit-ip': '5:10:60',
+            'x-rate-limit-ip-state': '1:10:0',
+          },
+          body: JSON.stringify({ id: 'q_anon_ok', total: 2, result: ['r1'] }),
+        };
+      },
+    };
+
+    const expiredEvents: number[] = [];
+    const client401 = new TradeClient({
+      transport: transport401,
+      rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
+      sessionCookie: 'expired_token',
+      onAuthExpired: ({ status }) => expiredEvents.push(status),
+    });
+
+    const first = await client401.search('Standard', {
+      query: { status: { option: 'any' }, filters: {} },
+      sort: { price: 'asc' },
+    });
+    expect(first.queryId).toBe('q_anon_ok');
+    expect(client401.getAuthStatus()).toBe('expired');
+    expect(expiredEvents).toEqual([401]);
+    // 1st sent cookie, 2nd retried anonymously
+    expect(fallbackCookies).toEqual(['POESESSID=expired_token', undefined]);
+
+    // Subsequent request MUST NOT re-send the expired cookie
+    await client401.search('Standard', {
+      query: { status: { option: 'any' }, filters: {} },
+      sort: { price: 'asc' },
+    });
+    expect(fallbackCookies).toEqual(['POESESSID=expired_token', undefined, undefined]);
+  });
+
+  it('stops immediately on 401 without retrying when disableAnonFallback=true and emits cookie-free JSONL debug log', async () => {
+    let calls = 0;
+    const debugEntries: Array<Record<string, unknown>> = [];
+    const client = new TradeClient({
+      transport: {
+        async request(): Promise<HttpResponse> {
+          calls++;
+          return {
+            status: 401,
+            headers: {
+              'x-rate-limit-policy': 'trade-search-request-limit',
+              'x-rate-limit-ip': '5:10:60',
+              'x-rate-limit-ip-state': '1:10:0',
+              server: 'cloudflare',
+              'cf-ray': 'abc123-MRS',
+            },
+            body: JSON.stringify({ error: { message: 'Session expired' } }),
+          };
+        },
+      },
+      rateLimiter: new RateLimitGuard({ sleep: async () => {} }),
+      sessionCookie: 'super_secret_cookie_value',
+      onHttpDebugLog: (entry) => debugEntries.push(entry as unknown as Record<string, unknown>),
+    });
+
+    await expect(
+      client.search(
+        'Standard',
+        {
+          query: {
+            status: { option: 'any' },
+            filters: { trade_filters: { filters: { account: { input: 'Hero#1234' } } } },
+          },
+          sort: { indexed: 'desc' },
+        },
+        { disableAnonFallback: true, debugSource: 'stash-global' },
+      ),
+    ).rejects.toThrow(/401/);
+
+    expect(calls).toBe(1);
+    expect(client.getAuthStatus()).toBe('expired');
+    expect(debugEntries).toHaveLength(1);
+    expect(debugEntries[0]!['source']).toBe('stash-global');
+    expect(debugEntries[0]!['endpoint']).toBe('search');
+    expect(debugEntries[0]!['mode']).toBe('auth');
+    expect(debugEntries[0]!['hasAccountFilter']).toBe(true);
+    expect(debugEntries[0]!['status']).toBe(401);
+    expect(debugEntries[0]!['cfRay']).toBe('abc123-MRS');
+    expect(JSON.stringify(debugEntries[0])).not.toContain('super_secret_cookie_value');
   });
 });

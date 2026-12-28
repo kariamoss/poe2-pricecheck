@@ -62,6 +62,8 @@ export interface RateLimitGuardOptions {
   headroomResolver?: (maxHits: number, periodSeconds: number) => number;
   /** Optional hook invoked right before sleeping for a rate-limit window. */
   onWait?: (info: RateLimitWaitInfo) => void;
+  /** Optional hook invoked immediately after a 429 or server rate-limit state header is recorded (for instant disk persistence). */
+  onResponseRecorded?: (info: { status: number; policy: string }) => void;
   /** Clock provider (defaults to Date.now). */
   now?: () => number;
   /** Sleep provider (defaults to global setTimeout). */
@@ -274,6 +276,9 @@ export class RateLimitGuard {
   private readonly safetyMarginMs: number;
   private readonly headroomResolver: ((maxHits: number, periodSeconds: number) => number) | undefined;
   private readonly onWait: ((info: RateLimitWaitInfo) => void) | undefined;
+  private readonly onResponseRecorded:
+    | ((info: { status: number; policy: string }) => void)
+    | undefined;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -282,6 +287,7 @@ export class RateLimitGuard {
     this.safetyMarginMs = options.safetyMarginMs ?? DEFAULT_SAFETY_MARGIN_MS;
     this.headroomResolver = options.headroomResolver;
     this.onWait = options.onWait;
+    this.onResponseRecorded = options.onResponseRecorded;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
   }
@@ -398,10 +404,22 @@ export class RateLimitGuard {
     const retryAfterMs = parseRetryAfterMs(headers['retry-after'], now);
     if (retryAfterMs !== null) {
       state.retryAfterUntilMs = Math.max(state.retryAfterUntilMs, now + retryAfterMs);
+    } else if (response.status === 429) {
+      // Conservative backoff when a 429 arrives without a Retry-After header
+      state.retryAfterUntilMs = Math.max(state.retryAfterUntilMs, now + 10_000);
     }
+
+    const shouldNotify =
+      response.status === 429 ||
+      retryAfterMs !== null ||
+      Boolean(headers['x-rate-limit-ip-state']) ||
+      Boolean(headers['x-rate-limit-account-state']);
 
     const rulesHeader = headers['x-rate-limit-rules'];
     if (!rulesHeader) {
+      if (shouldNotify) {
+        this.onResponseRecorded?.({ status: response.status, policy: policyName });
+      }
       return;
     }
 
@@ -477,6 +495,10 @@ export class RateLimitGuard {
 
       state.rules.set(ruleKey, updatedTiers);
     }
+
+    if (shouldNotify) {
+      this.onResponseRecorded?.({ status: response.status, policy: policyName });
+    }
   }
 
   /**
@@ -522,6 +544,129 @@ export class RateLimitGuard {
     }
     const now = this.now();
     return this.computeRequiredWait(policy, state, now).requiredBaseWaitMs;
+  }
+
+  /**
+   * Return the exact epoch timestamp (ms) until which any of `policies` is explicitly
+   * blocked by an active `Retry-After` or GGG tier restriction, or `0` if unblocked.
+   */
+  getBlockedUntilMs(policies?: readonly string[]): number {
+    const targetNames =
+      policies && policies.length > 0
+        ? Array.from(new Set(policies))
+        : Array.from(new Set([...this.policies.keys(), ...this.syntheticCaps.keys()]));
+    const now = this.now();
+    let maxBlockedUntil = 0;
+
+    for (const name of targetNames) {
+      const state = this.policies.get(name);
+      if (!state) {
+        continue;
+      }
+      if (state.retryAfterUntilMs > now && state.retryAfterUntilMs > maxBlockedUntil) {
+        maxBlockedUntil = state.retryAfterUntilMs;
+      }
+      for (const tiers of state.rules.values()) {
+        for (const tier of tiers) {
+          this.pruneExpiredHits(tier, now);
+          if (tier.restrictedUntilMs > now && tier.restrictedUntilMs > maxBlockedUntil) {
+            maxBlockedUntil = tier.restrictedUntilMs;
+          }
+        }
+      }
+    }
+
+    return maxBlockedUntil;
+  }
+
+  /**
+   * Compute the exact monotonic delay (ms) until all active sliding-window tiers across
+   * `policies` fall strictly below `maxUtilization` (e.g. `0.72` for background tasks),
+   * returning a concise human-readable `blockingLabel` (e.g. `"4/5 (10s)"`).
+   * Never invents an arbitrary constant retry delay.
+   */
+  getWaitUntilUtilizationBelow(
+    policies: readonly string[],
+    maxUtilization: number,
+  ): { waitMs: number; blockingLabel?: string } {
+    const targetNames =
+      policies.length > 0
+        ? Array.from(new Set(policies))
+        : Array.from(new Set([...this.policies.keys(), ...this.syntheticCaps.keys()]));
+    const now = this.now();
+    let maxWaitMs = 0;
+    let blockingLabel: string | undefined;
+
+    for (const name of targetNames) {
+      const state = this.policies.get(name);
+      if (state) {
+        if (state.retryAfterUntilMs > now) {
+          const w = state.retryAfterUntilMs - now;
+          if (w > maxWaitMs) {
+            maxWaitMs = w;
+            blockingLabel = `Retry-After`;
+          }
+        }
+        for (const tiers of state.rules.values()) {
+          for (const tier of tiers) {
+            this.pruneExpiredHits(tier, now);
+            if (tier.restrictedUntilMs > now) {
+              const w = tier.restrictedUntilMs - now;
+              if (w > maxWaitMs) {
+                maxWaitMs = w;
+                blockingLabel = `${tier.hitTimestamps.length}/${tier.maxHits} (${tier.periodSeconds}s)`;
+              }
+              continue;
+            }
+            if (tier.maxHits <= 0) {
+              continue;
+            }
+            // Keep at most `maxAllowedHits` inside the window so `hits / maxHits < maxUtilization`,
+            // AND always wait proactively when `currentHits >= max - 1` on any tier (short, 60s, 300s)
+            // so background scans never trip a 600s penalty.
+            const maxAllowedHits = Math.max(0, Math.floor(tier.maxHits * maxUtilization));
+            const effectiveMaxHits = Math.max(
+              0,
+              Math.min(tier.maxHits - 2, maxAllowedHits),
+            );
+            if (tier.hitTimestamps.length > effectiveMaxHits) {
+              const excessCount = tier.hitTimestamps.length - effectiveMaxHits;
+              const releaseHitTs = tier.hitTimestamps[excessCount - 1];
+              if (releaseHitTs !== undefined) {
+                const releaseAtMs = releaseHitTs + tier.periodSeconds * 1000 + this.safetyMarginMs;
+                const w = Math.max(0, releaseAtMs - now);
+                if (w > maxWaitMs) {
+                  maxWaitMs = w;
+                  blockingLabel = `${tier.hitTimestamps.length}/${tier.maxHits} (${tier.periodSeconds}s)`;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const syn = this.syntheticCaps.get(name);
+      if (syn) {
+        this.pruneSyntheticHits(syn, now);
+        const effectiveMaxHits = Math.max(1, Math.min(syn.maxHits - 1, Math.floor(syn.maxHits * maxUtilization)));
+        if (syn.hitTimestamps.length > effectiveMaxHits) {
+          const excessCount = syn.hitTimestamps.length - effectiveMaxHits;
+          const releaseHitTs = syn.hitTimestamps[excessCount - 1];
+          if (releaseHitTs !== undefined) {
+            const releaseAtMs = releaseHitTs + syn.periodSeconds * 1000 + this.safetyMarginMs;
+            const w = Math.max(0, releaseAtMs - now);
+            if (w > maxWaitMs) {
+              maxWaitMs = w;
+              blockingLabel = `${syn.hitTimestamps.length}/${syn.maxHits} (${syn.periodSeconds}s)`;
+            }
+          }
+        }
+      }
+    }
+
+    return blockingLabel !== undefined
+      ? { waitMs: maxWaitMs, blockingLabel }
+      : { waitMs: maxWaitMs };
   }
 
   /**
@@ -738,7 +883,7 @@ export class RateLimitGuard {
         this.recordResponse(response, policy);
         throwIfAborted(req.signal);
 
-        if (retryOn429 && response.status === 429) {
+        if (retryOn429 && !req.skip429Retry && response.status === 429) {
           const observedPolicy =
             normalizeHeaders(response.headers)['x-rate-limit-policy']?.trim() || policy;
           const waitMs = Math.max(

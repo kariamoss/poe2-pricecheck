@@ -18,6 +18,7 @@ import {
   TradeClientError,
   isAuthOrComplexity400Error,
   type TradeClient,
+  type TradeHttpDebugSource,
   type TradeListing,
   type TradeSearchAndFetchOptions,
   type TradeSearchReadyInfo,
@@ -49,6 +50,12 @@ export interface SearchLadderOptions {
   locale?: CoreLocale;
   /** Fired immediately after `/api/trade2/search` resolves (before `/api/trade2/fetch`) */
   onSearchReady?: (info: TradeSearchReadyInfo) => void;
+  /** Disable automatic HTTP 429 retry (used by background Stash Scanner). */
+  skip429Retry?: boolean;
+  /** Disable automatic anonymous retry after a 401/auth error. */
+  disableAnonFallback?: boolean;
+  /** Diagnostic origin tag written to `trade-debug.log`. */
+  debugSource?: TradeHttpDebugSource;
 }
 
 export interface SearchLadderResult {
@@ -132,6 +139,15 @@ export async function runSearchLadder(
   if (options.onSearchReady) {
     searchOpts.onSearchReady = options.onSearchReady;
   }
+  if (options.skip429Retry) {
+    searchOpts.skip429Retry = true;
+  }
+  if (options.disableAnonFallback) {
+    searchOpts.disableAnonFallback = true;
+  }
+  if (options.debugSource) {
+    searchOpts.debugSource = options.debugSource;
+  }
 
   throwIfAborted(options.signal);
 
@@ -145,15 +161,16 @@ export async function runSearchLadder(
     const isComplexityOrAuthError =
       err instanceof TradeClientError && isAuthOrComplexity400Error(err.status, err.message);
 
-    const hadSessionCookie = client.hasSessionCookie();
+    const hadSessionCookie = client.hasSessionCookie() || client.getAuthStatus() === 'expired';
     if (isComplexityOrAuthError && hadSessionCookie) {
       client.markAuthExpired();
     }
 
     // Always allow guest fallback when an authenticated session triggers HTTP 400 complex/login
-    // unless manualFilters strictly locks the user's chosen filters; otherwise respect allowPass2.
+    // unless manualFilters strictly locks the user's chosen filters or disableAnonFallback is set.
     const canAttemptGuestFallback =
       !manualFilters &&
+      !options.disableAnonFallback &&
       isComplexityOrAuthError &&
       (allowPass2 || hadSessionCookie) &&
       client.getSearchBucketUtilization() < maxUtilization;

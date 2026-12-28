@@ -839,8 +839,8 @@ export function estimateDirectCurrencyPrice(
       typeLine: item.typeLine,
       stackSize,
       reason: isFr
-        ? `"${item.typeLine}" n'est pas dans les taux poe.ninja chargés (utilisez --force-search pour interroger Trade2).`
-        : `"${item.typeLine}" is not in the loaded poe.ninja rates (search Trade2 directly instead).`,
+        ? `"${item.typeLine}" n'est pas dans les taux poe.ninja chargés — cliquez sur « Chercher sur Trade2 » ci-dessous.`
+        : `"${item.typeLine}" is not in the loaded poe.ninja rates — click "Search on Trade2" below.`,
     };
   }
 }

@@ -52,6 +52,8 @@ export interface HttpRequest {
   body?: string;
   timeoutMs?: number;
   signal?: HttpAbortSignal;
+  /** When `true`, `RateLimitGuard.wrapTransport` never auto-retries an HTTP 429 response. */
+  skip429Retry?: boolean;
 }
 
 export interface HttpResponse {

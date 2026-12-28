@@ -7,7 +7,8 @@ import {
   type ExchangeCatalogEntry,
 } from '../data/currency-rates.js';
 import type { TradeStaticCategory } from '../data/trade-data.js';
-import type { HttpTransport } from '../net/http-transport.js';
+import { normalizeHeaders, type HttpTransport } from '../net/http-transport.js';
+import type { TradeHttpDebugEntry } from '../trade/trade-client.js';
 import type { ParsedItem } from '../parser/item-parser.js';
 
 export const DEFAULT_CURRENCY_EXCHANGE_BASE_URL =
@@ -575,9 +576,10 @@ export class CurrencyExchangeClient {
   private readonly staticData: TradeStaticCategory[] | undefined;
   private readonly now: () => number;
   private readonly onDiagnostic: ((message: string) => void) | undefined;
+  private readonly onHttpDebugLog: ((entry: TradeHttpDebugEntry) => void) | undefined;
   private readonly memoryCache = new Map<string, CurrencyExchangeSnapshot>();
 
-  constructor(options: CurrencyExchangeClientOptions) {
+  constructor(options: CurrencyExchangeClientOptions & { onHttpDebugLog?: (entry: TradeHttpDebugEntry) => void }) {
     this.transport = options.transport;
     this.cache = options.cache;
     this.baseUrl = (options.baseUrl ?? DEFAULT_CURRENCY_EXCHANGE_BASE_URL).replace(/\/+$/, '');
@@ -586,6 +588,7 @@ export class CurrencyExchangeClient {
     this.staticData = options.staticData;
     this.now = options.now ?? (() => Date.now());
     this.onDiagnostic = options.onDiagnostic;
+    this.onHttpDebugLog = options.onHttpDebugLog;
   }
 
   private diag(message: string): void {
@@ -663,6 +666,25 @@ export class CurrencyExchangeClient {
           headers: { accept: 'application/json' },
           timeoutMs: this.timeoutMs,
         });
+
+        if (this.onHttpDebugLog) {
+          const h = normalizeHeaders(response.headers);
+          const entry: TradeHttpDebugEntry = {
+            ts: new Date(this.now()).toISOString(),
+            source: 'exchange',
+            endpoint: 'fetch',
+            mode: 'anon',
+            hasAccountFilter: false,
+            status: response.status,
+          };
+          if (h['retry-after']) entry.retryAfter = h['retry-after'];
+          if (h['server']) entry.server = h['server'];
+          if (h['cf-ray']) entry.cfRay = h['cf-ray'];
+          if (response.status >= 400 && response.body) {
+            entry.bodyExcerpt = response.body.replace(/\s+/g, ' ').trim().slice(0, 200);
+          }
+          this.onHttpDebugLog(entry);
+        }
 
         if (response.status < 200 || response.status >= 300) {
           const msg = `HTTP ${response.status} on ${url}`;

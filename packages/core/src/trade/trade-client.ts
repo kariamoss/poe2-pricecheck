@@ -3,6 +3,7 @@ import {
   throwIfAborted,
   type HttpAbortSignal,
   type HttpRequest,
+  type HttpResponse,
   type HttpTransport,
 } from '../net/http-transport.js';
 import {
@@ -12,6 +13,9 @@ import {
   type RateLimitTierSummary,
 } from '../net/rate-limiter.js';
 import type { TradeSearchPayload, TradeSearchStatus } from './query-builder.js';
+import type { RawTrade2FetchEntry } from '../stash/trade-item-adapter.js';
+import type { StashSearchQuerySpec } from '../stash/stash-groups.js';
+import { STASH_PARTITION_CATEGORIES } from '../stash/types.js';
 
 export const DEFAULT_TRADE2_BASE_URL = 'https://www.pathofexile.com';
 export const DEFAULT_TRADE_SEARCH_POLICY = 'trade-search-request-limit';
@@ -104,14 +108,57 @@ export interface TradeSearchReadyInfo {
   fromCache: boolean;
 }
 
+export type TradeHttpDebugSource =
+  | 'pricecheck'
+  | 'stash-global'
+  | 'stash-group'
+  | 'stash-unpriced'
+  | 'exchange';
+
+export interface TradeHttpDebugEntry {
+  ts: string;
+  source: TradeHttpDebugSource;
+  endpoint: 'search' | 'fetch';
+  mode: 'auth' | 'anon';
+  hasAccountFilter: boolean;
+  category?: string;
+  status: number;
+  retryAfter?: string;
+  server?: string;
+  cfRay?: string;
+  xRateLimitPolicy?: string;
+  xRateLimitIp?: string;
+  xRateLimitIpState?: string;
+  xRateLimitAccount?: string;
+  xRateLimitAccountState?: string;
+  total?: number;
+  /** Number of IDs actually returned inside the `result` array of `/search`. */
+  idsCount?: number;
+  /** Set when TradeClient downgrades an authenticated request to anonymous mode. */
+  authDowngradedReason?: string;
+  bodyExcerpt?: string;
+}
+
 export interface TradeRequestOptions {
   signal?: HttpAbortSignal;
+  /** When `true`, disables automatic HTTP 429 retry for background callers (e.g. Stash Scanner). */
+  skip429Retry?: boolean;
+  /** When `true`, disables immediate anonymous retry after a 401/auth error (stops cleanly instead). */
+  disableAnonFallback?: boolean;
+  /** Diagnostic origin tag written to `trade-debug.log` (default: `'pricecheck'`). */
+  debugSource?: TradeHttpDebugSource;
 }
 
 export interface TradeSearchAndFetchOptions {
   signal?: HttpAbortSignal;
   /** Fired immediately after `/api/trade2/search` resolves (before `/api/trade2/fetch`). */
   onSearchReady?: (info: TradeSearchReadyInfo) => void;
+  /** Disable automatic HTTP 429 retry for background callers. */
+  skip429Retry?: boolean;
+  /** Disable automatic anonymous retry after a 401/auth error. */
+  disableAnonFallback?: boolean;
+  /** Diagnostic origin tag written to `trade-debug.log`. */
+  debugSource?: TradeHttpDebugSource;
 }
 
 export interface TradeSearchAndFetchResult {
@@ -124,6 +171,67 @@ export interface TradeSearchAndFetchResult {
   fromCache?: boolean;
 }
 
+export interface SearchPublicStashTabOptions {
+  league: string;
+  accountName: string;
+  /** Filter out items that already have a manual buyout price (default: true). */
+  onlyUnpriced?: boolean;
+  /** Automatically partition by Trade2 category when the global search exceeds 100 hits (default: true). */
+  partitionOnTruncate?: boolean;
+  /** Skip `/fetch` completely if global search is truncated (`total > 100` or `total > resultIds.length`). */
+  skipFetchIfTruncated?: boolean;
+  /**
+   * Run a 2nd `sort: { indexed: "asc" }` pass when `totalHits <= 100` and GGG capped
+   * `result[]` below `totalHits` (GGG Trade2 returns at most 50 IDs per `/search`).
+   */
+  allowAscPass?: boolean;
+  /** Optional override for partition categories. */
+  partitionCategories?: readonly string[];
+  /** Optional abort signal. */
+  signal?: HttpAbortSignal;
+  /** Disable automatic HTTP 429 retry inside `RateLimitGuard.wrapTransport` (default: true for stash scans). */
+  skip429Retry?: boolean;
+  /** Optional callback fired before each fetch batch of 10 (e.g. for rate-limit pause updates). */
+  onBatchProgress?: (fetchedCount: number, totalToFetch: number) => void;
+  /** Optional hook allowing callers to wait before issuing the next search/fetch request. */
+  waitBeforeNextBatch?: (policy: string) => Promise<void>;
+}
+
+export interface SearchPublicStashTabResult {
+  queryId: string;
+  totalHits: number;
+  totalReported: number;
+  truncated: boolean;
+  entries: RawTrade2FetchEntry[];
+}
+
+export interface SearchPublicStashCategoriesOptions {
+  league: string;
+  accountName: string;
+  /** Official Trade2 `type_filters.filters.category.option` IDs for this scan group. */
+  categories: readonly string[];
+  /** Optional generalized query specs (supports `{ rarity: 'unique' }` without a category filter). */
+  querySpecs?: readonly StashSearchQuerySpec[];
+  /** Filter out items that already have a manual buyout price (default: true). */
+  onlyUnpriced?: boolean;
+  /** Optional abort signal. */
+  signal?: HttpAbortSignal;
+  /** Disable automatic HTTP 429 retry inside `RateLimitGuard.wrapTransport` (default: true for stash scans). */
+  skip429Retry?: boolean;
+  /** Optional callback fired before each category search inside the group. */
+  onCategoryProgress?: (index: number, total: number, category: string) => void;
+  /** Optional callback fired before each fetch batch of 10. */
+  onBatchProgress?: (fetchedCount: number, totalToFetch: number) => void;
+  /** Optional hook allowing callers to wait before issuing the next search/fetch request. */
+  waitBeforeNextBatch?: (policy: string) => Promise<void>;
+}
+
+export interface SearchPublicStashCategoriesResult {
+  totalReported: number;
+  truncated: boolean;
+  entries: RawTrade2FetchEntry[];
+}
+
 export type TradeAuthStatus = 'none' | 'configured' | 'connected' | 'expired';
 
 export interface TradeRateLimitStatus {
@@ -133,6 +241,25 @@ export interface TradeRateLimitStatus {
   cooldownMs: number;
   tiers: RateLimitTierSummary[];
   authStatus?: TradeAuthStatus;
+}
+
+export interface TradeSearchDiagnostic {
+  mode: 'auth' | 'anon';
+  status: number;
+  rateLimitIp: string;
+  rateLimitIpState: string;
+  rateLimitAccount?: string;
+  rateLimitAccountState?: string;
+  totalHits?: number;
+  waitMs: number;
+}
+
+export interface TradeAuthExpiredDiagnostic {
+  status: number;
+  endpoint: 'search' | 'fetch';
+  message: string;
+  headersSummary?: string;
+  bodyExcerpt?: string;
 }
 
 export interface TradeClientOptions {
@@ -158,6 +285,12 @@ export interface TradeClientOptions {
   searchCacheMaxEntries?: number;
   /** Clock provider for cache TTL (defaults to Date.now) */
   now?: () => number;
+  /** Optional diagnostic callback fired when a sent POESESSID is marked expired. */
+  onAuthExpired?: (info: TradeAuthExpiredDiagnostic) => void;
+  /** Optional diagnostic callback fired after each `/api/trade2/search` response (never logs cookie). */
+  onSearchDiagnostic?: (info: TradeSearchDiagnostic) => void;
+  /** Optional structured JSONL debug logger invoked on every `/search` and `/fetch` response (never logs cookie). */
+  onHttpDebugLog?: (entry: TradeHttpDebugEntry) => void;
 }
 
 const RATE_LIMIT_DIAGNOSTIC_HEADERS: ReadonlyArray<readonly [string, string]> = [
@@ -868,6 +1001,16 @@ export class TradeClient {
   private readonly searchPolicy: string;
   private readonly fetchPolicy: string;
   private readonly normalizedSessionCookie: string | undefined;
+  private cookieDisabledForSession = false;
+  private readonly onAuthExpired:
+    | ((info: TradeAuthExpiredDiagnostic) => void)
+    | undefined;
+  private readonly onSearchDiagnostic:
+    | ((info: TradeSearchDiagnostic) => void)
+    | undefined;
+  private readonly onHttpDebugLog:
+    | ((entry: TradeHttpDebugEntry) => void)
+    | undefined;
   private readonly autoFetchSecondBatch: boolean;
   private readonly secondBatchMinTotal: number;
   private readonly secondBatchMaxUtilization: number;
@@ -886,6 +1029,9 @@ export class TradeClient {
     this.searchPolicy = options.searchPolicy ?? DEFAULT_TRADE_SEARCH_POLICY;
     this.fetchPolicy = options.fetchPolicy ?? DEFAULT_TRADE_FETCH_POLICY;
     this.normalizedSessionCookie = normalizeSessionCookie(options.sessionCookie);
+    this.onAuthExpired = options.onAuthExpired;
+    this.onSearchDiagnostic = options.onSearchDiagnostic;
+    this.onHttpDebugLog = options.onHttpDebugLog;
     this.authStatus = this.normalizedSessionCookie !== undefined ? 'configured' : 'none';
     this.lastObservedSearchPolicy = this.searchPolicy;
     this.lastObservedFetchPolicy = this.fetchPolicy;
@@ -908,7 +1054,7 @@ export class TradeClient {
   }
 
   hasSessionCookie(): boolean {
-    return this.normalizedSessionCookie !== undefined;
+    return this.normalizedSessionCookie !== undefined && !this.cookieDisabledForSession;
   }
 
   getAuthStatus(): TradeAuthStatus {
@@ -916,33 +1062,188 @@ export class TradeClient {
   }
 
   markAuthExpired(): void {
-    if (this.hasSessionCookie()) {
+    if (this.normalizedSessionCookie !== undefined) {
       this.authStatus = 'expired';
+      this.cookieDisabledForSession = true;
     }
   }
 
+  private isExplicitAuthError(status: number, errorMessage: string): boolean {
+    if (status === 401) {
+      return true;
+    }
+    if (status === 403 || status === 429) {
+      return false;
+    }
+    return (
+      status === 400 &&
+      /log\s*in|logged\s*in|invalid\s+session|session\s+expired|unauthorized/i.test(errorMessage)
+    );
+  }
+
+  /**
+   * True only when the failed response can be retried verbatim without the expired cookie
+   * (`HTTP 401` or explicit invalid-session error without a "too complex / too many filters" query error).
+   */
+  private shouldRetryVerbatimWithoutCookie(status: number, errorMessage: string): boolean {
+    if (status === 401) {
+      return true;
+    }
+    if (status === 403 || status === 429) {
+      return false;
+    }
+    return (
+      status === 400 &&
+      /invalid\s+session|session\s+expired|unauthorized/i.test(errorMessage) &&
+      !/complex|too\s+many/i.test(errorMessage)
+    );
+  }
+
+  /**
+   * Returns `true` when an authenticated request received an explicit auth failure
+   * and should be retried once anonymously (without Cookie header).
+   * Never marks session expired on Cloudflare 403, rate-limit 429, or anonymous requests.
+   */
   private updateAuthStatusFromResponse(
     endpoint: 'search' | 'fetch',
     status: number,
     headers: Record<string, string>,
     errorMessage = '',
-  ): void {
-    if (!this.hasSessionCookie()) {
+    sentCookie = false,
+    bodyExcerpt?: string,
+  ): { retryAnon: boolean; downgradedReason?: string } {
+    if (this.normalizedSessionCookie === undefined) {
       this.authStatus = 'none';
-      return;
+      return { retryAnon: false };
+    }
+    if (!sentCookie) {
+      return { retryAnon: false };
     }
     const signal = detectRateLimitAuthSignal(headers);
     if (signal === 'account') {
       this.authStatus = 'connected';
-      return;
+      return { retryAnon: false };
     }
+    if (status === 403 || status === 429) {
+      return { retryAnon: false };
+    }
+    const headersSummary = formatRateLimitDiagnosticHeaders(headers);
+    const trimmedExcerpt = bodyExcerpt
+      ? bodyExcerpt.replace(/\s+/g, ' ').trim().slice(0, 160)
+      : undefined;
     if (status === 200 && signal === 'ip') {
       this.authStatus = 'expired';
+      this.cookieDisabledForSession = true;
+      const reason = 'missing-account-ratelimit-header';
+      this.onAuthExpired?.({
+        status,
+        endpoint,
+        message: 'IP-only rate-limit rule returned for POESESSID (switched to anonymous)',
+        ...(headersSummary ? { headersSummary } : {}),
+        ...(trimmedExcerpt ? { bodyExcerpt: trimmedExcerpt } : {}),
+      });
+      return { retryAnon: false, downgradedReason: reason };
+    }
+    if (this.isExplicitAuthError(status, errorMessage)) {
+      this.authStatus = 'expired';
+      this.cookieDisabledForSession = true;
+      const reason = status === 401 ? 'http-401' : 'invalid-session-error';
+      this.onAuthExpired?.({
+        status,
+        endpoint,
+        message: errorMessage || `HTTP ${status}`,
+        ...(headersSummary ? { headersSummary } : {}),
+        ...(trimmedExcerpt ? { bodyExcerpt: trimmedExcerpt } : {}),
+      });
+      return { retryAnon: true, downgradedReason: reason };
+    }
+    return { retryAnon: false };
+  }
+
+  private emitDebugLog(params: {
+    source: TradeHttpDebugSource;
+    endpoint: 'search' | 'fetch';
+    sentCookie: boolean;
+    hasAccountFilter: boolean;
+    category?: string;
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+    total?: number;
+    idsCount?: number;
+    authDowngradedReason?: string;
+  }): void {
+    if (!this.onHttpDebugLog) {
       return;
     }
-    if (endpoint === 'search' && isAuthOrComplexity400Error(status, errorMessage)) {
-      this.authStatus = 'expired';
+    const h = params.headers;
+    const entry: TradeHttpDebugEntry = {
+      ts: new Date(this.now()).toISOString(),
+      source: params.source,
+      endpoint: params.endpoint,
+      mode: params.sentCookie ? 'auth' : 'anon',
+      hasAccountFilter: params.hasAccountFilter,
+      status: params.status,
+    };
+    if (params.category) entry.category = params.category;
+    if (h['retry-after']) entry.retryAfter = h['retry-after'];
+    if (h['server']) entry.server = h['server'];
+    if (h['cf-ray']) entry.cfRay = h['cf-ray'];
+    if (h['x-rate-limit-policy']) entry.xRateLimitPolicy = h['x-rate-limit-policy'];
+    if (h['x-rate-limit-ip']) entry.xRateLimitIp = h['x-rate-limit-ip'];
+    if (h['x-rate-limit-ip-state']) entry.xRateLimitIpState = h['x-rate-limit-ip-state'];
+    if (h['x-rate-limit-account']) entry.xRateLimitAccount = h['x-rate-limit-account'];
+    if (h['x-rate-limit-account-state']) entry.xRateLimitAccountState = h['x-rate-limit-account-state'];
+    if (params.total !== undefined) entry.total = params.total;
+    if (params.idsCount !== undefined) entry.idsCount = params.idsCount;
+    if (params.authDowngradedReason) entry.authDowngradedReason = params.authDowngradedReason;
+    if (params.status >= 400 && params.body) {
+      entry.bodyExcerpt = params.body.replace(/\s+/g, ' ').trim().slice(0, 200);
     }
+    this.onHttpDebugLog(entry);
+  }
+
+  private async requestWithAnonFallback(
+    endpoint: 'search' | 'fetch',
+    buildReq: (includeCookie: boolean) => HttpRequest,
+    disableAnonFallback = false,
+  ): Promise<{ response: HttpResponse; sentCookie: boolean }> {
+    const initialSendCookie = this.hasSessionCookie();
+    const firstResp = await this.guardedTransport.request(buildReq(initialSendCookie));
+    if (!initialSendCookie) {
+      return { response: firstResp, sentCookie: false };
+    }
+
+    if (disableAnonFallback) {
+      return { response: firstResp, sentCookie: true };
+    }
+
+    let apiMsg = '';
+    if (firstResp.status === 401 || firstResp.status === 400) {
+      try {
+        const parsed = JSON.parse(firstResp.body) as { error?: { message?: unknown } };
+        if (typeof parsed?.error?.message === 'string') {
+          apiMsg = `: ${parsed.error.message}`;
+        }
+      } catch {
+        // ignore JSON error here
+      }
+    }
+
+    if (this.shouldRetryVerbatimWithoutCookie(firstResp.status, apiMsg)) {
+      this.updateAuthStatusFromResponse(
+        endpoint,
+        firstResp.status,
+        normalizeHeaders(firstResp.headers),
+        apiMsg,
+        true,
+        firstResp.body,
+      );
+      const retryResp = await this.guardedTransport.request(buildReq(false));
+      return { response: retryResp, sentCookie: false };
+    }
+
+    return { response: firstResp, sentCookie: true };
   }
 
   getSearchBucketUtilization(): number {
@@ -993,9 +1294,12 @@ export class TradeClient {
     this.searchCache.clear();
   }
 
-  private buildHeaders(extra: Record<string, string>): Record<string, string> {
+  private buildHeaders(
+    extra: Record<string, string>,
+    includeCookie = true,
+  ): Record<string, string> {
     const headers: Record<string, string> = { ...extra };
-    if (this.normalizedSessionCookie) {
+    if (includeCookie && this.normalizedSessionCookie && !this.cookieDisabledForSession) {
       headers['cookie'] = this.normalizedSessionCookie;
     }
     return headers;
@@ -1022,19 +1326,28 @@ export class TradeClient {
   ): Promise<TradeSearchResponse> {
     throwIfAborted(options.signal);
     const url = `${this.baseUrl}/api/trade2/search/${encodeURIComponent(league)}`;
-    const req: HttpRequest = {
-      method: 'POST',
-      url,
-      headers: this.buildHeaders({
-        'content-type': 'application/json',
-        accept: 'application/json',
-      }),
-      body: JSON.stringify(payload),
-    };
-    if (options.signal) {
-      req.signal = options.signal;
-    }
-    const response = await this.guardedTransport.request(req);
+    const body = JSON.stringify(payload);
+    const { response, sentCookie } = await this.requestWithAnonFallback('search', (includeCookie) => {
+      const req: HttpRequest = {
+        method: 'POST',
+        url,
+        headers: this.buildHeaders(
+          {
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          includeCookie,
+        ),
+        body,
+      };
+      if (options.signal) {
+        req.signal = options.signal;
+      }
+      if (options.skip429Retry) {
+        req.skip429Retry = true;
+      }
+      return req;
+    }, Boolean(options.disableAnonFallback));
 
     const headers = normalizeHeaders(response.headers);
     const headerPolicy = headers['x-rate-limit-policy']?.trim();
@@ -1042,10 +1355,26 @@ export class TradeClient {
       this.lastObservedSearchPolicy = headerPolicy;
     }
 
+    const debugSource: TradeHttpDebugSource = options.debugSource ?? 'pricecheck';
+    const hasAccountFilter = Boolean(
+      payload.query?.filters?.trade_filters?.filters?.account?.input?.trim(),
+    );
+    const reqCategory = payload.query?.filters?.type_filters?.filters?.category?.option;
+
     let parsed: RawSearchApiResponse;
     try {
       parsed = JSON.parse(response.body) as RawSearchApiResponse;
     } catch {
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'search',
+        sentCookie,
+        hasAccountFilter,
+        ...(reqCategory ? { category: reqCategory } : {}),
+        status: response.status,
+        headers,
+        body: response.body,
+      });
       if (response.status === 429) {
         throw new TradeClientError(
           'search',
@@ -1063,7 +1392,29 @@ export class TradeClient {
     if (response.status < 200 || response.status >= 300) {
       const apiMsg =
         typeof parsed?.error?.message === 'string' ? `: ${parsed.error.message}` : '';
-      this.updateAuthStatusFromResponse('search', response.status, headers, apiMsg);
+      const authRes = this.updateAuthStatusFromResponse('search', response.status, headers, apiMsg, sentCookie, response.body);
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'search',
+        sentCookie,
+        hasAccountFilter,
+        ...(reqCategory ? { category: reqCategory } : {}),
+        status: response.status,
+        headers,
+        body: response.body,
+        ...(authRes.downgradedReason ? { authDowngradedReason: authRes.downgradedReason } : {}),
+      });
+      this.onSearchDiagnostic?.({
+        mode: sentCookie ? 'auth' : 'anon',
+        status: response.status,
+        rateLimitIp: headers['x-rate-limit-ip'] ?? '-',
+        rateLimitIpState: headers['x-rate-limit-ip-state'] ?? '-',
+        ...(headers['x-rate-limit-account'] ? { rateLimitAccount: headers['x-rate-limit-account'] } : {}),
+        ...(headers['x-rate-limit-account-state']
+          ? { rateLimitAccountState: headers['x-rate-limit-account-state'] }
+          : {}),
+        waitMs: this.rateLimiter.getRequiredWaitMs(this.lastObservedSearchPolicy),
+      });
       if (response.status === 429) {
         throw new TradeClientError(
           'search',
@@ -1078,7 +1429,21 @@ export class TradeClient {
       );
     }
 
-    this.updateAuthStatusFromResponse('search', response.status, headers);
+    const authOkRes = this.updateAuthStatusFromResponse('search', response.status, headers, '', sentCookie, response.body);
+    const idsCount = Array.isArray(parsed?.result) ? parsed.result.length : undefined;
+    this.emitDebugLog({
+      source: debugSource,
+      endpoint: 'search',
+      sentCookie,
+      hasAccountFilter,
+      ...(reqCategory ? { category: reqCategory } : {}),
+      status: response.status,
+      headers,
+      body: response.body,
+      ...(typeof parsed?.total === 'number' ? { total: parsed.total } : {}),
+      ...(idsCount !== undefined ? { idsCount } : {}),
+      ...(authOkRes.downgradedReason ? { authDowngradedReason: authOkRes.downgradedReason } : {}),
+    });
 
     if (
       typeof parsed?.id !== 'string' ||
@@ -1098,6 +1463,18 @@ export class TradeClient {
       totalHits: parsed.total,
       resultIds,
     };
+    this.onSearchDiagnostic?.({
+      mode: sentCookie ? 'auth' : 'anon',
+      status: response.status,
+      rateLimitIp: headers['x-rate-limit-ip'] ?? '-',
+      rateLimitIpState: headers['x-rate-limit-ip-state'] ?? '-',
+      ...(headers['x-rate-limit-account'] ? { rateLimitAccount: headers['x-rate-limit-account'] } : {}),
+      ...(headers['x-rate-limit-account-state']
+        ? { rateLimitAccountState: headers['x-rate-limit-account-state'] }
+        : {}),
+      totalHits: parsed.total,
+      waitMs: this.rateLimiter.getRequiredWaitMs(this.lastObservedSearchPolicy),
+    });
     if (typeof parsed.inexact === 'boolean') {
       searchRes.inexact = parsed.inexact;
     }
@@ -1117,17 +1494,25 @@ export class TradeClient {
 
     const idsSlice = itemIds.slice(0, 10);
     const url = `${this.baseUrl}/api/trade2/fetch/${idsSlice.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-    const req: HttpRequest = {
-      method: 'GET',
-      url,
-      headers: this.buildHeaders({
-        accept: 'application/json',
-      }),
-    };
-    if (options.signal) {
-      req.signal = options.signal;
-    }
-    const response = await this.guardedTransport.request(req);
+    const { response, sentCookie } = await this.requestWithAnonFallback('fetch', (includeCookie) => {
+      const req: HttpRequest = {
+        method: 'GET',
+        url,
+        headers: this.buildHeaders(
+          {
+            accept: 'application/json',
+          },
+          includeCookie,
+        ),
+      };
+      if (options.signal) {
+        req.signal = options.signal;
+      }
+      if (options.skip429Retry) {
+        req.skip429Retry = true;
+      }
+      return req;
+    }, Boolean(options.disableAnonFallback));
 
     const headers = normalizeHeaders(response.headers);
     const headerPolicy = headers['x-rate-limit-policy']?.trim();
@@ -1135,10 +1520,21 @@ export class TradeClient {
       this.lastObservedFetchPolicy = headerPolicy;
     }
 
+    const debugSource: TradeHttpDebugSource = options.debugSource ?? 'pricecheck';
+
     let parsed: RawFetchApiResponse;
     try {
       parsed = JSON.parse(response.body) as RawFetchApiResponse;
     } catch {
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'fetch',
+        sentCookie,
+        hasAccountFilter: false,
+        status: response.status,
+        headers,
+        body: response.body,
+      });
       if (response.status === 429) {
         throw new TradeClientError(
           'fetch',
@@ -1156,7 +1552,16 @@ export class TradeClient {
     if (response.status < 200 || response.status >= 300) {
       const apiMsg =
         typeof parsed?.error?.message === 'string' ? `: ${parsed.error.message}` : '';
-      this.updateAuthStatusFromResponse('fetch', response.status, headers, apiMsg);
+      this.updateAuthStatusFromResponse('fetch', response.status, headers, apiMsg, sentCookie, response.body);
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'fetch',
+        sentCookie,
+        hasAccountFilter: false,
+        status: response.status,
+        headers,
+        body: response.body,
+      });
       if (response.status === 429) {
         throw new TradeClientError(
           'fetch',
@@ -1171,7 +1576,16 @@ export class TradeClient {
       );
     }
 
-    this.updateAuthStatusFromResponse('fetch', response.status, headers);
+    this.updateAuthStatusFromResponse('fetch', response.status, headers, '', sentCookie, response.body);
+    this.emitDebugLog({
+      source: debugSource,
+      endpoint: 'fetch',
+      sentCookie,
+      hasAccountFilter: false,
+      status: response.status,
+      headers,
+      body: response.body,
+    });
 
     if (!Array.isArray(parsed?.result)) {
       throw new TradeClientError(
@@ -1191,6 +1605,539 @@ export class TradeClient {
       }
     }
     return listings;
+  }
+
+  /**
+   * Fetch raw `/api/trade2/fetch` result entries (`{ id, listing, item }`) preserving
+   * `listing.stash`, `item.id`, `item.w`, `item.h`, `item.icon`, `item.stackSize`,
+   * `extended.hashes`, and `extended.mods`. Uses the exact same guarded transport,
+   * rate limiter, auth tracking, and retry logic as `fetchBatch`.
+   */
+  async fetchRawBatch(
+    queryId: string,
+    itemIds: string[],
+    options: TradeRequestOptions = {},
+  ): Promise<RawTrade2FetchEntry[]> {
+    if (itemIds.length === 0) {
+      return [];
+    }
+    throwIfAborted(options.signal);
+
+    const idsSlice = itemIds.slice(0, 10);
+    const url = `${this.baseUrl}/api/trade2/fetch/${idsSlice.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
+    const { response, sentCookie } = await this.requestWithAnonFallback('fetch', (includeCookie) => {
+      const req: HttpRequest = {
+        method: 'GET',
+        url,
+        headers: this.buildHeaders(
+          {
+            accept: 'application/json',
+          },
+          includeCookie,
+        ),
+      };
+      if (options.signal) {
+        req.signal = options.signal;
+      }
+      if (options.skip429Retry) {
+        req.skip429Retry = true;
+      }
+      return req;
+    }, Boolean(options.disableAnonFallback));
+
+    const headers = normalizeHeaders(response.headers);
+    const headerPolicy = headers['x-rate-limit-policy']?.trim();
+    if (headerPolicy) {
+      this.lastObservedFetchPolicy = headerPolicy;
+    }
+
+    const debugSource: TradeHttpDebugSource = options.debugSource ?? 'pricecheck';
+
+    let parsed: RawFetchApiResponse;
+    try {
+      parsed = JSON.parse(response.body) as RawFetchApiResponse;
+    } catch {
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'fetch',
+        sentCookie,
+        hasAccountFilter: false,
+        status: response.status,
+        headers,
+        body: response.body,
+      });
+      if (response.status === 429) {
+        throw new TradeClientError(
+          'fetch',
+          this.format429Message(url, this.lastObservedFetchPolicy, '', headers),
+          429,
+        );
+      }
+      throw new TradeClientError(
+        'fetch',
+        `Invalid JSON from ${url} (HTTP ${response.status})`,
+        response.status,
+      );
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+      const apiMsg =
+        typeof parsed?.error?.message === 'string' ? `: ${parsed.error.message}` : '';
+      this.updateAuthStatusFromResponse('fetch', response.status, headers, apiMsg, sentCookie, response.body);
+      this.emitDebugLog({
+        source: debugSource,
+        endpoint: 'fetch',
+        sentCookie,
+        hasAccountFilter: false,
+        status: response.status,
+        headers,
+        body: response.body,
+      });
+      if (response.status === 429) {
+        throw new TradeClientError(
+          'fetch',
+          this.format429Message(url, this.lastObservedFetchPolicy, apiMsg, headers),
+          429,
+        );
+      }
+      throw new TradeClientError(
+        'fetch',
+        `HTTP ${response.status} from ${url}${apiMsg}`,
+        response.status,
+      );
+    }
+
+    this.updateAuthStatusFromResponse('fetch', response.status, headers, '', sentCookie, response.body);
+    this.emitDebugLog({
+      source: debugSource,
+      endpoint: 'fetch',
+      sentCookie,
+      hasAccountFilter: false,
+      status: response.status,
+      headers,
+      body: response.body,
+    });
+
+    if (!Array.isArray(parsed?.result)) {
+      throw new TradeClientError(
+        'fetch',
+        `Unexpected fetch response schema from ${url}`,
+        response.status,
+      );
+    }
+
+    const entries: RawTrade2FetchEntry[] = [];
+    for (const raw of parsed.result) {
+      if (raw && typeof raw === 'object') {
+        entries.push(raw as RawTrade2FetchEntry);
+      }
+    }
+    return entries;
+  }
+
+  /**
+   * Search all public stash listings for an account via Trade2 (`status: "any"`,
+   * `sort: { indexed: "desc" }`, optional `sale_type: "unpriced"`).
+   * When the global search is truncated (> 100 hits), automatically runs partitioned
+   * category sub-queries (`currency`, `map`, `jewel`, `weapon`, `armour`, `accessory`,
+   * `flask`), deduplicates by `item.id`, and sets `truncated: true` if any bucket
+   * still exceeds Trade2's 100-result cap.
+   */
+  async searchPublicStashTab(
+    options: SearchPublicStashTabOptions,
+  ): Promise<SearchPublicStashTabResult> {
+    const accountName = options.accountName.trim();
+    if (!accountName) {
+      throw new TradeClientError('search', 'Account name is required for stash scan');
+    }
+    const onlyUnpriced = options.onlyUnpriced ?? true;
+    const partitionOnTruncate = options.partitionOnTruncate ?? true;
+    const partitionCategories = options.partitionCategories ?? STASH_PARTITION_CATEGORIES;
+
+    const buildPayload = (category?: string, indexedOrder: 'desc' | 'asc' = 'desc'): TradeSearchPayload => {
+      const tradeFilters: NonNullable<
+        TradeSearchPayload['query']['filters']['trade_filters']
+      >['filters'] = {
+        account: { input: accountName },
+      };
+      if (onlyUnpriced) {
+        tradeFilters.sale_type = { option: 'unpriced' };
+      }
+
+      const filters: TradeSearchPayload['query']['filters'] = {
+        trade_filters: {
+          filters: tradeFilters,
+        },
+      };
+      if (category) {
+        filters.type_filters = {
+          filters: {
+            category: { option: category },
+          },
+        };
+      }
+
+      return {
+        query: {
+          status: { option: 'any' },
+          filters,
+        },
+        sort: { indexed: indexedOrder },
+      };
+    };
+
+    const reqOpts: TradeRequestOptions = {
+      skip429Retry: options.skip429Retry ?? true,
+      disableAnonFallback: true,
+      debugSource: 'stash-global',
+    };
+    if (options.signal) {
+      reqOpts.signal = options.signal;
+    }
+
+    const extractEntryDedupKey = (entry: RawTrade2FetchEntry): string | null => {
+      const rawItem = entry.item;
+      if (rawItem && typeof rawItem['id'] === 'string' && rawItem['id'].trim().length > 0) {
+        return rawItem['id'].trim();
+      }
+      if (typeof entry.id === 'string' && entry.id.trim().length > 0) {
+        return entry.id.trim();
+      }
+      return null;
+    };
+
+    const seenResultIds = new Set<string>();
+    const dedupedEntries = new Map<string, RawTrade2FetchEntry>();
+    let totalEstimatedIds = 0;
+
+    const fetchIdsForQuery = async (queryId: string, rawIds: string[]): Promise<void> => {
+      const idsToFetch: string[] = [];
+      for (const id of rawIds.slice(0, 100)) {
+        if (!seenResultIds.has(id)) {
+          seenResultIds.add(id);
+          idsToFetch.push(id);
+        }
+      }
+      totalEstimatedIds += idsToFetch.length;
+
+      for (let i = 0; i < idsToFetch.length; i += 10) {
+        throwIfAborted(options.signal);
+        if (options.waitBeforeNextBatch && (i > 0 || dedupedEntries.size > 0)) {
+          await options.waitBeforeNextBatch(this.lastObservedFetchPolicy);
+          throwIfAborted(options.signal);
+        }
+        const batchIds = idsToFetch.slice(i, i + 10);
+        const batch = await this.fetchRawBatch(queryId, batchIds, reqOpts);
+        for (const entry of batch) {
+          const key = extractEntryDedupKey(entry);
+          if (key) {
+            if (!dedupedEntries.has(key)) {
+              dedupedEntries.set(key, entry);
+            }
+          } else {
+            dedupedEntries.set(`__anon_${dedupedEntries.size}`, entry);
+          }
+        }
+        options.onBatchProgress?.(dedupedEntries.size, totalEstimatedIds);
+      }
+    };
+
+    const globalSearch = await this.search(options.league, buildPayload(), reqOpts);
+    throwIfAborted(options.signal);
+
+    const totalReported = globalSearch.totalHits;
+    let truncated =
+      globalSearch.totalHits > 100 || globalSearch.totalHits > globalSearch.resultIds.length;
+    let ascSearch: TradeSearchResponse | null = null;
+
+    // GGG Trade2 caps `result[]` at 50 IDs per search response: if `totalHits <= 100`
+    // (e.g. 68 or 92 items), a single `indexed: "asc"` pass covers the entire stash in
+    // 2 `/search` calls instead of falling back to 4+ separate group searches.
+    if (
+      options.allowAscPass &&
+      globalSearch.totalHits <= 100 &&
+      globalSearch.totalHits > globalSearch.resultIds.length &&
+      globalSearch.resultIds.length > 0
+    ) {
+      if (options.waitBeforeNextBatch) {
+        await options.waitBeforeNextBatch(this.lastObservedSearchPolicy);
+        throwIfAborted(options.signal);
+      }
+      ascSearch = await this.search(options.league, buildPayload(undefined, 'asc'), reqOpts);
+      throwIfAborted(options.signal);
+      const unionIds = new Set<string>([...globalSearch.resultIds, ...ascSearch.resultIds]);
+      truncated = globalSearch.totalHits > unionIds.size;
+    }
+
+    if (truncated && options.skipFetchIfTruncated) {
+      return {
+        queryId: globalSearch.queryId,
+        totalHits: globalSearch.totalHits,
+        totalReported,
+        truncated: true,
+        entries: [],
+      };
+    }
+
+    if (ascSearch) {
+      const unionIds = new Set<string>([...globalSearch.resultIds, ...ascSearch.resultIds]);
+      totalEstimatedIds = unionIds.size;
+    }
+    const fetchWithAccurateTotal = async (queryId: string, rawIds: string[]): Promise<void> => {
+      const idsToFetch: string[] = [];
+      for (const id of rawIds.slice(0, 100)) {
+        if (!seenResultIds.has(id)) {
+          seenResultIds.add(id);
+          idsToFetch.push(id);
+        }
+      }
+      if (!ascSearch) {
+        totalEstimatedIds += idsToFetch.length;
+      }
+      for (let i = 0; i < idsToFetch.length; i += 10) {
+        throwIfAborted(options.signal);
+        if (options.waitBeforeNextBatch && (i > 0 || dedupedEntries.size > 0)) {
+          await options.waitBeforeNextBatch(this.lastObservedFetchPolicy);
+          throwIfAborted(options.signal);
+        }
+        const batchIds = idsToFetch.slice(i, i + 10);
+        const batch = await this.fetchRawBatch(queryId, batchIds, reqOpts);
+        for (const entry of batch) {
+          const key = extractEntryDedupKey(entry);
+          if (key) {
+            if (!dedupedEntries.has(key)) {
+              dedupedEntries.set(key, entry);
+            }
+          } else {
+            dedupedEntries.set(`__anon_${dedupedEntries.size}`, entry);
+          }
+        }
+        options.onBatchProgress?.(dedupedEntries.size, totalEstimatedIds);
+      }
+    };
+
+    await fetchWithAccurateTotal(globalSearch.queryId, globalSearch.resultIds);
+    if (ascSearch && ascSearch.resultIds.length > 0) {
+      await fetchWithAccurateTotal(ascSearch.queryId, ascSearch.resultIds);
+    }
+
+    if (truncated && partitionOnTruncate && partitionCategories.length > 0) {
+      let anyBucketTruncated = false;
+      for (const category of partitionCategories) {
+        throwIfAborted(options.signal);
+        if (options.waitBeforeNextBatch) {
+          await options.waitBeforeNextBatch(this.lastObservedSearchPolicy);
+          throwIfAborted(options.signal);
+        }
+        const partSearch = await this.search(options.league, buildPayload(category), reqOpts);
+        throwIfAborted(options.signal);
+        if (partSearch.totalHits > partSearch.resultIds.length) {
+          anyBucketTruncated = true;
+        }
+        if (partSearch.resultIds.length > 0) {
+          await fetchIdsForQuery(partSearch.queryId, partSearch.resultIds);
+        }
+      }
+      truncated = anyBucketTruncated;
+    }
+
+    return {
+      queryId: globalSearch.queryId,
+      totalHits: globalSearch.totalHits,
+      totalReported,
+      truncated,
+      entries: [...dedupedEntries.values()],
+    };
+  }
+
+  /**
+   * Scan a single logical stash group consisting of official Trade2 `category.option` IDs.
+   * For any category returning `total > result.length` (> 100 hits), automatically runs
+   * a second pass with `sort: { indexed: "asc" }` (in addition to `"desc"`), deduplicates
+   * by `item.id` (up to 200 items per category), and flags `truncated: true` only when
+   * `total > mergedUniqueCount`.
+   */
+  async searchPublicStashCategories(
+    options: SearchPublicStashCategoriesOptions,
+  ): Promise<SearchPublicStashCategoriesResult> {
+    const accountName = options.accountName.trim();
+    if (!accountName) {
+      throw new TradeClientError('search', 'Account name is required for stash scan');
+    }
+    const onlyUnpriced = options.onlyUnpriced ?? true;
+    const reqOpts: TradeRequestOptions = {
+      skip429Retry: options.skip429Retry ?? true,
+      disableAnonFallback: true,
+      debugSource: 'stash-group',
+    };
+    if (options.signal) {
+      reqOpts.signal = options.signal;
+    }
+
+    const buildPayload = (
+      spec: StashSearchQuerySpec,
+      indexedOrder: 'desc' | 'asc',
+    ): TradeSearchPayload => {
+      const tradeFilters: NonNullable<
+        TradeSearchPayload['query']['filters']['trade_filters']
+      >['filters'] = {
+        account: { input: accountName },
+      };
+      if (onlyUnpriced) {
+        tradeFilters.sale_type = { option: 'unpriced' };
+      }
+      const typeFilters: NonNullable<
+        TradeSearchPayload['query']['filters']['type_filters']
+      >['filters'] = {};
+      if (spec.category) {
+        typeFilters.category = { option: spec.category };
+      }
+      if (spec.rarity) {
+        typeFilters.rarity = { option: spec.rarity };
+      }
+      const filters: TradeSearchPayload['query']['filters'] = {
+        trade_filters: {
+          filters: tradeFilters,
+        },
+      };
+      if (Object.keys(typeFilters).length > 0) {
+        filters.type_filters = { filters: typeFilters };
+      }
+      return {
+        query: {
+          status: { option: 'any' },
+          filters,
+        },
+        sort: { indexed: indexedOrder },
+      };
+    };
+
+    const extractEntryDedupKey = (entry: RawTrade2FetchEntry): string | null => {
+      const rawItem = entry.item;
+      if (rawItem && typeof rawItem['id'] === 'string' && rawItem['id'].trim().length > 0) {
+        return rawItem['id'].trim();
+      }
+      if (typeof entry.id === 'string' && entry.id.trim().length > 0) {
+        return entry.id.trim();
+      }
+      return null;
+    };
+
+    const seenResultIds = new Set<string>();
+    const dedupedEntries = new Map<string, RawTrade2FetchEntry>();
+    let totalReported = 0;
+    let truncated = false;
+    let totalEstimatedIds = 0;
+
+    const fetchIdsForQuery = async (queryId: string, rawIds: string[]): Promise<number> => {
+      const idsToFetch: string[] = [];
+      for (const id of rawIds.slice(0, 100)) {
+        if (!seenResultIds.has(id)) {
+          seenResultIds.add(id);
+          idsToFetch.push(id);
+        }
+      }
+      totalEstimatedIds += idsToFetch.length;
+
+      let fetchedInCall = 0;
+      for (let i = 0; i < idsToFetch.length; i += 10) {
+        throwIfAborted(options.signal);
+        if (options.waitBeforeNextBatch && (i > 0 || dedupedEntries.size > 0)) {
+          await options.waitBeforeNextBatch(this.lastObservedFetchPolicy);
+          throwIfAborted(options.signal);
+        }
+        const batchIds = idsToFetch.slice(i, i + 10);
+        const batch = await this.fetchRawBatch(queryId, batchIds, reqOpts);
+        fetchedInCall += batch.length;
+        for (const entry of batch) {
+          const key = extractEntryDedupKey(entry);
+          if (key) {
+            if (!dedupedEntries.has(key)) {
+              dedupedEntries.set(key, entry);
+            }
+          } else {
+            dedupedEntries.set(`__anon_${dedupedEntries.size}`, entry);
+          }
+        }
+        options.onBatchProgress?.(dedupedEntries.size, totalEstimatedIds);
+      }
+      return fetchedInCall;
+    };
+
+    const rawSpecs: StashSearchQuerySpec[] =
+      options.querySpecs && options.querySpecs.length > 0
+        ? [...options.querySpecs]
+        : options.categories.map((cat) => ({ category: cat, label: cat }));
+    // Strictly deduplicate (category, rarity) pairs so no query is ever sent twice in the same scan
+    const specs: StashSearchQuerySpec[] = [];
+    const seenSpecKeys = new Set<string>();
+    for (const s of rawSpecs) {
+      const key = `${s.category ?? '*'}|${s.rarity ?? '*'}`;
+      if (seenSpecKeys.has(key)) continue;
+      seenSpecKeys.add(key);
+      specs.push(s);
+    }
+
+    for (let c = 0; c < specs.length; c++) {
+      const spec = specs[c]!;
+      throwIfAborted(options.signal);
+      options.onCategoryProgress?.(c + 1, specs.length, spec.label);
+      if (c > 0 && options.waitBeforeNextBatch) {
+        await options.waitBeforeNextBatch(this.lastObservedSearchPolicy);
+        throwIfAborted(options.signal);
+      }
+
+      const categoryIds = new Set<string>();
+      const descSearch = await this.search(
+        options.league,
+        buildPayload(spec, 'desc'),
+        reqOpts,
+      );
+      throwIfAborted(options.signal);
+      totalReported += descSearch.totalHits;
+
+      for (const id of descSearch.resultIds) {
+        categoryIds.add(id);
+      }
+      if (descSearch.resultIds.length > 0) {
+        await fetchIdsForQuery(descSearch.queryId, descSearch.resultIds);
+      }
+
+      // Run a 2nd `asc` pass whenever GGG Trade2 capped `result[]` below `totalHits`
+      // (Trade2 returns at most 50 IDs per `/search`, so even `total=68` omits 18 items without `asc`).
+      if (
+        descSearch.totalHits > descSearch.resultIds.length &&
+        descSearch.resultIds.length > 0 &&
+        (descSearch.resultIds.length >= 50 || descSearch.totalHits > 100)
+      ) {
+        throwIfAborted(options.signal);
+        if (options.waitBeforeNextBatch) {
+          await options.waitBeforeNextBatch(this.lastObservedSearchPolicy);
+          throwIfAborted(options.signal);
+        }
+        const ascSearch = await this.search(
+          options.league,
+          buildPayload(spec, 'asc'),
+          reqOpts,
+        );
+        throwIfAborted(options.signal);
+        for (const id of ascSearch.resultIds) {
+          categoryIds.add(id);
+        }
+        if (ascSearch.resultIds.length > 0) {
+          await fetchIdsForQuery(ascSearch.queryId, ascSearch.resultIds);
+        }
+        if (descSearch.totalHits > categoryIds.size) {
+          truncated = true;
+        }
+      }
+    }
+
+    return {
+      totalReported,
+      truncated,
+      entries: [...dedupedEntries.values()],
+    };
   }
 
   /**
@@ -1263,6 +2210,15 @@ export class TradeClient {
     const searchReqOpts: TradeRequestOptions = {};
     if (options.signal) {
       searchReqOpts.signal = options.signal;
+    }
+    if (options.skip429Retry) {
+      searchReqOpts.skip429Retry = true;
+    }
+    if (options.disableAnonFallback) {
+      searchReqOpts.disableAnonFallback = true;
+    }
+    if (options.debugSource) {
+      searchReqOpts.debugSource = options.debugSource;
     }
     const searchRes = await this.search(league, payload, searchReqOpts);
     throwIfAborted(options.signal);

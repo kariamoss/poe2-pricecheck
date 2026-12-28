@@ -128,6 +128,8 @@ export interface TradeSearchQueryFilters {
   };
   trade_filters?: {
     filters: {
+      account?: { input: string };
+      sale_type?: TradeOptionValue;
       collapse?: TradeOptionValue;
       price?: TradeMinMaxValue & { option?: string };
       indexed?: TradeOptionValue;
