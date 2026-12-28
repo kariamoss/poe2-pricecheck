@@ -522,7 +522,10 @@ describe('calibrateMetaWeights', () => {
       },
     };
 
-    const merged = mergeMetaSnapshots([day1, day2], 1);
+    const merged = mergeMetaSnapshots([day1, day2], {
+      maxPerSeller: 1,
+      nowMs: Date.parse('2026-12-16T12:00:00.000Z'),
+    });
     expect(merged.slots['accessory.amulet']!.highTierItems).toHaveLength(200);
     expect(merged.slots['accessory.amulet']!.lowTierItems).toHaveLength(200);
   });
