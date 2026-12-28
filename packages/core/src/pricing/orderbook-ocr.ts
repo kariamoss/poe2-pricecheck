@@ -109,8 +109,17 @@ export interface OrderbookStrategy {
   anchorRatio?: string;
 }
 
+export type OrderbookQtySide = 'want' | 'have';
+
 export interface AnalyzeLiveOrderbookOptions {
+  /** Requested quantity on `qtySide` (default: 1) */
+  qty?: number;
+  /** Legacy alias for `qty` when `qtySide === 'want'` */
   wantQty?: number;
+  /** Which side `qty` applies to: `'want'` (buy N) or `'have'` (sell N). Default: `'want'`. */
+  qtySide?: OrderbookQtySide;
+  /** Optional max remaining pool budget on `I HAVE` (e.g. Block 2 total Chaos across picks) */
+  maxBudgetQty?: number;
   goldConfig?: Partial<GoldFeeConfig>;
   /** Optional reference price (`wantEx / haveEx` from poe.ninja) to guard against OCR scale glitches */
   referenceHavePerWant?: number;
@@ -126,6 +135,8 @@ export interface AnalyzeLiveOrderbookOptions {
 export interface LiveOrderbookAnalysis {
   orderbook: ParsedExchangeOrderbook;
   wantQty: number;
+  qty: number;
+  qtySide: OrderbookQtySide;
   bestAsk?: OrderbookEntry;
   bestBid?: OrderbookEntry;
   /** First serious non-dust COMPETING level after skipping leading dust */
@@ -135,12 +146,18 @@ export interface LiveOrderbookAnalysis {
   /** Total leading dust units skipped in COMPETING */
   skippedDustStock?: number;
   spreadPct: number | null;
+  /** Spread % between bestAsk and the detected deep wall anchor when available */
+  wallSpreadPct?: number;
+  /** Non-tail units queued ahead of the detected deep wall anchor */
+  longTermQueueAheadStock?: number;
+  /** Strategy kind that earned the recommended badge (when book is complete) */
+  recommendedStrategy?: OrderbookStrategyKind;
   hourlySpreadInflatedNote?: string;
   instantFill?: InstantFillSimulation;
   walls: OrderbookWall[];
   strategies: OrderbookStrategy[];
   verdictLabel: string;
-  verdictTone: 'instant' | 'limit' | 'strong-limit' | 'neutral';
+  verdictTone: 'instant' | 'limit' | 'strong-limit' | 'long' | 'neutral';
   observedAt: number;
 }
 
@@ -408,8 +425,8 @@ export function parseOrderbookRatio(raw: string): Omit<OrderbookEntry, 'stock'> 
   // Normalize OCR artifacts around digits/operators
   let text = raw
     .trim()
-    .replace(/[\u2039\u00AB]/g, '<')
-    .replace(/[\u203A\u00BB]/g, '>')
+    .replace(/[\u2039\u00AB\u2264\u27E8\u3008]/g, '<')
+    .replace(/[\u203A\u00BB\u2265\u27E9\u3009]/g, '>')
     .replace(/[¦|•·∙]/g, ':')
     .replace(/;/g, ':')
     .replace(/[Oo]/g, '0')
@@ -417,13 +434,15 @@ export function parseOrderbookRatio(raw: string): Omit<OrderbookEntry, 'stock'> 
     .replace(/\s+/g, ' ');
 
   let tailOperator: '<' | '>' | undefined;
-  // Standard tail symbols (`<`, `>`, `«`, `»`, `‹`, `›`) or OCR-garbled `c`/`v`/`(`/``[` before a ratio
+  // Standard tail symbols (`<`, `>`, `«`, `»`, `‹`, `›`, `≤`, `≥`) or OCR-garbled `c`/`v`/`(`/``[` before a ratio
   const tailMatch = /^([<>])\s*(.*)$/.exec(text);
   if (tailMatch && tailMatch[2] !== undefined) {
     tailOperator = tailMatch[1] === '<' ? '<' : '>';
     text = tailMatch[2].trim();
   } else {
-    const garbledTailMatch = /^([cvCV(\[])\s+(\d.*)$/.exec(text);
+    const garbledTailMatch =
+      /^([cvCV(\[])\s*(\d+\s*:.*)$/.exec(text) ??
+      /^([cvCV(\[])\s+(\d.*)$/.exec(text);
     if (garbledTailMatch && garbledTailMatch[1] && garbledTailMatch[2]) {
       const tok = garbledTailMatch[1].toLowerCase();
       tailOperator = tok === 'v' ? '>' : '<';
@@ -599,8 +618,8 @@ function draftOrderbookSection(
     }
   }
 
-  const ratioRows = groupColumnSegments(ratioSegs, 12);
-  const stockRows = groupColumnSegments(stockSegs, 12)
+  const ratioRows = groupColumnSegments(ratioSegs, 10);
+  const stockRows = groupColumnSegments(stockSegs, 10)
     .map((r) => ({ cy: r.cy, stock: parseOrderbookStock(r.text), used: false }))
     .filter((r): r is { cy: number; stock: number; used: boolean } => r.stock !== null);
 
@@ -675,6 +694,7 @@ function draftOrderbookSection(
 function inferMajorityOrientation(
   completeEntries: readonly OrderbookEntry[],
   hintLines: readonly OcrLineRect[],
+  fallback?: RatioOrientation,
 ): RatioOrientation {
   let wantGt1 = 0;
   let haveGt1 = 0;
@@ -684,6 +704,10 @@ function inferMajorityOrientation(
   }
   if (wantGt1 > haveGt1) return 'want-gt-1';
   if (haveGt1 > wantGt1) return 'have-gt-1';
+
+  if (fallback) {
+    return fallback;
+  }
 
   // Fallback: inspect any complete ratio above the panel (e.g. `Market Ratio 1.50 : 1`)
   for (const l of hintLines) {
@@ -917,6 +941,21 @@ function sanitizeMonotonicOrderbook(
   return out;
 }
 
+function flipOrderbookEntryRatio(entry: OrderbookEntry): OrderbookEntry {
+  const newWantUnit = entry.haveUnit;
+  const newHaveUnit = entry.wantUnit;
+  const prefix = entry.tailOperator ? `${entry.tailOperator} ` : '';
+  const out: OrderbookEntry = {
+    ...entry,
+    wantUnit: newWantUnit,
+    haveUnit: newHaveUnit,
+    havePerWant: newHaveUnit / newWantUnit,
+    wantPerHave: newWantUnit / newHaveUnit,
+    rawRatio: `${prefix}${newWantUnit} : ${newHaveUnit}`,
+  };
+  return out;
+}
+
 function rejectCrossSideTopOutliers(
   available: OrderbookEntry[],
   competing: OrderbookEntry[],
@@ -924,15 +963,53 @@ function rejectCrossSideTopOutliers(
   let avail = [...available];
   let comp = [...competing];
 
-  for (let iter = 0; iter < 3; iter++) {
+  for (let iter = 0; iter < 4; iter++) {
     const a0 = avail[0];
     const b0 = comp[0];
     if (!a0 || !b0) break;
+
+    const aNext = avail[1];
+    const bNext = comp[1];
+
+    // Guard against crossed / inverted top-of-book (`bestAsk < bestBid`, physically impossible in PoE2).
+    // Around `1 : 1` pairs (e.g. `AVAILABLE 1 : 1.45, 1 : 2` vs `COMPETING 1 : 1, 1.11 : 1`),
+    // OCR or partial ratio recovery can accidentally flip `1 : 1.45` into `1.45 : 1` (`0.69 < 1.0`).
+    if (a0.havePerWant < b0.havePerWant * (1 - 1e-4)) {
+      const flippedA = flipOrderbookEntryRatio(a0);
+      const aFlipValid =
+        a0.wantUnit !== a0.haveUnit &&
+        flippedA.havePerWant >= b0.havePerWant * (1 - 1e-4) &&
+        (aNext === undefined || flippedA.havePerWant <= aNext.havePerWant * (1 + 0.005));
+      if (aFlipValid) {
+        avail[0] = flippedA;
+        continue;
+      }
+
+      const flippedB = flipOrderbookEntryRatio(b0);
+      const bFlipValid =
+        b0.wantUnit !== b0.haveUnit &&
+        a0.havePerWant >= flippedB.havePerWant * (1 - 1e-4) &&
+        (bNext === undefined || flippedB.havePerWant >= bNext.havePerWant * (1 - 0.005));
+      if (bFlipValid) {
+        comp[0] = flippedB;
+        continue;
+      }
+
+      const aNextUncrossed = aNext !== undefined && aNext.havePerWant >= b0.havePerWant * (1 - 1e-4);
+      const bNextUncrossed = bNext !== undefined && a0.havePerWant >= bNext.havePerWant * (1 - 1e-4);
+      if (aNextUncrossed && !bNextUncrossed) {
+        avail.shift();
+        continue;
+      }
+      if (bNextUncrossed && !aNextUncrossed) {
+        comp.shift();
+        continue;
+      }
+    }
+
     if (isLiveOrderbookSpreadPlausible(a0.havePerWant, b0.havePerWant)) break;
 
     // Compare each top row against the rest of its own section to drop whichever row spiked
-    const aNext = avail[1];
-    const bNext = comp[1];
     const aMatchesNext =
       aNext !== undefined && isLiveOrderbookSpreadPlausible(aNext.havePerWant, b0.havePerWant);
     const bMatchesNext =
@@ -1276,7 +1353,7 @@ export function parseExchangeOrderbookFromOcr(
   const headerWidth = Math.max(headerMaxX - headerMinX, 120);
   const baseHalf = Math.max(headerWidth * 0.5 + 42, 130);
 
-  let panelLeft = Math.max(0, Math.min(sectionCenterX - baseHalf, headerMinX - 35));
+  let panelLeft = Math.max(0, Math.min(sectionCenterX - baseHalf, headerMinX - 45));
   let panelRight = Math.min(
     payload.captureWidth > 0 ? payload.captureWidth : Infinity,
     Math.max(sectionCenterX + baseHalf, headerMaxX + 45),
@@ -1397,10 +1474,20 @@ export function parseExchangeOrderbookFromOcr(
     ...compDraft.complete.map((c) => c.entry),
   ];
   const hintAboveLines = lines.filter((s) => s.y + s.height * 0.5 < firstSectionCy);
-  const orientation = inferMajorityOrientation(allComplete, hintAboveLines);
+  const globalOrientation = inferMajorityOrientation(allComplete, hintAboveLines);
+  const availOrientation = inferMajorityOrientation(
+    availDraft.complete.map((c) => c.entry),
+    hintAboveLines,
+    globalOrientation,
+  );
+  const compOrientation = inferMajorityOrientation(
+    compDraft.complete.map((c) => c.entry),
+    hintAboveLines,
+    globalOrientation,
+  );
 
-  const availableRaw = resolveSectionDraft(availDraft, orientation);
-  const competingRaw = resolveSectionDraft(compDraft, orientation);
+  const availableRaw = resolveSectionDraft(availDraft, availOrientation);
+  const competingRaw = resolveSectionDraft(compDraft, compOrientation);
 
   const cleanAvailRaw = markDuplicateTrailingTailBucket(
     sanitizeMonotonicOrderbook(availableRaw, 'asc'),
@@ -1507,6 +1594,53 @@ export function detectOrderbookWalls(
 }
 
 /**
+ * Flip a parsed orderbook's orientation (`I WANT` <-> `I HAVE`) cleanly,
+ * swapping `AVAILABLE` and `COMPETING` and inverting every ratio entry.
+ */
+export function reorientOrderbook(orderbook: ParsedExchangeOrderbook): ParsedExchangeOrderbook {
+  const invertEntry = (entry: OrderbookEntry): OrderbookEntry => {
+    const newWantUnit = entry.haveUnit;
+    const newHaveUnit = entry.wantUnit;
+    const newHavePerWant = entry.havePerWant > 0 ? 1 / entry.havePerWant : 0;
+    const newWantPerHave = entry.wantPerHave > 0 ? 1 / entry.wantPerHave : 0;
+    const prefix = entry.rawRatio.trimStart().startsWith('<')
+      ? '> '
+      : entry.rawRatio.trimStart().startsWith('>')
+        ? '< '
+        : '';
+    const out: OrderbookEntry = {
+      rawRatio: `${prefix}${formatOrderbookRatioPair(newWantUnit, newHaveUnit)}`,
+      wantUnit: newWantUnit,
+      haveUnit: newHaveUnit,
+      havePerWant: newHavePerWant,
+      wantPerHave: newWantPerHave,
+      stock: entry.havePerWant > 0 ? Math.max(1, Math.round(entry.stock * entry.havePerWant)) : entry.stock,
+      isTailBucket: entry.isTailBucket,
+    };
+    if (entry.isWall) out.isWall = true;
+    if (entry.stockSharePct !== undefined) out.stockSharePct = entry.stockSharePct;
+    return out;
+  };
+
+  const out: ParsedExchangeOrderbook = {
+    ...orderbook,
+    available: orderbook.competing.map(invertEntry),
+    competing: orderbook.available.map(invertEntry),
+  };
+  if (orderbook.haveCurrency) {
+    out.wantCurrency = orderbook.haveCurrency;
+  } else {
+    delete out.wantCurrency;
+  }
+  if (orderbook.wantCurrency) {
+    out.haveCurrency = orderbook.wantCurrency;
+  } else {
+    delete out.haveCurrency;
+  }
+  return out;
+}
+
+/**
  * Simulate an instant fill across `AVAILABLE TRADES` levels for `wantQty`.
  * Returns exact total `I HAVE` cost, weighted effective rate, levels consumed, and slippage warning.
  */
@@ -1598,6 +1732,7 @@ function findIntegerOrderInBand(
   targetRate: number,
   lowerBound: number,
   upperBound: number,
+  preferMinCost = false,
 ): { wantQty: number; haveQty: number } | null {
   const strictLo = lowerBound + STRICT_RATE_EPS;
   const strictHi = upperBound - STRICT_RATE_EPS;
@@ -1617,51 +1752,86 @@ function findIntegerOrderInBand(
   const minH = Math.floor(reqW * strictLo) + 1;
   const maxH = Math.ceil(reqW * strictHi) - 1;
   if (minH <= maxH && minH >= 1) {
-    const idealH = Math.round(reqW * clampedTarget);
-    const chosenH = Math.min(maxH, Math.max(minH, idealH));
-    const ratio = chosenH / reqW;
-    if (ratio > strictLo && ratio < strictHi) {
-      return { wantQty: reqW, haveQty: chosenH };
+    if (preferMinCost) {
+      for (let h = minH; h <= maxH; h++) {
+        const ratio = h / reqW;
+        if (ratio > strictLo && ratio < strictHi) {
+          return { wantQty: reqW, haveQty: h };
+        }
+      }
+    } else {
+      const idealH = Math.round(reqW * clampedTarget);
+      const chosenH = Math.min(maxH, Math.max(minH, idealH));
+      const ratio = chosenH / reqW;
+      if (ratio > strictLo && ratio < strictHi) {
+        return { wantQty: reqW, haveQty: chosenH };
+      }
     }
   }
 
-  // Search integer `haveQty` in `1..25` (plus neighborhood of `reqW * target`), choosing the
-  // candidate closest to `clampedTarget` (slight preference for smaller clean integers on near-ties).
-  const approxHave = Math.max(1, Math.round(reqW * clampedTarget));
-  const searchRange = (hStart: number, hEnd: number): { wantQty: number; haveQty: number } | null => {
-    const candidates = new Set<number>();
-    for (let h = hStart; h <= hEnd; h++) {
-      candidates.add(h);
-    }
-    if (hStart === 1) {
-      for (let d = -2; d <= 2; d++) {
-        if (approxHave + d >= 1) candidates.add(approxHave + d);
-      }
-    }
-
-    let bestPair: { wantQty: number; haveQty: number } | null = null;
-    let bestScore = Infinity;
-
-    for (const h of candidates) {
-      const minW = Math.floor(h / strictHi) + 1;
-      const maxW = Math.ceil(h / strictLo) - 1;
-      if (minW > maxW || minW < 1) continue;
-      for (let w = minW; w <= maxW; w++) {
+  // Find the smallest valid integer pair `(wantQty, haveQty)` strictly inside `(strictLo, strictHi)`.
+  // For that minimal `h`, choose the largest valid `w` (best savings ratio for the smallest `I Have` cost).
+  let minValidPair: { wantQty: number; haveQty: number } | null = null;
+  for (let h = 1; h <= 120; h++) {
+    const minW = Math.floor(h / strictHi) + 1;
+    const maxW = Math.ceil(h / strictLo) - 1;
+    if (minW <= maxW && minW >= 1) {
+      // Confirm floating-point strict inequality on the best-savings candidate first
+      for (let w = maxW; w >= minW; w--) {
         const ratio = h / w;
-        if (ratio <= strictLo || ratio >= strictHi) continue;
-        const err = Math.abs(ratio - clampedTarget) / clampedTarget;
-        // Prefer accuracy to target first, with tiny tie-breaker toward smaller clean `h`
-        const score = err + h * 0.0005;
-        if (score < bestScore) {
-          bestScore = score;
-          bestPair = { wantQty: w, haveQty: h };
+        if (ratio > strictLo && ratio < strictHi) {
+          minValidPair = { wantQty: w, haveQty: h };
+          break;
         }
       }
+      if (minValidPair) {
+        break;
+      }
     }
-    return bestPair;
-  };
+  }
+  if (!minValidPair) {
+    return null;
+  }
 
-  return searchRange(1, 25) ?? searchRange(26, 120);
+  // Never propose an absurdly large denominator (e.g. `60:11` on `5.45:1` vs `5.50:1` with `reqW = 10`)
+  // just to fit between two ultra-tight ticks.
+  if (minValidPair.wantQty > Math.max(reqW * 5, 55) && minValidPair.haveQty >= 10) {
+    return null;
+  }
+
+  // Cap order size tightly relative to `reqW` so small requests never explode into `95:12` / `98:11`.
+  const maxAllowedW = Math.max(reqW * 3, minValidPair.wantQty);
+  const maxAllowedH = Math.max(Math.ceil(reqW * strictHi * 3), minValidPair.haveQty);
+
+  // If `reqW` is smaller than the minimal valid pair, return the compact minimal pair directly.
+  if (reqW < minValidPair.wantQty) {
+    return minValidPair;
+  }
+
+  // Otherwise pick the valid pair within the cap with the smallest clean `haveQty` closest to `clampedTarget`.
+  let bestPair: { wantQty: number; haveQty: number } | null = null;
+  let bestScore = Infinity;
+  for (let h = minValidPair.haveQty; h <= Math.min(maxAllowedH, 120); h++) {
+    const minW = Math.max(1, Math.floor(h / strictHi) + 1);
+    const maxW = Math.min(maxAllowedW, Math.ceil(h / strictLo) - 1);
+    if (minW > maxW) continue;
+    for (let w = minW; w <= maxW; w++) {
+      const ratio = h / w;
+      if (ratio <= strictLo || ratio >= strictHi) continue;
+      const err = preferMinCost
+        ? (ratio - strictLo) / strictLo
+        : Math.abs(ratio - clampedTarget) / clampedTarget;
+      const sizePenalty = Math.abs(w - reqW) / Math.max(1, reqW);
+      // Strongly prefer compact integer denominators `h` and quantities close to `reqW`
+      const score = h * 0.25 + sizePenalty * 0.35 + err * 0.4;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPair = { wantQty: w, haveQty: h };
+      }
+    }
+  }
+
+  return bestPair ?? minValidPair;
 }
 
 const MAX_DUST_CUMULATIVE_SHARE_PCT = 4;
@@ -1669,6 +1839,13 @@ const MAX_DUST_LEVEL_STOCK = 25;
 const MAX_DUST_VALUE_EXALTED = 50;
 const MIN_LONG_TERM_WALL_SHARE_PCT = 25;
 const MIN_LONG_TERM_EXTRA_SAVINGS_PCT = 2.0;
+const MIN_SHORT_TERM_SAVINGS_PCT = 6.0;
+const MIN_LONG_TERM_RECOMMEND_EXTRA_SAVINGS_PCT = 10.0;
+const MAX_LONG_TERM_QUEUE_WALL_RATIO = 0.1;
+const MAX_SHORT_EXCEED_WEAK_SAVINGS_PCT = 10.0;
+const MAX_LONG_TERM_BUDGET_FACTOR = 1.5;
+const MAX_LONG_TERM_BUDGET_EXTRA_UNITS = 4;
+const MIN_LONG_TERM_RELATIVE_RATIO_GAIN_PCT = 8.0;
 
 interface ShortTermAnchorResult {
   anchor: OrderbookEntry | undefined;
@@ -1781,10 +1958,21 @@ function findLongTermAnchor(
     return null;
   }
 
+  const shortAnchor = nonTail[shortAnchorNonTailIdx]!;
+  const anchor = nonTail[selectedIdx]!;
+  const shortAnchorSharePct = (shortAnchor.stock / totalNonTailStock) * 100;
+  // Do not jump past a front-of-queue level that is already nearly as massive as the candidate wall
+  // (e.g. `1 : 4.99 (544 u)` ahead of `1 : 4.70 (611 u)`).
+  if (
+    shortAnchorSharePct >= MIN_LONG_TERM_WALL_SHARE_PCT &&
+    shortAnchor.stock >= anchor.stock * 0.65
+  ) {
+    return null;
+  }
+
   const queueAheadStock = nonTail
     .slice(0, selectedIdx)
     .reduce((sum, e) => sum + e.stock, 0);
-  const anchor = nonTail[selectedIdx]!;
   const prevEntry = nonTail[selectedIdx - 1]!;
 
   return {
@@ -1796,9 +1984,230 @@ function findLongTermAnchor(
   };
 }
 
+/**
+ * Simulate selling `haveQty` (`I HAVE` side) across `AVAILABLE TRADES` levels.
+ */
+function simulateInstantFillFromHave(
+  available: readonly OrderbookEntry[],
+  haveQty: number,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
+): InstantFillSimulation | null {
+  const isFr = locale === 'fr';
+  if (available.length === 0) return null;
+  const reqHave = Math.max(1, Math.floor(haveQty));
+  const best = available[0]!;
+  if (best.havePerWant <= 0) return null;
+
+  let remainingHave = reqHave;
+  let filledWant = 0;
+  let totalHaveSpent = 0;
+  let levelsConsumed = 0;
+  let worstRatioUsed: string | undefined;
+
+  for (const level of available) {
+    if (remainingHave <= 0) break;
+    if (level.isTailBucket || level.stock <= 0 || level.havePerWant <= 0) continue;
+    const levelHaveCap = level.stock * level.havePerWant;
+    const spendHave = Math.min(remainingHave, levelHaveCap);
+    const takeWant = spendHave / level.havePerWant;
+    totalHaveSpent += spendHave;
+    filledWant += takeWant;
+    remainingHave -= spendHave;
+    levelsConsumed++;
+    worstRatioUsed = level.rawRatio;
+  }
+
+  const exhaustedBook = remainingHave > 1e-3;
+  const effHavePerWant = filledWant > 0 ? totalHaveSpent / filledWant : best.havePerWant;
+  const effWantPerHave = effHavePerWant > 0 ? 1 / effHavePerWant : 0;
+  const slippagePct =
+    best.havePerWant > 0 ? ((effHavePerWant - best.havePerWant) / best.havePerWant) * 100 : 0;
+  const hasSlippage = levelsConsumed > 1 || exhaustedBook;
+
+  let warning: string | undefined;
+  if (exhaustedBook) {
+    warning = isFr
+      ? `Carnet visible insuffisant : ${formatThousandsSpace(totalHaveSpent)} / ${formatThousandsSpace(reqHave)} dispo (${levelsConsumed} paliers).`
+      : `Visible offers insufficient: ${formatThousandsSpace(totalHaveSpent)} / ${formatThousandsSpace(reqHave)} available (${levelsConsumed} levels).`;
+  } else if (levelsConsumed > 1) {
+    warning = isFr
+      ? `Slippage +${slippagePct.toFixed(1)}% (${levelsConsumed} paliers, jusqu'a ${worstRatioUsed ?? best.rawRatio}).`
+      : `Slippage +${slippagePct.toFixed(1)}% (${levelsConsumed} levels, up to ${worstRatioUsed ?? best.rawRatio}).`;
+  }
+
+  const out: InstantFillSimulation = {
+    requestedWantQty: Math.max(1, Math.floor(filledWant + 1e-9)),
+    filledWantQty: filledWant,
+    unfilledWantQty: 0,
+    totalHaveCost: roundTo(totalHaveSpent, 4),
+    effectiveHavePerWant: effHavePerWant,
+    effectiveWantPerHave: effWantPerHave,
+    levelsConsumed,
+    hasSlippage,
+    slippagePct: roundTo(slippagePct, 1),
+    exhaustedBook,
+  };
+  if (worstRatioUsed) out.worstRatioUsed = worstRatioUsed;
+  if (warning) out.warning = warning;
+  return out;
+}
+
+/**
+ * Find an integer order `(wantQty, haveQty)` strictly inside `(lowerBound, upperBound)`
+ * when the user specifies their budget on the `I HAVE` side (e.g. sell `23 Whetstones -> Chaos`).
+ * Prefers pairs with `haveQty <= reqHave` so the order never exceeds what the player holds.
+ */
+function findIntegerOrderInBandForHave(
+  requestedHaveQty: number,
+  targetRate: number,
+  lowerBound: number,
+  upperBound: number,
+  preferMinCost = false,
+): { wantQty: number; haveQty: number } | null {
+  const strictLo = lowerBound + STRICT_RATE_EPS;
+  const strictHi = upperBound - STRICT_RATE_EPS;
+  if (
+    !Number.isFinite(lowerBound) ||
+    !Number.isFinite(upperBound) ||
+    lowerBound <= 0 ||
+    strictHi <= strictLo
+  ) {
+    return null;
+  }
+
+  const reqH = Math.max(1, Math.round(requestedHaveQty));
+  const clampedTarget = Math.min(strictHi, Math.max(strictLo, targetRate));
+
+  if (preferMinCost) {
+    // Maximize integer `wantQty` achievable within `haveQty <= reqH`,
+    // and for that `wantQty` pick the MINIMUM integer `haveQty` strictly above `lowerBound`.
+    const maxPossibleW = Math.floor(reqH / strictLo);
+    for (let w = maxPossibleW; w >= 1; w--) {
+      const startH = Math.max(1, Math.floor(w * strictLo) + 1);
+      for (let h = startH; h <= reqH; h++) {
+        const ratio = h / w;
+        if (ratio >= strictHi) break;
+        if (ratio > strictLo) {
+          return { wantQty: w, haveQty: h };
+        }
+      }
+    }
+  } else {
+    // Search for exact `haveQty = reqH` first (uses the player's entire stack!)
+    const minWExact = Math.floor(reqH / strictHi) + 1;
+    const maxWExact = Math.ceil(reqH / strictLo) - 1;
+    if (minWExact <= maxWExact && minWExact >= 1) {
+      let bestW: number | null = null;
+      let bestErr = Infinity;
+      for (let w = minWExact; w <= maxWExact; w++) {
+        const ratio = reqH / w;
+        if (ratio <= strictLo || ratio >= strictHi) continue;
+        const err = Math.abs(ratio - clampedTarget);
+        if (err < bestErr) {
+          bestErr = err;
+          bestW = w;
+        }
+      }
+      if (bestW !== null) {
+        return { wantQty: bestW, haveQty: reqH };
+      }
+    }
+
+    // Next, search strictly <= `reqH` picking the pair closest to `clampedTarget` and `reqH`
+    let bestUnder: { wantQty: number; haveQty: number } | null = null;
+    let bestUnderScore = Infinity;
+    for (let h = reqH; h >= 1; h--) {
+      const minW = Math.floor(h / strictHi) + 1;
+      const maxW = Math.ceil(h / strictLo) - 1;
+      if (minW > maxW || minW < 1) continue;
+      for (let w = minW; w <= maxW; w++) {
+        const ratio = h / w;
+        if (ratio <= strictLo || ratio >= strictHi) continue;
+        const err = Math.abs(ratio - clampedTarget) / clampedTarget;
+        const unusedPenalty = (reqH - h) / reqH;
+        const score = err * 0.55 + unusedPenalty * 0.45;
+        if (score < bestUnderScore) {
+          bestUnderScore = score;
+          bestUnder = { wantQty: w, haveQty: h };
+        }
+      }
+      if (bestUnder && reqH - h >= Math.max(2, Math.floor(reqH * 0.5))) {
+        break;
+      }
+    }
+    if (bestUnder) {
+      return bestUnder;
+    }
+  }
+
+  // Fallback when `reqH` is smaller than even 1 unit (e.g. `reqH = 10` on `1:14`): find minimal valid pair
+  const fallbackUpper = Math.min(Math.max(reqH * 3, 120), 200);
+  for (let h = reqH + 1; h <= fallbackUpper; h++) {
+    const minW = Math.floor(h / strictHi) + 1;
+    const maxW = Math.ceil(h / strictLo) - 1;
+    if (minW <= maxW && minW >= 1) {
+      for (let w = maxW; w >= minW; w--) {
+        const ratio = h / w;
+        if (ratio > strictLo && ratio < strictHi) {
+          return { wantQty: w, haveQty: h };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function pickRecommendedStrategy(
+  strategies: readonly OrderbookStrategy[],
+  spreadPct: number | null,
+  shortSavingsPctRaw: number,
+  longSavingsPctRaw: number,
+  shortExceedsQty: boolean,
+): OrderbookStrategyKind | undefined {
+  if (spreadPct === null) {
+    return undefined;
+  }
+
+  const instant = strategies.find((s) => s.kind === 'instant');
+  const short = strategies.find((s) => s.kind === 'short');
+  const long = strategies.find((s) => s.kind === 'long');
+
+  const shortMarginal = !short?.available || shortSavingsPctRaw < MIN_SHORT_TERM_SAVINGS_PCT;
+  const shortWeakForExceed =
+    shortExceedsQty && shortSavingsPctRaw < MAX_SHORT_EXCEED_WEAK_SAVINGS_PCT;
+
+  if (long?.available) {
+    const queueAhead = long.queueAheadStock ?? Infinity;
+    const wallStock = long.wallStock ?? 0;
+    const hasSmallQueue =
+      wallStock > 0 && queueAhead < wallStock * MAX_LONG_TERM_QUEUE_WALL_RATIO;
+    const extraSavings = longSavingsPctRaw - (short?.available ? shortSavingsPctRaw : 0);
+    if (
+      hasSmallQueue &&
+      extraSavings >= MIN_LONG_TERM_RECOMMEND_EXTRA_SAVINGS_PCT - 1e-9 &&
+      (shortMarginal || shortWeakForExceed)
+    ) {
+      return 'long';
+    }
+  }
+
+  if (spreadPct >= 5 && short?.available && !shortMarginal) {
+    return 'short';
+  }
+
+  if (instant?.available) {
+    return 'instant';
+  }
+
+  return undefined;
+}
+
 export interface BuildOrderbookStrategiesOptions {
   wantUnitExalted?: number;
   shortTermAnchorInfo?: ShortTermAnchorResult;
+  qtySide?: OrderbookQtySide;
+  maxBudgetQty?: number;
 }
 
 /**
@@ -1809,7 +2218,7 @@ export interface BuildOrderbookStrategiesOptions {
  */
 export function buildOrderbookStrategies(
   orderbook: ParsedExchangeOrderbook,
-  wantQty: number,
+  qty: number,
   instantFill: InstantFillSimulation | null,
   spreadPct: number | null,
   goldConfig: GoldFeeConfig,
@@ -1818,15 +2227,55 @@ export function buildOrderbookStrategies(
 ): OrderbookStrategy[] {
   const isFr = locale === 'fr';
   const bestAsk = orderbook.available[0];
-  const reqW = Math.max(1, Math.round(wantQty));
+  const qtySide: OrderbookQtySide = options?.qtySide ?? 'want';
+  const isHaveSide = qtySide === 'have';
+  const reqQty = Math.max(1, Math.round(qty));
+  const hasPoolBudget =
+    isHaveSide &&
+    options?.maxBudgetQty !== undefined &&
+    Number.isFinite(options.maxBudgetQty) &&
+    Math.floor(options.maxBudgetQty) > reqQty;
+  const effectiveBudget = hasPoolBudget ? Math.floor(options!.maxBudgetQty!) : reqQty;
+  const formatExceedBudgetNote = (haveQty: number): string => {
+    if (hasPoolBudget && haveQty <= effectiveBudget) {
+      const fromPool = haveQty - reqQty;
+      return isFr
+        ? `+${fromPool} pris sur le reste Bloc 2 (${haveQty}/${effectiveBudget})`
+        : `+${fromPool} from Block 2 pool (${haveQty}/${effectiveBudget})`;
+    }
+    const extraHave = haveQty - effectiveBudget;
+    return hasPoolBudget
+      ? isFr
+        ? `+${extraHave} au-dessus du budget`
+        : `+${extraHave} above budget`
+      : isFr
+        ? `+${extraHave} au-dessus de ${reqQty}`
+        : `+${extraHave} above ${reqQty}`;
+  };
   const wantId = orderbook.wantCurrency?.id;
   const strategies: OrderbookStrategy[] = [];
 
   const anchorInfo =
     options?.shortTermAnchorInfo ??
-    findShortTermAnchor(orderbook.competing, reqW, options?.wantUnitExalted);
+    findShortTermAnchor(
+      orderbook.competing,
+      isHaveSide && bestAsk && bestAsk.havePerWant > 0
+        ? Math.max(1, Math.floor(reqQty / bestAsk.havePerWant))
+        : reqQty,
+      options?.wantUnitExalted,
+    );
   const shortAnchor = anchorInfo.anchor;
   const skippedDustStock = anchorInfo.skippedDustStock;
+
+  const findPair = (
+    targetRate: number,
+    lowerBound: number,
+    upperBound: number,
+    preferMinCost = false,
+  ): { wantQty: number; haveQty: number } | null =>
+    isHaveSide
+      ? findIntegerOrderInBandForHave(reqQty, targetRate, lowerBound, upperBound, preferMinCost)
+      : findIntegerOrderInBand(reqQty, targetRate, lowerBound, upperBound, preferMinCost);
 
   const instantTitle = isFr ? 'Achat direct' : 'Instant Buy';
   const instantSubtitle = isFr
@@ -1846,30 +2295,63 @@ export function buildOrderbookStrategies(
 
   // 1. Instant Buy strategy
   if (instantFill && bestAsk) {
-    const rawWant = Math.max(1, instantFill.filledWantQty);
     const effHavePerWant = instantFill.effectiveHavePerWant;
     const effWantPerHave = instantFill.effectiveWantPerHave;
 
-    let instantWant = rawWant;
-    let instantHave = Math.max(1, Math.ceil(instantFill.totalHaveCost - 1e-9));
-    let formattedRatio = formatOrderbookRatioPair(instantWant, instantHave);
+    let instantWant: number;
+    let instantHave: number;
+    let formattedRatio: string;
     let isRoundedMinUnit = false;
     let roundingNote: string | undefined;
 
-    // Avoid misleading integer rounding like `1 : 1` when `totalHaveCost < 1` (e.g. `wantQty = 1` on `1.56 : 1`)
-    if (instantFill.totalHaveCost < 1 && effWantPerHave > 0) {
-      instantHave = 1;
-      instantWant = Math.max(1, Math.round(effWantPerHave));
-      formattedRatio = formatOrderbookRatioPair(effWantPerHave, 1);
-      isRoundedMinUnit = true;
-      roundingNote = isFr
-        ? `min. 1 J'ai -> ${formatRatioPart(effWantPerHave)} Je veux`
-        : `min. 1 I Have -> ${formatRatioPart(effWantPerHave)} I Want`;
-    } else if (
-      effHavePerWant > 0 &&
-      Math.abs(instantHave / instantWant - effHavePerWant) / effHavePerWant > 0.12
-    ) {
-      formattedRatio = formatOrderbookRatioPair(effWantPerHave, 1);
+    if (isHaveSide) {
+      const wholeWant = Math.floor(instantFill.filledWantQty + 1e-9);
+      if (wholeWant < 1) {
+        instantWant = 1;
+        instantHave = Math.max(1, Math.ceil(effHavePerWant - 1e-9));
+        isRoundedMinUnit = true;
+        roundingNote = isFr
+          ? `min. 1 Je veux -> ${instantHave} J'ai`
+          : `min. 1 I Want -> ${instantHave} I Have`;
+      } else {
+        instantWant = wholeWant;
+        const exactWholeSim = simulateInstantFill(orderbook.available, instantWant, locale);
+        const exactWholeCost =
+          exactWholeSim && exactWholeSim.unfilledWantQty === 0
+            ? exactWholeSim.totalHaveCost
+            : instantWant * effHavePerWant;
+        instantHave = Math.max(
+          1,
+          Math.min(reqQty, Math.ceil(exactWholeCost - 1e-9)),
+        );
+        if (instantHave < reqQty) {
+          roundingNote = isFr
+            ? `${reqQty - instantHave} laissés`
+            : `${reqQty - instantHave} left`;
+        }
+      }
+      formattedRatio = formatOrderbookRatioPair(instantWant, instantHave);
+    } else {
+      const rawWant = Math.max(1, instantFill.filledWantQty);
+      instantWant = rawWant;
+      instantHave = Math.max(1, Math.ceil(instantFill.totalHaveCost - 1e-9));
+      formattedRatio = formatOrderbookRatioPair(instantWant, instantHave);
+
+      // Avoid misleading integer rounding like `1 : 1` when `totalHaveCost < 1` (e.g. `wantQty = 1` on `1.56 : 1`)
+      if (instantFill.totalHaveCost < 1 && effWantPerHave > 0) {
+        instantHave = 1;
+        instantWant = Math.max(1, Math.round(effWantPerHave));
+        formattedRatio = formatOrderbookRatioPair(effWantPerHave, 1);
+        isRoundedMinUnit = true;
+        roundingNote = isFr
+          ? `min. 1 J'ai -> ${formatRatioPart(effWantPerHave)} Je veux`
+          : `min. 1 I Have -> ${formatRatioPart(effWantPerHave)} I Want`;
+      } else if (
+        effHavePerWant > 0 &&
+        Math.abs(instantHave / instantWant - effHavePerWant) / effHavePerWant > 0.12
+      ) {
+        formattedRatio = formatOrderbookRatioPair(effWantPerHave, 1);
+      }
     }
 
     const strat: OrderbookStrategy = {
@@ -1885,7 +2367,7 @@ export function buildOrderbookStrategies(
       savingsPct: 0,
       estimatedGold: estimateGoldCost(wantId, instantWant, goldConfig),
       goldNote: isFr ? "Gold prélevé à l'exécution." : 'Gold charged on execution.',
-      isRecommended: spreadPct !== null && spreadPct < 5,
+      isRecommended: false,
       available: true,
     };
     if (isRoundedMinUnit) {
@@ -1903,8 +2385,8 @@ export function buildOrderbookStrategies(
       kind: 'instant',
       title: instantTitle,
       subtitle: instantSubtitle,
-      wantQty: reqW,
-      haveQty: 0,
+      wantQty: isHaveSide ? 1 : reqQty,
+      haveQty: isHaveSide ? reqQty : 0,
       effectiveHavePerWant: 0,
       effectiveWantPerHave: 0,
       formattedRatio: '-',
@@ -1930,7 +2412,7 @@ export function buildOrderbookStrategies(
       bestAsk.havePerWant - STRICT_RATE_EPS,
       shortAnchor.havePerWant * 1.01,
     );
-    shortPair = findIntegerOrderInBand(reqW, targetShort, shortAnchor.havePerWant, bestAsk.havePerWant);
+    shortPair = findPair(targetShort, shortAnchor.havePerWant, bestAsk.havePerWant, isHaveSide);
 
     if (shortPair) {
       shortEffRate = shortPair.haveQty / shortPair.wantQty;
@@ -1951,10 +2433,25 @@ export function buildOrderbookStrategies(
         savingsPct: roundTo(shortSavingsPctRaw, 1),
         estimatedGold: estimateGoldCost(wantId, shortPair.wantQty, goldConfig),
         goldNote: nonRefundableGold,
-        isRecommended: spreadPct !== null && spreadPct >= 5,
+        isRecommended: false,
         available: true,
         anchorRatio: shortAnchor.rawRatio,
       };
+      if (!isHaveSide && shortPair.wantQty > reqQty) {
+        shortStrat.isRoundedMinUnit = true;
+        shortStrat.roundingNote = isFr
+          ? `min. ${shortPair.haveQty} J'ai -> ${shortPair.wantQty} Je veux`
+          : `min. ${shortPair.haveQty} I Have -> ${shortPair.wantQty} I Want`;
+      } else if (isHaveSide && shortPair.haveQty < reqQty) {
+        shortStrat.roundingNote = isFr
+          ? `${reqQty - shortPair.haveQty} laissés`
+          : `${reqQty - shortPair.haveQty} left`;
+      } else if (isHaveSide && shortPair.haveQty > reqQty) {
+        if (!hasPoolBudget || shortPair.haveQty > effectiveBudget) {
+          shortStrat.isRoundedMinUnit = true;
+        }
+        shortStrat.roundingNote = formatExceedBudgetNote(shortPair.haveQty);
+      }
       if (skippedDustStock > 0) {
         shortStrat.skippedDustStock = skippedDustStock;
       }
@@ -1964,8 +2461,8 @@ export function buildOrderbookStrategies(
         kind: 'short',
         title: shortTitle,
         subtitle: shortSubtitle,
-        wantQty: reqW,
-        haveQty: 0,
+        wantQty: isHaveSide ? 1 : reqQty,
+        haveQty: isHaveSide ? reqQty : 0,
         effectiveHavePerWant: 0,
         effectiveWantPerHave: 0,
         formattedRatio: '-',
@@ -1985,8 +2482,8 @@ export function buildOrderbookStrategies(
       kind: 'short',
       title: shortTitle,
       subtitle: shortSubtitle,
-      wantQty: reqW,
-      haveQty: 0,
+      wantQty: isHaveSide ? 1 : reqQty,
+      haveQty: isHaveSide ? reqQty : 0,
       effectiveHavePerWant: 0,
       effectiveWantPerHave: 0,
       formattedRatio: '-',
@@ -2008,7 +2505,7 @@ export function buildOrderbookStrategies(
   }
 
   // 3. Long-term Order (strictly ahead of deep wall / >= 25% level, strictly >= +2.0% better than Short-term)
-  const noWallMsg = isFr
+  let longUnavailableReason = isFr
     ? 'Pas de mur plus rentable plus bas'
     : 'No better wall deeper in queue';
 
@@ -2019,22 +2516,46 @@ export function buildOrderbookStrategies(
   );
 
   let longBuilt = false;
+  let longSavingsPctRaw = 0;
   if (longInfo && bestAsk && refHavePerWant && shortPair) {
     const upperBound = Math.min(bestAsk.havePerWant, longInfo.prevEntry.havePerWant);
     const lowerBound = longInfo.anchor.havePerWant;
     if (upperBound > lowerBound + STRICT_RATE_EPS * 2) {
       const targetLong = Math.min(upperBound - STRICT_RATE_EPS, lowerBound * 1.01);
-      const longPair = findIntegerOrderInBand(reqW, targetLong, lowerBound, upperBound);
+      const longPair = findPair(targetLong, lowerBound, upperBound, true);
       if (longPair) {
         const longEffRate = longPair.haveQty / longPair.wantQty;
         const instantCostForPair = longPair.wantQty * refHavePerWant;
         const savingsHave = Math.max(0, instantCostForPair - longPair.haveQty);
-        const longSavingsPctRaw = instantCostForPair > 0 ? (savingsHave / instantCostForPair) * 100 : 0;
+        longSavingsPctRaw = instantCostForPair > 0 ? (savingsHave / instantCostForPair) * 100 : 0;
         const isDistinct = Math.abs(longEffRate - shortEffRate) > STRICT_RATE_EPS;
         const extraSavings = longSavingsPctRaw - shortSavingsPctRaw;
 
-        if (isDistinct && extraSavings >= MIN_LONG_TERM_EXTRA_SAVINGS_PCT - 1e-9) {
-          strategies.push({
+        const maxReasonableHave = Math.max(
+          effectiveBudget * MAX_LONG_TERM_BUDGET_FACTOR,
+          effectiveBudget + MAX_LONG_TERM_BUDGET_EXTRA_UNITS,
+        );
+        const relRatioGainPct =
+          shortEffRate > 0 ? ((shortEffRate - longEffRate) / shortEffRate) * 100 : 0;
+        const isOverBudget = isHaveSide && longPair.haveQty > maxReasonableHave;
+        const isWeakRatioGain =
+          relRatioGainPct < MIN_LONG_TERM_RELATIVE_RATIO_GAIN_PCT - 1e-9;
+
+        if (
+          isHaveSide &&
+          ((isOverBudget && isWeakRatioGain) ||
+            (isOverBudget && longPair.haveQty > effectiveBudget * 2) ||
+            (longPair.haveQty > effectiveBudget && isWeakRatioGain))
+        ) {
+          longUnavailableReason = isOverBudget
+            ? isFr
+              ? `Hors budget · min. ${longPair.wantQty} : ${longPair.haveQty}`
+              : `Over budget · min. ${longPair.wantQty} : ${longPair.haveQty}`
+            : isFr
+              ? `Écart trop faible vs ${formatOrderbookRatioPair(shortPair.wantQty, shortPair.haveQty)}`
+              : `Gap too small vs ${formatOrderbookRatioPair(shortPair.wantQty, shortPair.haveQty)}`;
+        } else if (isDistinct && extraSavings >= MIN_LONG_TERM_EXTRA_SAVINGS_PCT - 1e-9) {
+          const longStrat: OrderbookStrategy = {
             kind: 'long',
             title: longTitle,
             subtitle: longSubtitle,
@@ -2052,7 +2573,23 @@ export function buildOrderbookStrategies(
             queueAheadStock: longInfo.queueAheadStock,
             wallStock: longInfo.wallStock,
             anchorRatio: longInfo.anchor.rawRatio,
-          });
+          };
+          if (!isHaveSide && longPair.wantQty > reqQty) {
+            longStrat.isRoundedMinUnit = true;
+            longStrat.roundingNote = isFr
+              ? `min. ${longPair.haveQty} J'ai -> ${longPair.wantQty} Je veux`
+              : `min. ${longPair.haveQty} I Have -> ${longPair.wantQty} I Want`;
+          } else if (isHaveSide && longPair.haveQty < reqQty) {
+            longStrat.roundingNote = isFr
+              ? `${reqQty - longPair.haveQty} laissés`
+              : `${reqQty - longPair.haveQty} left`;
+          } else if (isHaveSide && longPair.haveQty > reqQty) {
+            if (!hasPoolBudget || longPair.haveQty > effectiveBudget) {
+              longStrat.isRoundedMinUnit = true;
+            }
+            longStrat.roundingNote = formatExceedBudgetNote(longPair.haveQty);
+          }
+          strategies.push(longStrat);
           longBuilt = true;
         }
       }
@@ -2064,8 +2601,8 @@ export function buildOrderbookStrategies(
       kind: 'long',
       title: longTitle,
       subtitle: longSubtitle,
-      wantQty: reqW,
-      haveQty: 0,
+      wantQty: isHaveSide ? 1 : reqQty,
+      haveQty: isHaveSide ? reqQty : 0,
       effectiveHavePerWant: 0,
       effectiveWantPerHave: 0,
       formattedRatio: '-',
@@ -2075,8 +2612,22 @@ export function buildOrderbookStrategies(
       goldNote: nonRefundableGold,
       isRecommended: false,
       available: false,
-      unavailableReason: noWallMsg,
+      unavailableReason: longUnavailableReason,
     });
+  }
+
+  const shortExceedsQty = Boolean(isHaveSide && shortPair && shortPair.haveQty > effectiveBudget);
+  const recommended = pickRecommendedStrategy(
+    strategies,
+    spreadPct,
+    shortSavingsPctRaw,
+    longBuilt ? longSavingsPctRaw : 0,
+    shortExceedsQty,
+  );
+  if (recommended) {
+    for (const s of strategies) {
+      s.isRecommended = s.kind === recommended;
+    }
   }
 
   return strategies;
@@ -2091,7 +2642,9 @@ export function analyzeLiveOrderbook(
 ): LiveOrderbookAnalysis {
   const locale: CoreLocale = options.locale ?? DEFAULT_CORE_LOCALE;
   const isFr = locale === 'fr';
-  const wantQty = Math.max(1, Math.floor(options.wantQty ?? 1));
+  const qtySide: OrderbookQtySide = options.qtySide ?? 'want';
+  const qty = Math.max(1, Math.floor(options.qty ?? options.wantQty ?? 1));
+  const wantQty = qtySide === 'want' ? qty : 1;
   const goldConfig: GoldFeeConfig = {
     ...DEFAULT_GOLD_FEE_CONFIG,
     ...options.goldConfig,
@@ -2195,10 +2748,13 @@ export function analyzeLiveOrderbook(
     }
   }
 
-  const instantFill = simulateInstantFill(annotatedAvailable, wantQty, locale);
+  const instantFill =
+    qtySide === 'have'
+      ? simulateInstantFillFromHave(annotatedAvailable, qty, locale)
+      : simulateInstantFill(annotatedAvailable, wantQty, locale);
   const strategies = buildOrderbookStrategies(
     annotatedOrderbook,
-    wantQty,
+    qty,
     instantFill,
     spreadPct,
     goldConfig,
@@ -2206,8 +2762,25 @@ export function analyzeLiveOrderbook(
     {
       ...(options.wantUnitExalted !== undefined ? { wantUnitExalted: options.wantUnitExalted } : {}),
       shortTermAnchorInfo: shortAnchorInfo,
+      qtySide,
+      ...(options.maxBudgetQty !== undefined ? { maxBudgetQty: options.maxBudgetQty } : {}),
     },
   );
+
+  const recommendedStrategy = strategies.find((s) => s.isRecommended)?.kind;
+  let wallSpreadPct: number | undefined;
+  let longTermQueueAheadStock: number | undefined;
+  if (
+    bestAsk &&
+    longAnchorInfo?.anchor &&
+    bestAsk.havePerWant > 0 &&
+    isLiveOrderbookSpreadPlausible(bestAsk.havePerWant, longAnchorInfo.anchor.havePerWant, refRate)
+  ) {
+    const rawWallSpread =
+      ((bestAsk.havePerWant - longAnchorInfo.anchor.havePerWant) / bestAsk.havePerWant) * 100;
+    wallSpreadPct = roundTo(Math.max(0, rawWallSpread), 1);
+    longTermQueueAheadStock = longAnchorInfo.queueAheadStock;
+  }
 
   let verdictLabel: string;
   let verdictTone: LiveOrderbookAnalysis['verdictTone'];
@@ -2216,26 +2789,40 @@ export function analyzeLiveOrderbook(
       ? 'Offres partielles (une seule colonne lisible)'
       : 'Partial offers (only one column readable)';
     verdictTone = 'neutral';
-  } else if (spreadPct < 5) {
+  } else if (recommendedStrategy === 'long' && longAnchorInfo?.anchor && wallSpreadPct !== undefined) {
+    const queueLabel = formatThousandsSpace(longAnchorInfo.queueAheadStock);
     verdictLabel = isFr
-      ? 'Achat direct conseillé (écart faible)'
-      : 'Instant Buy advised (tight gap)';
+      ? `Long terme conseillé (mur ${wallSpreadPct.toFixed(1)}% · file ${queueLabel} u avant ${longAnchorInfo.anchor.rawRatio})`
+      : `Long-term Order advised (wall ${wallSpreadPct.toFixed(1)}% · queue ${queueLabel} u before ${longAnchorInfo.anchor.rawRatio})`;
+    verdictTone = 'long';
+  } else if (recommendedStrategy === 'instant' || spreadPct < 5) {
+    if (spreadPct >= 5) {
+      verdictLabel = isFr
+        ? 'Achat direct conseillé (gain court terme marginal)'
+        : 'Instant Buy advised (marginal short-term gain)';
+    } else {
+      verdictLabel = isFr
+        ? 'Achat direct conseillé (écart faible)'
+        : 'Instant Buy advised (tight gap)';
+    }
     verdictTone = 'instant';
   } else if (spreadPct < 12) {
     verdictLabel = isFr
-      ? `Offre court terme intéressante (~${spreadPct.toFixed(1)}% d'économie)`
-      : `Short-term Order worthwhile (~${spreadPct.toFixed(1)}% savings)`;
+      ? `Offre court terme intéressante (${spreadPct.toFixed(1)}% d'économie)`
+      : `Short-term Order worthwhile (${spreadPct.toFixed(1)}% savings)`;
     verdictTone = 'limit';
   } else {
     verdictLabel = isFr
-      ? `Offre court terme très rentable (~${spreadPct.toFixed(1)}% d'économie)`
-      : `Short-term Order very profitable (~${spreadPct.toFixed(1)}% savings)`;
+      ? `Offre court terme très rentable (${spreadPct.toFixed(1)}% d'économie)`
+      : `Short-term Order very profitable (${spreadPct.toFixed(1)}% savings)`;
     verdictTone = 'strong-limit';
   }
 
   const result: LiveOrderbookAnalysis = {
     orderbook: annotatedOrderbook,
-    wantQty,
+    wantQty: instantFill && qtySide === 'have' ? Math.max(1, Math.floor(instantFill.filledWantQty + 1e-9)) : wantQty,
+    qty,
+    qtySide,
     spreadPct,
     walls,
     strategies,
@@ -2248,6 +2835,11 @@ export function analyzeLiveOrderbook(
   if (bestBid) result.bestBid = bestBid;
   if (shortTermAnchor) result.shortTermAnchor = shortTermAnchor;
   if (longAnchorInfo?.anchor) result.longTermAnchor = longAnchorInfo.anchor;
+  if (wallSpreadPct !== undefined) result.wallSpreadPct = wallSpreadPct;
+  if (longTermQueueAheadStock !== undefined) {
+    result.longTermQueueAheadStock = longTermQueueAheadStock;
+  }
+  if (recommendedStrategy) result.recommendedStrategy = recommendedStrategy;
   if (hourlySpreadInflatedNote) result.hourlySpreadInflatedNote = hourlySpreadInflatedNote;
   if (instantFill) result.instantFill = instantFill;
 

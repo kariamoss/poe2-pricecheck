@@ -7,6 +7,7 @@ import {
   matchCurrencyFromOcrLines,
   matchCurrencyFromOcrText,
   parseExchangeOrderbookFromOcr,
+  reorientOrderbook,
   parseOrderbookRatio,
   parseOrderbookStock,
   searchExchangeCatalog,
@@ -971,5 +972,445 @@ describe('orderbook-ocr parser & live analyzer', () => {
     if (gwBanePos >= 0) {
       expect(augPos).toBeLessThan(gwBanePos);
     }
+  });
+
+  it('keeps Short-term and Long-term integer pairs compact on Omen of Refreshment <-> Exalted Orb (no 95:12 or 98:11)', () => {
+    const omenOrderbook = {
+      wantCurrency: { id: 'omen-of-refreshment', name: 'Omen of Refreshment', category: 'Omen' },
+      haveCurrency: { id: 'exalted', name: 'Exalted Orb', category: 'Currency' },
+      available: [
+        { rawRatio: '3:1', wantUnit: 3, haveUnit: 1, havePerWant: 1 / 3, wantPerHave: 3, stock: 50, isTailBucket: false },
+      ],
+      competing: [
+        { rawRatio: '8:1', wantUnit: 8, haveUnit: 1, havePerWant: 1 / 8, wantPerHave: 8, stock: 24, isTailBucket: false },
+        { rawRatio: '9:1', wantUnit: 9, haveUnit: 1, havePerWant: 1 / 9, wantPerHave: 9, stock: 438, isTailBucket: false, isWall: true },
+      ],
+      warnings: [],
+    };
+
+    const a1 = analyzeLiveOrderbook(omenOrderbook, { wantQty: 1, locale: 'fr' });
+    const short1 = a1.strategies.find((s) => s.kind === 'short')!;
+    const long1 = a1.strategies.find((s) => s.kind === 'long')!;
+    expect(short1.available).toBe(true);
+    expect(short1.wantQty).toBe(7);
+    expect(short1.haveQty).toBe(1);
+    expect(short1.isRoundedMinUnit).toBe(true);
+    expect(short1.roundingNote).toContain('7');
+    expect(long1.available).toBe(true);
+    expect(long1.wantQty).toBe(17);
+    expect(long1.haveQty).toBe(2);
+    expect(long1.isRoundedMinUnit).toBe(true);
+
+    const a10 = analyzeLiveOrderbook(omenOrderbook, { wantQty: 10, locale: 'fr' });
+    const short10 = a10.strategies.find((s) => s.kind === 'short')!;
+    const long10 = a10.strategies.find((s) => s.kind === 'long')!;
+    expect(short10.available).toBe(true);
+    expect(short10.wantQty).toBe(10);
+    expect(short10.haveQty).toBe(2);
+    expect(long10.available).toBe(true);
+    expect(long10.wantQty).toBe(17);
+    expect(long10.haveQty).toBe(2);
+  });
+
+  it('supports qtySide="have" for selling 23 Blacksmith Whetstones -> Chaos Orb without blowing up to 23 -> 342', () => {
+    const whetstoneBook = {
+      wantCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      haveCurrency: { id: 'whetstone', name: "Blacksmith's Whetstone", category: 'Currency', confidence: 1, matchedLine: "Blacksmith's Whetstone" },
+      available: [
+        { rawRatio: '1 : 14.80', wantUnit: 1, haveUnit: 14.8, havePerWant: 14.8, wantPerHave: 1 / 14.8, stock: 500, isTailBucket: false },
+      ],
+      competing: [
+        { rawRatio: '1 : 13', wantUnit: 1, haveUnit: 13, havePerWant: 13, wantPerHave: 1 / 13, stock: 200, isTailBucket: false },
+        { rawRatio: '1 : 9', wantUnit: 1, haveUnit: 9, havePerWant: 9, wantPerHave: 1 / 9, stock: 1200, isTailBucket: false, isWall: true },
+      ],
+      panelBounds: { left: 0, right: 200, top: 0, bottom: 200 },
+      ratioColumnSplitX: 100,
+      rawAvailableCount: 1,
+      rawCompetingCount: 2,
+    };
+
+    const res = analyzeLiveOrderbook(whetstoneBook, {
+      qty: 23,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+
+    expect(res.qtySide).toBe('have');
+    expect(res.qty).toBe(23);
+
+    const instant = res.strategies.find((s) => s.kind === 'instant')!;
+    const short = res.strategies.find((s) => s.kind === 'short')!;
+    const long = res.strategies.find((s) => s.kind === 'long')!;
+
+    expect(instant.available).toBe(true);
+    expect(instant.wantQty).toBe(1);
+    expect(instant.haveQty).toBeLessThanOrEqual(23);
+    expect(instant.haveQty).toBe(15);
+
+    expect(short.available).toBe(true);
+    expect(short.wantQty).toBeLessThanOrEqual(2);
+    expect(short.haveQty).toBeLessThanOrEqual(23);
+    expect(short.haveQty / short.wantQty).toBeGreaterThan(13);
+    expect(short.haveQty / short.wantQty).toBeLessThan(14.8);
+
+    expect(long.available).toBe(true);
+    expect(long.wantQty).toBe(2);
+    expect(long.haveQty).toBeLessThanOrEqual(23);
+    expect(long.haveQty / long.wantQty).toBeGreaterThan(9);
+    expect(long.haveQty / long.wantQty).toBeLessThan(13);
+
+    // Ensure reorientOrderbook cleanly swaps WANT <-> HAVE & AVAILABLE <-> COMPETING
+    const flipped = reorientOrderbook(whetstoneBook);
+    expect(flipped.wantCurrency?.id).toBe('whetstone');
+    expect(flipped.haveCurrency?.id).toBe('chaos');
+    expect(flipped.available[0]?.havePerWant).toBeCloseTo(1 / 13, 4);
+    expect(flipped.competing[0]?.havePerWant).toBeCloseTo(1 / 14.8, 4);
+  });
+
+  it('optimizes Long-term Order to 2:21 (1:10.5, 3 left) and recommends it over Short-term 2:27 on Chaos <-> Whetstone (qty=24, have)', () => {
+    const chaosWhetstoneBook = {
+      wantCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      haveCurrency: { id: 'blacksmiths-whetstone', name: "Blacksmith's Whetstone", category: 'Currency', confidence: 1, matchedLine: "Blacksmith's Whetstone" },
+      available: [
+        { rawRatio: '1 : 14', wantUnit: 1, haveUnit: 14, havePerWant: 14, wantPerHave: 1 / 14, stock: 173, isTailBucket: false },
+        { rawRatio: '1 : 14.50', wantUnit: 1, haveUnit: 14.5, havePerWant: 14.5, wantPerHave: 1 / 14.5, stock: 2, isTailBucket: false },
+        { rawRatio: '1 : 14.97', wantUnit: 1, haveUnit: 14.97, havePerWant: 14.97, wantPerHave: 1 / 14.97, stock: 30, isTailBucket: false },
+      ],
+      competing: [
+        { rawRatio: '1 : 13', wantUnit: 1, haveUnit: 13, havePerWant: 13, wantPerHave: 1 / 13, stock: 65, isTailBucket: false },
+        { rawRatio: '1 : 10', wantUnit: 1, haveUnit: 10, havePerWant: 10, wantPerHave: 1 / 10, stock: 3330, isTailBucket: false },
+        { rawRatio: '1 : 9', wantUnit: 1, haveUnit: 9, havePerWant: 9, wantPerHave: 1 / 9, stock: 99, isTailBucket: false },
+      ],
+      panelBounds: { left: 0, right: 200, top: 0, bottom: 200 },
+      ratioColumnSplitX: 100,
+      rawAvailableCount: 3,
+      rawCompetingCount: 3,
+    };
+
+    const res = analyzeLiveOrderbook(chaosWhetstoneBook, {
+      qty: 24,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+
+    const instant = res.strategies.find((s) => s.kind === 'instant')!;
+    const short = res.strategies.find((s) => s.kind === 'short')!;
+    const long = res.strategies.find((s) => s.kind === 'long')!;
+
+    expect(res.spreadPct).toBe(7.1);
+    expect(res.wallSpreadPct).toBe(28.6);
+    expect(res.longTermQueueAheadStock).toBe(65);
+    expect(res.recommendedStrategy).toBe('long');
+    expect(res.verdictTone).toBe('long');
+    expect(res.verdictLabel).toContain('Long terme conseillé');
+    expect(res.verdictLabel).toContain('28.6%');
+    expect(res.verdictLabel).toContain('65');
+
+    // Instant stays valid inside budget
+    expect(instant.available).toBe(true);
+    expect(instant.isRecommended).toBe(false);
+
+    // Short-term stays valid at front of queue (2:27 / 1:13.5), notes +3 above 24, NOT recommended
+    expect(short.available).toBe(true);
+    expect(short.wantQty).toBe(2);
+    expect(short.haveQty).toBe(27);
+    expect(short.formattedRatio).toBe('1 : 13.5');
+    expect(short.savingsPct).toBeCloseTo(3.6, 1);
+    expect(short.roundingNote).toBe('+3 au-dessus de 24');
+    expect(short.isRecommended).toBe(false);
+
+    // Long-term picks minimal cost ahead of the 1:10 wall (2:21 / 1:10.5, 3 left, -25%) and earns recommended badge
+    expect(long.available).toBe(true);
+    expect(long.wantQty).toBe(2);
+    expect(long.haveQty).toBe(21);
+    expect(long.formattedRatio).toBe('1 : 10.5');
+    expect(long.savingsPct).toBeCloseTo(25, 1);
+    expect(long.roundingNote).toBe('3 laissés');
+    expect(long.queueAheadStock).toBe(65);
+    expect(long.wallStock).toBe(3330);
+    expect(long.isRecommended).toBe(true);
+
+    // Increasing qty to 35 still chooses minimal cost for 3 Chaos (3:31, 4 left), NOT 3:35
+    const res35 = analyzeLiveOrderbook(chaosWhetstoneBook, {
+      qty: 35,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+    const long35 = res35.strategies.find((s) => s.kind === 'long')!;
+    expect(long35.wantQty).toBe(3);
+    expect(long35.haveQty).toBe(31);
+    expect(long35.roundingNote).toBe('4 laissés');
+  });
+
+  it('minimizes Short-term to 1:5 (3 left), blocks over-budget 4:19 Long-term, and keeps all 6 AVAILABLE/COMPETING rows on Chaos <-> Glassblower Bauble (qty=8, have)', () => {
+    const baubleCatalog: ExchangeCandidateItem[] = [
+      ...MOCK_CATALOG,
+      { id: 'glassblowers-bauble', name: "Glassblower's Bauble", category: 'Currency', valueInExalted: 3 },
+    ];
+
+    // 1. Reproduce partial DISPO (`1:9.50 (24)` and `1:11 (247)`) with massive `1:4.99 (544)` ahead of `1:4.70 (611)`
+    const partialBook = {
+      wantCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      haveCurrency: { id: 'glassblowers-bauble', name: "Glassblower's Bauble", category: 'Currency', confidence: 1, matchedLine: "Glassblower's Bauble" },
+      available: [
+        { rawRatio: '1 : 9.50', wantUnit: 1, haveUnit: 9.5, havePerWant: 9.5, wantPerHave: 1 / 9.5, stock: 24, isTailBucket: false },
+        { rawRatio: '1 : 11', wantUnit: 1, haveUnit: 11, havePerWant: 11, wantPerHave: 1 / 11, stock: 247, isTailBucket: false },
+      ],
+      competing: [
+        { rawRatio: '1 : 4.99', wantUnit: 1, haveUnit: 4.99, havePerWant: 4.99, wantPerHave: 1 / 4.99, stock: 544, isTailBucket: false },
+        { rawRatio: '1 : 4.70', wantUnit: 1, haveUnit: 4.7, havePerWant: 4.7, wantPerHave: 1 / 4.7, stock: 611, isTailBucket: false },
+        { rawRatio: '1 : 4.70', wantUnit: 1, haveUnit: 4.7, havePerWant: 4.7, wantPerHave: 1 / 4.7, stock: 108, isTailBucket: false },
+        { rawRatio: '1 : 4.62', wantUnit: 1, haveUnit: 4.62, havePerWant: 4.62, wantPerHave: 1 / 4.62, stock: 180, isTailBucket: false },
+        { rawRatio: '1 : 4.60', wantUnit: 1, haveUnit: 4.6, havePerWant: 4.6, wantPerHave: 1 / 4.6, stock: 167, isTailBucket: false },
+        { rawRatio: '> 1 : 4.60', wantUnit: 1, haveUnit: 4.6, havePerWant: 4.6, wantPerHave: 1 / 4.6, stock: 7611, isTailBucket: true, tailOperator: '>' as const },
+      ],
+      panelBounds: { left: 0, right: 200, top: 0, bottom: 200 },
+      ratioColumnSplitX: 100,
+      rawAvailableCount: 2,
+      rawCompetingCount: 6,
+    };
+
+    const resPartial = analyzeLiveOrderbook(partialBook, {
+      qty: 8,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+    const shortP = resPartial.strategies.find((s) => s.kind === 'short')!;
+    const longP = resPartial.strategies.find((s) => s.kind === 'long')!;
+
+    expect(shortP.available).toBe(true);
+    expect(shortP.wantQty).toBe(1);
+    expect(shortP.haveQty).toBe(5);
+    expect(shortP.formattedRatio).toBe('1 : 5');
+    expect(shortP.savingsPct).toBeCloseTo(47.4, 1);
+    expect(shortP.roundingNote).toBe('3 laissés');
+    expect(shortP.isRecommended).toBe(true);
+
+    // Wall logic does NOT jump past massive 1:4.99 (544 u) to 1:4.70 (611 u), so Long-term stays sober/unavailable
+    expect(longP.available).toBe(false);
+    expect(longP.isRecommended).toBe(false);
+
+    // 2. Even if `1:4.99` were small (30 u), budget/gain guardrail MUST block `4:19` (+11 over 8, only 5% vs 1:5)
+    const smallFrontBook = {
+      ...partialBook,
+      competing: [
+        { rawRatio: '1 : 4.99', wantUnit: 1, haveUnit: 4.99, havePerWant: 4.99, wantPerHave: 1 / 4.99, stock: 30, isTailBucket: false },
+        ...partialBook.competing.slice(1),
+      ],
+    };
+    const resGuard = analyzeLiveOrderbook(smallFrontBook, {
+      qty: 8,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+    const shortG = resGuard.strategies.find((s) => s.kind === 'short')!;
+    const longG = resGuard.strategies.find((s) => s.kind === 'long')!;
+    expect(shortG.wantQty).toBe(1);
+    expect(shortG.haveQty).toBe(5);
+    expect(longG.available).toBe(false);
+    expect(longG.unavailableReason).toBe('Hors budget · min. 4 : 19');
+
+    // 3. Full OCR payload keeps ALL 6 AVAILABLE rows (including `1:5 (4)` and `< 1:11 (247)`) and ALL 6 COMPETING rows
+    const fullPayload: CursorOcrPayload = {
+      cursorRelX: 520,
+      cursorRelY: 160,
+      captureWidth: 1200,
+      captureHeight: 720,
+      lines: [
+        { text: 'I WANT', x: 100, y: 40, width: 65, height: 18 },
+        { text: 'Chaos Orb', x: 88, y: 74, width: 96, height: 20 },
+        { text: 'I HAVE', x: 900, y: 40, width: 62, height: 18 },
+        { text: "Glassblower's Bauble", x: 860, y: 74, width: 170, height: 20 },
+        { text: 'AVAILABLE TRADES', x: 420, y: 120, width: 190, height: 20 },
+        { text: 'Ratio', x: 400, y: 150, width: 52, height: 16 },
+        { text: 'Stock', x: 610, y: 150, width: 54, height: 16 },
+        { text: '1 : 5', x: 400, y: 176, width: 52, height: 16 },
+        { text: '4', x: 632, y: 176, width: 16, height: 16 },
+        { text: '1 : 9', x: 400, y: 200, width: 52, height: 16 },
+        { text: '72', x: 626, y: 200, width: 22, height: 16 },
+        { text: '1 : 9.50', x: 400, y: 224, width: 68, height: 16 },
+        { text: '24', x: 626, y: 224, width: 22, height: 16 },
+        { text: '1 : 10', x: 400, y: 248, width: 56, height: 16 },
+        { text: '8', x: 632, y: 248, width: 16, height: 16 },
+        { text: '1 : 11', x: 400, y: 272, width: 56, height: 16 },
+        { text: '9', x: 632, y: 272, width: 16, height: 16 },
+        { text: '< 1 : 11', x: 382, y: 296, width: 74, height: 16 },
+        { text: '247', x: 618, y: 296, width: 32, height: 16 },
+        { text: 'COMPETING TRADES', x: 420, y: 340, width: 196, height: 20 },
+        { text: 'Ratio', x: 400, y: 370, width: 52, height: 16 },
+        { text: 'Stock', x: 610, y: 370, width: 54, height: 16 },
+        { text: '1 : 4.99', x: 400, y: 396, width: 68, height: 16 },
+        { text: '544', x: 618, y: 396, width: 32, height: 16 },
+        { text: '1 : 4.70', x: 400, y: 420, width: 68, height: 16 },
+        { text: '611', x: 618, y: 420, width: 32, height: 16 },
+        { text: '1 : 4.70', x: 400, y: 444, width: 68, height: 16 },
+        { text: '108', x: 618, y: 444, width: 32, height: 16 },
+        { text: '1 : 4.62', x: 400, y: 468, width: 68, height: 16 },
+        { text: '180', x: 618, y: 468, width: 32, height: 16 },
+        { text: '1 : 4.60', x: 400, y: 492, width: 68, height: 16 },
+        { text: '167', x: 618, y: 492, width: 32, height: 16 },
+        { text: '> 1 : 4.60', x: 382, y: 516, width: 86, height: 16 },
+        { text: '7 611', x: 604, y: 516, width: 46, height: 16 },
+      ],
+    };
+
+    const parsedFull = parseExchangeOrderbookFromOcr(fullPayload, baubleCatalog);
+    expect(parsedFull).not.toBeNull();
+    expect(parsedFull!.available).toHaveLength(6);
+    expect(parsedFull!.available.map((e) => [e.rawRatio, e.stock, e.isTailBucket])).toEqual([
+      ['1 : 5', 4, false],
+      ['1 : 9', 72, false],
+      ['1 : 9.50', 24, false],
+      ['1 : 10', 8, false],
+      ['1 : 11', 9, false],
+      ['< 1 : 11', 247, true],
+    ]);
+    expect(parsedFull!.competing).toHaveLength(6);
+    expect(parsedFull!.competing.map((e) => [e.rawRatio, e.stock, e.isTailBucket])).toEqual([
+      ['1 : 4.99', 544, false],
+      ['1 : 4.70', 611, false],
+      ['1 : 4.70', 108, false],
+      ['1 : 4.62', 180, false],
+      ['1 : 4.60', 167, false],
+      ['> 1 : 4.60', 7611, true],
+    ]);
+
+    // Instant Buy with small top level `1:5 (4)` uses exact whole-unit cost (20 for 4 Chaos, 5 left — NOT 22)
+    const fullRes25 = analyzeLiveOrderbook(parsedFull!, {
+      qty: 25,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+    const instant25 = fullRes25.strategies.find((s) => s.kind === 'instant')!;
+    expect(instant25.wantQty).toBe(4);
+    expect(instant25.haveQty).toBe(20);
+    expect(instant25.roundingNote).toBe('5 laissés');
+  });
+
+  it('infers orientation per section and repairs crossed 1.45:1 -> 1:1.45 on Omen of Sinistral Exaltation <-> Chaos Orb', () => {
+    const omenCatalog: ExchangeCandidateItem[] = [
+      ...MOCK_CATALOG,
+      { id: 'omen-of-sinistral-exaltation', name: 'Omen of Sinistral Exaltation', category: 'Ritual', valueInExalted: 35 },
+    ];
+
+    // Exact cross-1:1 book where COMPETING has 5 `X : 1` rows outvoting AVAILABLE's 4 `1 : X` rows
+    // and AVAILABLE row 0 is OCR-truncated to `1.45 :` (should become `1 : 1.45`, NOT `1.45 : 1`)
+    const payload: CursorOcrPayload = {
+      cursorRelX: 520,
+      cursorRelY: 160,
+      captureWidth: 1200,
+      captureHeight: 720,
+      lines: [
+        { text: 'I WANT', x: 100, y: 40, width: 65, height: 18 },
+        { text: 'Omen of Sinistral Exaltation', x: 60, y: 74, width: 200, height: 20 },
+        { text: 'I HAVE', x: 900, y: 40, width: 62, height: 18 },
+        { text: 'Chaos Orb', x: 888, y: 74, width: 98, height: 20 },
+        { text: 'AVAILABLE TRADES', x: 420, y: 120, width: 190, height: 20 },
+        { text: 'Ratio', x: 400, y: 150, width: 52, height: 16 },
+        { text: 'Stock', x: 610, y: 150, width: 54, height: 16 },
+        { text: '1.45 :', x: 400, y: 176, width: 56, height: 16 },
+        { text: '38', x: 626, y: 176, width: 22, height: 16 },
+        { text: '1 : 2', x: 400, y: 200, width: 52, height: 16 },
+        { text: '250', x: 618, y: 200, width: 32, height: 16 },
+        { text: '1 : 2.13', x: 400, y: 224, width: 68, height: 16 },
+        { text: '75', x: 626, y: 224, width: 22, height: 16 },
+        { text: '1 : 2.15', x: 400, y: 248, width: 68, height: 16 },
+        { text: '94', x: 626, y: 248, width: 22, height: 16 },
+        { text: '< 1 : 2.15', x: 382, y: 272, width: 86, height: 16 },
+        { text: '215', x: 618, y: 272, width: 32, height: 16 },
+        { text: 'COMPETING TRADES', x: 420, y: 320, width: 196, height: 20 },
+        { text: 'Ratio', x: 400, y: 350, width: 52, height: 16 },
+        { text: 'Stock', x: 610, y: 350, width: 54, height: 16 },
+        { text: '1 : 1', x: 400, y: 376, width: 52, height: 16 },
+        { text: '6 692', x: 604, y: 376, width: 46, height: 16 },
+        { text: '1.11 : 1', x: 400, y: 400, width: 68, height: 16 },
+        { text: '90', x: 626, y: 400, width: 22, height: 16 },
+        { text: '1.18 : 1', x: 400, y: 424, width: 68, height: 16 },
+        { text: '100', x: 618, y: 424, width: 32, height: 16 },
+        { text: '1.20 : 1', x: 400, y: 448, width: 68, height: 16 },
+        { text: '320', x: 618, y: 448, width: 32, height: 16 },
+        { text: '1.25 : 1', x: 400, y: 472, width: 68, height: 16 },
+        { text: '332', x: 618, y: 472, width: 32, height: 16 },
+        { text: '> 1.25 : 1', x: 382, y: 496, width: 86, height: 16 },
+        { text: '1 805', x: 604, y: 496, width: 46, height: 16 },
+      ],
+    };
+
+    const parsed = parseExchangeOrderbookFromOcr(payload, omenCatalog);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.available[0]).toMatchObject({ wantUnit: 1, haveUnit: 1.45, havePerWant: 1.45, stock: 38 });
+    expect(parsed!.competing[0]).toMatchObject({ wantUnit: 1, haveUnit: 1, havePerWant: 1, stock: 6692 });
+
+    const analysis = analyzeLiveOrderbook(parsed!, { qty: 2, qtySide: 'have', locale: 'fr' });
+    expect(analysis.spreadPct).toBeCloseTo(31.0, 1);
+    expect(analysis.verdictTone).toBe('strong-limit');
+    const short = analysis.strategies.find((s) => s.kind === 'short')!;
+    expect(short.available).toBe(true);
+    expect(short.isRecommended).toBe(true);
+    expect(short.effectiveHavePerWant).toBeGreaterThan(1);
+    expect(short.effectiveHavePerWant).toBeLessThan(1.45);
+
+    // Even if OCR completely read `1.45 : 1` (not truncated), crossed-book guard flips it back to `1 : 1.45`
+    const fullMisreadPayload: CursorOcrPayload = {
+      ...payload,
+      lines: payload.lines.map((l) => (l.text === '1.45 :' ? { ...l, text: '1.45 : 1' } : l)),
+    };
+    const parsedMisread = parseExchangeOrderbookFromOcr(fullMisreadPayload, omenCatalog);
+    expect(parsedMisread!.available[0]).toMatchObject({ wantUnit: 1, haveUnit: 1.45, havePerWant: 1.45, stock: 38 });
+
+    // Real in-game screenshot without 1:1.45 (`DISPO 1:2 (192)` vs `COMPETING 1:1 (6662)`) -> 50% gap, `2:3` recommended
+    const screenshotBook = {
+      ...parsed!,
+      available: parsed!.available.slice(1),
+    };
+    const screenshotAnalysis = analyzeLiveOrderbook(screenshotBook, { qty: 2, qtySide: 'have', locale: 'fr' });
+    expect(screenshotAnalysis.spreadPct).toBe(50.0);
+    expect(screenshotAnalysis.verdictTone).toBe('strong-limit');
+    const shotShort = screenshotAnalysis.strategies.find((s) => s.kind === 'short')!;
+    expect(shotShort.available).toBe(true);
+    expect(shotShort.wantQty).toBe(2);
+    expect(shotShort.haveQty).toBe(3);
+    expect(shotShort.formattedRatio).toBe('1 : 1.5');
+    expect(shotShort.savingsPct).toBe(25);
+    expect(shotShort.isRecommended).toBe(true);
+
+    // Block 2 pool budget (`qty = 2`, `maxBudgetQty = 4`): `2 : 3` is valid inside pool and clearly noted
+    const poolRes2to3 = analyzeLiveOrderbook(screenshotBook, {
+      qty: 2,
+      qtySide: 'have',
+      maxBudgetQty: 4,
+      locale: 'fr',
+    });
+    const poolShort23 = poolRes2to3.strategies.find((s) => s.kind === 'short')!;
+    expect(poolShort23.wantQty).toBe(2);
+    expect(poolShort23.haveQty).toBe(3);
+    expect(poolShort23.isRoundedMinUnit).toBeFalsy();
+    expect(poolShort23.roundingNote).toBe('+1 pris sur le reste Bloc 2 (3/4)');
+    expect(poolShort23.isRecommended).toBe(true);
+
+    // Same Block 2 pool budget with `1 : 1.45` present: `3 : 4` uses full 4/4 pool validly
+    const poolRes3to4 = analyzeLiveOrderbook(parsed!, {
+      qty: 2,
+      qtySide: 'have',
+      maxBudgetQty: 4,
+      locale: 'fr',
+    });
+    const poolShort34 = poolRes3to4.strategies.find((s) => s.kind === 'short')!;
+    expect(poolShort34.wantQty).toBe(3);
+    expect(poolShort34.haveQty).toBe(4);
+    expect(poolShort34.isRoundedMinUnit).toBeFalsy();
+    expect(poolShort34.roundingNote).toBe('+2 pris sur le reste Bloc 2 (4/4)');
+    expect(poolShort34.isRecommended).toBe(true);
+
+    // If `maxBudgetQty` is only 3 and order needs 4, over-budget note is preserved
+    const poolResOver = analyzeLiveOrderbook(parsed!, {
+      qty: 2,
+      qtySide: 'have',
+      maxBudgetQty: 3,
+      locale: 'fr',
+    });
+    const poolShortOver = poolResOver.strategies.find((s) => s.kind === 'short')!;
+    expect(poolShortOver.isRoundedMinUnit).toBe(true);
+    expect(poolShortOver.roundingNote).toBe('+1 au-dessus du budget');
   });
 });

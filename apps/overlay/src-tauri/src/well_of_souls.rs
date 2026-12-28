@@ -619,16 +619,14 @@ pub fn find_orderbook_pass2_crop(
         }
     }
 
-    // Tight crop strictly bounded to the central orderbook panel (`panelLeft - 16 .. panelRight + 20`)
-    // so Pass 2 NEVER bites into `I HAVE` / `Blacksmith's Whetstone` or `I WANT`.
-    let pad_left = 16.0;
-    let pad_right = 20.0;
+    // Generous left pad (`36px`) so tail operators (`<` / `>`) sitting to the left of `Ratio`
+    // are never sliced off in Pass 2, while staying clamped inside `I WANT` / `I HAVE`.
+    let crop_left = (min_x - 36.0).floor() as i32;
+    let crop_right = (max_x + 20.0).ceil() as i32;
+
+    let mut crop_left = crop_left;
+    let mut crop_right = crop_right;
     let pad_y = (win_h.max(480) as f64 * 0.02).max(16.0);
-
-    let mut crop_left = (min_x - pad_left).floor() as i32;
-    let mut crop_right = (max_x + pad_right).ceil() as i32;
-
-    // Extra safety clamp against detected `I HAVE` header on the right (`<= I HAVE.x - 12px`)
     for sp in &spans {
         let norm = normalize_ocr_header_token(&sp.text);
         let is_have = norm == "I HAVE" || norm == "IHAVE" || norm == "L HAVE" || norm == "HAVE";
@@ -658,7 +656,7 @@ pub fn find_orderbook_pass2_crop(
         }
     }
     let useful_bottom = if let Some(ct) = comp_top {
-        (ct + win_h.max(480) as f64 * 0.30).round() as i32
+        (ct + win_h.max(480) as f64 * 0.34).round() as i32
     } else {
         (min_y + win_h.max(480) as f64 * 0.56).round() as i32
     };
@@ -737,7 +735,7 @@ pub fn find_orderbook_data_bands(
         }
     }
 
-    let max_band_h = (win_h.max(480) as f64 * 0.30).round() as i32;
+    let max_band_h = (win_h.max(480) as f64 * 0.34).round() as i32;
     let mut bands = Vec::new();
 
     if let Some(ab) = avail_bottom {
@@ -782,6 +780,17 @@ pub fn merge_ocr_region_lines(
     let p2_has_comp = pass2_reprojected.iter().any(|s| is_competing_header_text(&s.text));
     let p2_has_col = pass2_reprojected.iter().any(|s| is_orderbook_col_header(&s.text));
 
+    let has_tail_op = |s: &str| {
+        s.contains('<')
+            || s.contains('>')
+            || s.contains('\u{2039}')
+            || s.contains('\u{00AB}')
+            || s.contains('\u{203A}')
+            || s.contains('\u{00BB}')
+            || s.contains('\u{2264}')
+            || s.contains('\u{2265}')
+    };
+
     let mut merged: Vec<OcrLineRect> = pass1
         .into_iter()
         .filter(|seg| {
@@ -802,6 +811,25 @@ pub fn merge_ocr_region_lines(
             }
             if is_orderbook_col_header(&seg.text) && !p2_has_col {
                 return true;
+            }
+            let cy = seg.y + seg.height * 0.5;
+            let has_digit = seg.text.chars().any(|c| c.is_ascii_digit());
+            if has_digit {
+                let p2_same_band: Vec<&OcrLineRect> = pass2_reprojected
+                    .iter()
+                    .filter(|p2| {
+                        let p2_cy = p2.y + p2.height * 0.5;
+                        (p2_cy - cy).abs() <= 10.0
+                    })
+                    .collect();
+                // Keep Pass 1 row when Pass 2 dropped that horizontal band completely
+                if p2_same_band.is_empty() {
+                    return true;
+                }
+                // Keep Pass 1 segment when it carries a tail operator (`<` / `>`) that Pass 2 lost
+                if has_tail_op(&seg.text) && !p2_same_band.iter().any(|p2| has_tail_op(&p2.text)) {
+                    return true;
+                }
             }
             false
         })
