@@ -121,6 +121,67 @@ pub fn cache_write(app: AppHandle, key: String, value: String) -> Result<(), Str
     write_cache_file_atomic(&dir, &key, &value)
 }
 
+pub const TRADE_DEBUG_LOG_FILE_NAME: &str = "trade-debug.log";
+pub const TRADE_DEBUG_LOG_ROTATED_NAME: &str = "trade-debug.log.1";
+pub const TRADE_DEBUG_LOG_MAX_BYTES: u64 = 1_048_576; // 1 MB
+
+pub fn append_trade_debug_log_line(base_dir: &Path, line: &str) -> Result<(), String> {
+    fs::create_dir_all(base_dir)
+        .map_err(|e| format!("Failed creating log directory '{}': {e}", base_dir.display()))?;
+    let log_path = base_dir.join(TRADE_DEBUG_LOG_FILE_NAME);
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() >= TRADE_DEBUG_LOG_MAX_BYTES {
+            let rotated = base_dir.join(TRADE_DEBUG_LOG_ROTATED_NAME);
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(&log_path, &rotated);
+        }
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("Failed opening '{}': {e}", log_path.display()))?;
+    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+    writeln!(file, "{trimmed}")
+        .map_err(|e| format!("Failed appending to '{}': {e}", log_path.display()))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn trade_log_append(app: AppHandle, line: String) -> Result<(), String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Unable to resolve app_local_data_dir: {e}"))?;
+    append_trade_debug_log_line(&base, &line)
+}
+
+#[tauri::command]
+pub fn trade_log_get_path(app: AppHandle) -> Result<String, String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Unable to resolve app_local_data_dir: {e}"))?;
+    Ok(base.join(TRADE_DEBUG_LOG_FILE_NAME).to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn trade_log_open_dir(app: AppHandle) -> Result<String, String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Unable to resolve app_local_data_dir: {e}"))?;
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Failed creating '{}': {e}", base.display()))?;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(&base)
+            .spawn();
+    }
+    Ok(base.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub fn cache_delete(app: AppHandle, key: String) -> Result<(), String> {
     let dir = resolve_cache_dir(&app)?;

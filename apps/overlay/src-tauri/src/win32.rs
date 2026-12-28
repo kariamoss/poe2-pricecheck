@@ -213,6 +213,98 @@ pub fn rect_contains_point(rect: WindowRect, x: i32, y: i32) -> bool {
         && y < rect.bottom
 }
 
+/// Pure helper checking whether two non-empty rects intersect.
+pub fn rects_overlap(a: WindowRect, b: WindowRect) -> bool {
+    a.width() > 0
+        && a.height() > 0
+        && b.width() > 0
+        && b.height() > 0
+        && a.left > -16_000
+        && a.top > -16_000
+        && b.left > -16_000
+        && b.top > -16_000
+        && a.left < b.right
+        && a.right > b.left
+        && a.top < b.bottom
+        && a.bottom > b.top
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayShowPositionReason {
+    KeepAnchor,
+    ClampAnchorToWorkArea,
+    PlaceNearCursor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayShowPositionDecision {
+    pub x: i32,
+    pub y: i32,
+    pub should_move: bool,
+    pub reason: OverlayShowPositionReason,
+}
+
+/// Pure policy determining where the main overlay window should be placed when shown.
+/// - If `was_visible_before_capture` OR `is_hidden_for_ocr` OR `is_pinned`: NEVER jump near the cursor;
+///   preserve `anchor_pos` (or `current_pos`), clamping only if it extends outside `work_area`.
+/// - Only place near the cursor when the user had hidden the overlay
+///   (`!was_visible_before_capture && !is_hidden_for_ocr`) AND it is not pinned (`!is_pinned`).
+pub fn resolve_overlay_show_position(
+    was_visible_before_capture: bool,
+    is_hidden_for_ocr: bool,
+    is_pinned: bool,
+    anchor_pos: Option<(i32, i32)>,
+    current_pos: Option<(i32, i32)>,
+    cursor_x: i32,
+    cursor_y: i32,
+    overlay_w: i32,
+    overlay_h: i32,
+    game_rect: Option<WindowRect>,
+    monitor_rect: Option<WindowRect>,
+) -> OverlayShowPositionDecision {
+    if was_visible_before_capture || is_hidden_for_ocr || is_pinned {
+        if let Some((ax, ay)) = anchor_pos.or(current_pos) {
+            if ax > -16_000 && ay > -16_000 {
+                let bounds = monitor_rect.or(game_rect).unwrap_or(WindowRect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                });
+                let (cx, cy) = clamp_overlay_position_to_bounds(ax, ay, overlay_w, overlay_h, bounds);
+                let clamped = cx != ax || cy != ay;
+                let differs_from_current =
+                    current_pos.is_some_and(|(cur_x, cur_y)| cur_x != cx || cur_y != cy);
+                return OverlayShowPositionDecision {
+                    x: cx,
+                    y: cy,
+                    should_move: clamped || differs_from_current,
+                    reason: if clamped {
+                        OverlayShowPositionReason::ClampAnchorToWorkArea
+                    } else {
+                        OverlayShowPositionReason::KeepAnchor
+                    },
+                };
+            }
+        }
+    }
+
+    let (px, py) = compute_overlay_position(
+        cursor_x,
+        cursor_y,
+        overlay_w,
+        overlay_h,
+        game_rect,
+        monitor_rect,
+    );
+    OverlayShowPositionDecision {
+        x: px,
+        y: py,
+        should_move: true,
+        reason: OverlayShowPositionReason::PlaceNearCursor,
+    }
+}
+
 /// Pure helper deciding whether `Alt+E` should trigger item capture.
 /// Triggers when PoE2 is foreground, OR when PoE2 exists and either the overlay
 /// is currently open/active or the cursor is hovering inside PoE2's window.
@@ -1857,6 +1949,197 @@ mod tests {
             500
         ));
         assert!(!should_trigger_alt_e(false, true, None, 500, 500));
+    }
+
+    #[test]
+    fn resolve_overlay_show_position_keeps_anchor_when_pinned_or_visible() {
+        let monitor = Some(WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        });
+        let game = monitor;
+
+        // Exact regression: pinned overlay at (1018, 260), Alt+E with cursor at (420, 480)
+        // must stay at (1018, 260) even after an OCR hide/show cycle.
+        let pinned_after_ocr = resolve_overlay_show_position(
+            true,
+            false,
+            true,
+            Some((1018, 260)),
+            Some((1018, 260)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(pinned_after_ocr.x, 1018);
+        assert_eq!(pinned_after_ocr.y, 260);
+        assert!(!pinned_after_ocr.should_move);
+        assert_eq!(pinned_after_ocr.reason, OverlayShowPositionReason::KeepAnchor);
+
+        // Pinned while previously hidden: still stays at user anchor (1018, 260).
+        let pinned_from_hidden = resolve_overlay_show_position(
+            false,
+            false,
+            true,
+            Some((1018, 260)),
+            Some((1018, 260)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(pinned_from_hidden.x, 1018);
+        assert_eq!(pinned_from_hidden.y, 260);
+        assert!(!pinned_from_hidden.should_move);
+        assert_eq!(pinned_from_hidden.reason, OverlayShowPositionReason::KeepAnchor);
+
+        // Visible and unpinned: Alt+E updates in place at (1018, 260), never jumps to cursor (420, 480).
+        let visible_unpinned = resolve_overlay_show_position(
+            true,
+            false,
+            false,
+            Some((1018, 260)),
+            Some((1018, 260)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(visible_unpinned.x, 1018);
+        assert_eq!(visible_unpinned.y, 260);
+        assert!(!visible_unpinned.should_move);
+        assert_eq!(visible_unpinned.reason, OverlayShowPositionReason::KeepAnchor);
+
+        // Restoring after an OCR hide if OS/current_pos drifted: moves back to anchor_before_capture.
+        let restored_after_drift = resolve_overlay_show_position(
+            true,
+            true,
+            true,
+            Some((1018, 260)),
+            Some((442, 452)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(restored_after_drift.x, 1018);
+        assert_eq!(restored_after_drift.y, 260);
+        assert!(restored_after_drift.should_move);
+        assert_eq!(
+            restored_after_drift.reason,
+            OverlayShowPositionReason::KeepAnchor
+        );
+
+        // Out-of-bounds anchor is clamped cleanly into work_area instead of jumping to cursor.
+        let clamped = resolve_overlay_show_position(
+            true,
+            false,
+            true,
+            Some((1700, 900)),
+            Some((1700, 900)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(clamped.x, 1920 - 520 - 12);
+        assert_eq!(clamped.y, 1080 - 420 - 12);
+        assert!(clamped.should_move);
+        assert_eq!(clamped.reason, OverlayShowPositionReason::ClampAnchorToWorkArea);
+
+        // Hidden AND unpinned: allowed to place near the cursor.
+        let hidden_unpinned = resolve_overlay_show_position(
+            false,
+            false,
+            false,
+            Some((1018, 260)),
+            Some((1018, 260)),
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(hidden_unpinned.x, 442);
+        assert_eq!(hidden_unpinned.y, 452);
+        assert!(hidden_unpinned.should_move);
+        assert_eq!(hidden_unpinned.reason, OverlayShowPositionReason::PlaceNearCursor);
+    }
+
+    #[test]
+    fn consecutive_alt_e_during_ocr_hide_preserves_anchor_when_unpinned() {
+        let monitor = Some(WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        });
+        let game = monitor;
+
+        // Window was visible at (1018, 260). 1st Alt+E hid it temporarily for OCR
+        // (`is_hidden_for_ocr = true`), so OS `is_visible()` reads false when the 2nd Alt+E fires
+        // with cursor at (420, 480) and `is_pinned = false`.
+        let second_alt_e = resolve_overlay_show_position(
+            false,
+            true,
+            false,
+            Some((1018, 260)),
+            None,
+            420,
+            480,
+            520,
+            420,
+            game,
+            monitor,
+        );
+        assert_eq!(second_alt_e.x, 1018);
+        assert_eq!(second_alt_e.y, 260);
+        assert_eq!(second_alt_e.reason, OverlayShowPositionReason::KeepAnchor);
+    }
+
+    #[test]
+    fn rects_overlap_detects_intersection_and_ignores_minimized() {
+        let a = WindowRect {
+            left: 100,
+            top: 100,
+            right: 400,
+            bottom: 400,
+        };
+        let b = WindowRect {
+            left: 350,
+            top: 350,
+            right: 600,
+            bottom: 600,
+        };
+        let c = WindowRect {
+            left: 1018,
+            top: 260,
+            right: 1538,
+            bottom: 680,
+        };
+        let minimized = WindowRect {
+            left: -32000,
+            top: -32000,
+            right: -31840,
+            bottom: -31970,
+        };
+        assert!(rects_overlap(a, b));
+        assert!(!rects_overlap(a, c));
+        assert!(!rects_overlap(a, minimized));
     }
 
     #[test]

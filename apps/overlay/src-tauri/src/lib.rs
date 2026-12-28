@@ -2,6 +2,7 @@ pub mod http;
 pub mod ocr_debug;
 pub mod ritual;
 pub mod settings;
+pub mod stash;
 pub mod storage;
 pub mod well_of_souls;
 pub mod win32;
@@ -22,7 +23,7 @@ const FOCUS_LOSS_GUARD_MS: u128 = 150;
 const DEFAULT_OVERLAY_WIDTH: i32 = 600;
 const DEFAULT_OVERLAY_HEIGHT: i32 = 700;
 const MIN_OVERLAY_HEIGHT_LOGICAL: f64 = 320.0;
-const MAX_OVERLAY_HEIGHT_RATIO: f64 = 0.85;
+const MAX_OVERLAY_HEIGHT_RATIO: f64 = 0.90;
 
 pub struct TrayMenuState {
     pub tray: tauri::tray::TrayIcon<tauri::Wry>,
@@ -47,10 +48,16 @@ pub struct OverlayState {
     pub tray_locale: Mutex<String>,
     pub started_with_autostart: bool,
     pub is_capturing: AtomicBool,
+    pub scan_seq: std::sync::atomic::AtomicU64,
+    pub is_hidden_for_ocr: AtomicBool,
+    pub pending_restore_anchor: Mutex<Option<(i32, i32)>>,
     pub is_pinned: AtomicBool,
     pub is_onboarding: AtomicBool,
     pub is_manual_open: AtomicBool,
     pub suppress_next_focus_refocus: AtomicBool,
+    pub user_anchor: Mutex<Option<(i32, i32)>>,
+    pub suppress_anchor_until: Mutex<Option<Instant>>,
+    pub active_view: Mutex<String>,
 }
 
 impl Default for OverlayState {
@@ -68,12 +75,69 @@ impl Default for OverlayState {
             tray_locale: Mutex::new("en".to_string()),
             started_with_autostart: win32::has_autostart_arg(std::env::args()),
             is_capturing: AtomicBool::new(false),
+            scan_seq: std::sync::atomic::AtomicU64::new(0),
+            is_hidden_for_ocr: AtomicBool::new(false),
+            pending_restore_anchor: Mutex::new(None),
             is_pinned: AtomicBool::new(false),
             is_onboarding: AtomicBool::new(false),
             is_manual_open: AtomicBool::new(false),
             suppress_next_focus_refocus: AtomicBool::new(false),
+            user_anchor: Mutex::new(None),
+            suppress_anchor_until: Mutex::new(None),
+            active_view: Mutex::new("pricecheck".to_string()),
         }
     }
+}
+
+fn suppress_anchor_updates_for(state: &OverlayState, duration_ms: u64) {
+    let until = Instant::now() + std::time::Duration::from_millis(duration_ms);
+    if let Ok(mut guard) = state.suppress_anchor_until.lock() {
+        *guard = Some(match *guard {
+            Some(existing) if existing > until => existing,
+            _ => until,
+        });
+    }
+}
+
+fn is_anchor_update_suppressed(state: &OverlayState) -> bool {
+    state
+        .suppress_anchor_until
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|until| Instant::now() < until)
+}
+
+fn get_valid_window_pos(window: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    window
+        .outer_position()
+        .ok()
+        .map(|p| (p.x, p.y))
+        .filter(|&(x, y)| x > -16_000 && y > -16_000)
+}
+
+fn get_valid_window_rect(window: &tauri::WebviewWindow) -> Option<win32::WindowRect> {
+    let pos = get_valid_window_pos(window)?;
+    let size = window.outer_size().ok()?;
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    Some(win32::WindowRect {
+        left: pos.0,
+        top: pos.1,
+        right: pos.0 + size.width as i32,
+        bottom: pos.1 + size.height as i32,
+    })
+}
+
+fn set_main_position_guarded(
+    window: &tauri::WebviewWindow,
+    state: &OverlayState,
+    x: i32,
+    y: i32,
+) {
+    suppress_anchor_updates_for(state, 120);
+    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
 }
 
 fn normalize_tray_locale(raw: &str) -> &'static str {
@@ -194,6 +258,8 @@ pub struct ItemCapturedEvent {
     pub capture: win32::CaptureItemResult,
     pub elevation: win32::ElevationStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_capture: Option<well_of_souls::CursorOcrPayload>,
@@ -218,6 +284,11 @@ fn show_overlay_near(
     cursor_y: i32,
     game_rect: Option<win32::WindowRect>,
     poe_hwnd: Option<isize>,
+    was_visible_before_capture: bool,
+    is_hidden_for_ocr: bool,
+    anchor_before_capture: Option<(i32, i32)>,
+    did_hide_for_ocr: bool,
+    scan_seq: Option<u64>,
 ) {
     hide_inspector_window_internal(app);
     let Some(window) = app.get_webview_window("main") else {
@@ -243,8 +314,32 @@ fn show_overlay_near(
         }
     };
 
-    let monitor_rect = win32::get_monitor_work_area(cursor_x, cursor_y);
-    let (x, y) = win32::compute_overlay_position(
+    let is_pinned = state.is_pinned.load(Ordering::SeqCst);
+    let hidden_flag = is_hidden_for_ocr || state.is_hidden_for_ocr.load(Ordering::SeqCst);
+    let current_pos = get_valid_window_pos(&window);
+    let pending_anchor = state.pending_restore_anchor.lock().ok().and_then(|g| *g);
+    let stored_anchor = state.user_anchor.lock().ok().and_then(|g| *g);
+    let anchor_pos = anchor_before_capture
+        .or(pending_anchor)
+        .or(stored_anchor)
+        .or(current_pos);
+
+    let monitor_rect = if was_visible_before_capture || hidden_flag || is_pinned {
+        if let Some((ax, ay)) = anchor_pos {
+            win32::get_monitor_work_area(ax, ay)
+        } else {
+            win32::get_monitor_work_area(cursor_x, cursor_y)
+        }
+    } else {
+        win32::get_monitor_work_area(cursor_x, cursor_y)
+    };
+
+    let decision = win32::resolve_overlay_show_position(
+        was_visible_before_capture,
+        hidden_flag,
+        is_pinned,
+        anchor_pos,
+        current_pos,
         cursor_x,
         cursor_y,
         overlay_w,
@@ -253,10 +348,32 @@ fn show_overlay_near(
         monitor_rect,
     );
 
-    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-    let _ = window.unminimize();
-    let _ = window.show();
+    if decision.should_move {
+        set_main_position_guarded(&window, &state, decision.x, decision.y);
+    }
+
+    if !was_visible_before_capture || did_hide_for_ocr || hidden_flag {
+        suppress_anchor_updates_for(&state, 120);
+        let _ = window.unminimize();
+        let _ = window.show();
+    }
+    state.is_hidden_for_ocr.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = state.pending_restore_anchor.lock() {
+        *guard = None;
+    }
     let _ = window.set_focus();
+
+    if let Some(seq) = scan_seq {
+        let old_pos = anchor_before_capture.or(pending_anchor).or(current_pos);
+        let (new_w, new_h) = window
+            .outer_size()
+            .map(|s| (s.width as i32, s.height as i32))
+            .unwrap_or((overlay_w, overlay_h));
+        eprintln!(
+            "[Alt+E] seq={seq} was_visible_before_capture={was_visible_before_capture} is_hidden_for_ocr={hidden_flag} did_hide_for_ocr={did_hide_for_ocr} is_pinned={is_pinned} old_pos={old_pos:?} new_pos=({},{}) old_size=({overlay_w},{overlay_h}) new_size=({new_w},{new_h}) reason={:?}",
+            decision.x, decision.y, decision.reason
+        );
+    }
 }
 
 fn show_overlay_for_well(
@@ -292,6 +409,10 @@ fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_re
 
     let state = app.state::<OverlayState>();
     state.is_manual_open.store(false, Ordering::SeqCst);
+    state.is_hidden_for_ocr.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = state.pending_restore_anchor.lock() {
+        *guard = None;
+    }
     if let Ok(mut guard) = state.active_well_panel_rect.lock() {
         *guard = None;
     }
@@ -347,13 +468,31 @@ fn write_clipboard_text(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_pinned(state: State<'_, OverlayState>, pinned: bool) {
+fn set_pinned(app: AppHandle, state: State<'_, OverlayState>, pinned: bool) {
     state.is_pinned.store(pinned, Ordering::SeqCst);
+    if pinned {
+        if let Some(window) = app.get_webview_window("main") {
+            if window.is_visible().unwrap_or(false) {
+                if let Some(pos) = get_valid_window_pos(&window) {
+                    if let Ok(mut guard) = state.user_anchor.lock() {
+                        *guard = Some(pos);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
 fn set_onboarding_active(state: State<'_, OverlayState>, active: bool) {
     state.is_onboarding.store(active, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn set_active_view(state: State<'_, OverlayState>, view: String) {
+    if let Ok(mut guard) = state.active_view.lock() {
+        *guard = view;
+    }
 }
 
 fn show_centered_window(app: &AppHandle, onboarding: bool, manual_open: bool) {
@@ -381,6 +520,7 @@ fn show_centered_window(app: &AppHandle, onboarding: bool, manual_open: bool) {
     let monitor_rect = win32::get_monitor_work_area(cursor_x, cursor_y);
     let (x, y) = win32::compute_centered_position(overlay_w, overlay_h, monitor_rect);
 
+    suppress_anchor_updates_for(&state, 120);
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     let _ = window.unminimize();
     let _ = window.show();
@@ -502,6 +642,7 @@ fn apply_lifecycle_tick(
     tray: &tauri::tray::TrayIcon<tauri::Wry>,
     alt_e_shortcut: Shortcut,
     alt_c_shortcut: Shortcut,
+    alt_w_shortcut: Shortcut,
     detected_running: bool,
 ) {
     let state = app.state::<OverlayState>();
@@ -541,6 +682,14 @@ fn apply_lifecycle_tick(
                 eprintln!("Warning: unable to register Alt+C global shortcut: {err}");
             }
         }
+        match app.global_shortcut().register(alt_w_shortcut) {
+            Ok(()) => {
+                any_ok = true;
+            }
+            Err(err) => {
+                eprintln!("Warning: unable to register Alt+W global shortcut: {err}");
+            }
+        }
         if any_ok {
             if let Ok(mut machine) = state.lifecycle_machine.lock() {
                 machine.set_hotkey_registered(true);
@@ -554,6 +703,9 @@ fn apply_lifecycle_tick(
         }
         if let Err(err) = app.global_shortcut().unregister(alt_c_shortcut) {
             eprintln!("Warning: unable to unregister Alt+C global shortcut: {err}");
+        }
+        if let Err(err) = app.global_shortcut().unregister(alt_w_shortcut) {
+            eprintln!("Warning: unable to unregister Alt+W global shortcut: {err}");
         }
         if let Ok(mut machine) = state.lifecycle_machine.lock() {
             machine.set_hotkey_registered(false);
@@ -839,9 +991,8 @@ fn resize_overlay_height(
             )
         };
         if (target_x - current_pos.x).abs() >= 1 || (target_y - current_pos.y).abs() >= 1 {
-            let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                target_x, target_y,
-            )));
+            let state = app.state::<OverlayState>();
+            set_main_position_guarded(&window, &state, target_x, target_y);
         }
     }
 }
@@ -912,7 +1063,8 @@ fn apply_well_overlay_position(
         overlay_w,
         overlay_h
     );
-    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    let state = app.state::<OverlayState>();
+    set_main_position_guarded(&window, &state, x, y);
 }
 
 #[tauri::command]
@@ -931,6 +1083,7 @@ fn position_overlay_for_orderbook(
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    let state = app.state::<OverlayState>();
     let scale = window.scale_factor().unwrap_or(1.0);
     let (overlay_w, overlay_h) = match window.outer_size() {
         Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
@@ -939,12 +1092,30 @@ fn position_overlay_for_orderbook(
             (DEFAULT_OVERLAY_HEIGHT as f64 * scale).round() as i32,
         ),
     };
-    let preferred_hwnd = app
-        .state::<OverlayState>()
-        .last_poe_hwnd
-        .lock()
-        .ok()
-        .and_then(|g| *g);
+    if state.is_pinned.load(Ordering::SeqCst) {
+        let current_pos = get_valid_window_pos(&window);
+        let anchor_pos = state
+            .user_anchor
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .or(current_pos);
+        if let Some((ax, ay)) = anchor_pos {
+            let bounds = win32::get_monitor_work_area(ax, ay).unwrap_or(win32::WindowRect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            });
+            let (cx, cy) =
+                win32::clamp_overlay_position_to_bounds(ax, ay, overlay_w, overlay_h, bounds);
+            if current_pos.is_none_or(|(px, py)| px != cx || py != cy) {
+                set_main_position_guarded(&window, &state, cx, cy);
+            }
+        }
+        return;
+    }
+    let preferred_hwnd = state.last_poe_hwnd.lock().ok().and_then(|g| *g);
     let game_rect = win32::find_poe2_window_info(preferred_hwnd).map(|i| i.game_rect);
     let monitor_rect = win32::get_monitor_work_area(cursor_x, cursor_y);
     let (x, y) = win32::compute_orderbook_overlay_position(
@@ -957,7 +1128,7 @@ fn position_overlay_for_orderbook(
         game_rect,
         monitor_rect,
     );
-    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    set_main_position_guarded(&window, &state, x, y);
 }
 
 #[tauri::command]
@@ -1006,10 +1177,17 @@ where
         let app_clone = app.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = app.run_on_main_thread(move || {
-            app_clone
-                .state::<OverlayState>()
-                .suppress_next_focus_refocus
-                .store(true, Ordering::SeqCst);
+            let st = app_clone.state::<OverlayState>();
+            st.suppress_next_focus_refocus.store(true, Ordering::SeqCst);
+            st.is_hidden_for_ocr.store(true, Ordering::SeqCst);
+            if let Some(pos) = prev_pos {
+                if pos.x > -16_000 && pos.y > -16_000 {
+                    if let Ok(mut guard) = st.pending_restore_anchor.lock() {
+                        *guard = Some((pos.x, pos.y));
+                    }
+                }
+            }
+            suppress_anchor_updates_for(&st, 300);
             if let Some((well_panel_rect, game_rect)) = reposition_well {
                 apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
             }
@@ -1037,19 +1215,23 @@ where
         let app_clone = app.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = app.run_on_main_thread(move || {
+            let st = app_clone.state::<OverlayState>();
             if let Some((well_panel_rect, game_rect)) = reposition_well {
                 apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
             }
-            if let Ok(mut guard) = app_clone.state::<OverlayState>().last_shown_at.lock() {
+            if let Ok(mut guard) = st.last_shown_at.lock() {
                 *guard = Some(Instant::now());
             }
             if let Some(win) = app_clone.get_webview_window("main") {
+                suppress_anchor_updates_for(&st, 120);
                 let _ = win.show();
                 let _ = win.set_focus();
             }
-            app_clone
-                .state::<OverlayState>()
-                .suppress_next_focus_refocus
+            st.is_hidden_for_ocr.store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = st.pending_restore_anchor.lock() {
+                *guard = None;
+            }
+            st.suppress_next_focus_refocus
                 .store(false, Ordering::SeqCst);
             let _ = tx.send(());
         });
@@ -1201,7 +1383,8 @@ async fn scan_well_of_souls(
             }
             if !force_scan {
                 if let (Some(win), Some(pos)) = (app_clone.get_webview_window("main"), prev_pos) {
-                    let _ = win.set_position(Position::Physical(pos));
+                    let st = app_clone.state::<OverlayState>();
+                    set_main_position_guarded(&win, &st, pos.x, pos.y);
                 }
             }
             let _ = tx.send(());
@@ -1372,10 +1555,12 @@ pub fn run() {
 
     let alt_e_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyE);
     let alt_c_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyC);
+    let alt_w_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyW);
 
     tauri::Builder::default()
         .manage(http_state)
         .manage(OverlayState::default())
+        .manage(stash::StashRuntimeState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1398,6 +1583,10 @@ pub fn run() {
                                 .ok()
                                 .and_then(|g| *g);
                             let poe_info = win32::find_poe2_window_info(preferred_hwnd);
+                            let already_visible = app_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
                             let state_ref = app_handle.state::<OverlayState>();
                             state_ref.is_onboarding.store(false, Ordering::SeqCst);
                             state_ref.is_manual_open.store(true, Ordering::SeqCst);
@@ -1407,8 +1596,73 @@ pub fn run() {
                                 cursor_y,
                                 poe_info.as_ref().map(|i| i.game_rect),
                                 poe_info.as_ref().map(|i| i.hwnd),
+                                already_visible,
+                                false,
+                                None,
+                                false,
+                                None,
                             );
                             let _ = app_handle.emit("open-currency-exchange", ());
+                        });
+                        return;
+                    }
+
+                    // Alt+W: deterministic Stash Wealth View toggle (no Ctrl+C, no OCR, no flash)
+                    if shortcut == &alt_w_shortcut {
+                        let app_handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let state_ref = app_handle.state::<OverlayState>();
+                            let already_visible = app_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            let current_view = state_ref
+                                .active_view
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let preferred_hwnd = state_ref
+                                .last_poe_hwnd
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g);
+
+                            if already_visible && current_view == "stash" {
+                                state_ref.is_hidden_for_ocr.store(false, Ordering::SeqCst);
+                                if let Ok(mut guard) = state_ref.pending_restore_anchor.lock() {
+                                    *guard = None;
+                                }
+                                if let Some(main_win) = app_handle.get_webview_window("main") {
+                                    let _ = main_win.hide();
+                                }
+                                if let Some(hwnd) = preferred_hwnd {
+                                    let _ = win32::refocus_window(hwnd);
+                                }
+                                return;
+                            }
+
+                            let (cursor_x, cursor_y) = win32::get_cursor_pos();
+                            let poe_info = win32::find_poe2_window_info(preferred_hwnd);
+                            state_ref.is_onboarding.store(false, Ordering::SeqCst);
+                            state_ref.is_manual_open.store(true, Ordering::SeqCst);
+                            if let Ok(mut guard) = state_ref.active_view.lock() {
+                                *guard = "stash".to_string();
+                            }
+                            // Switch frontend view BEFORE showing window so previous item never flashes
+                            let _ = app_handle.emit("open-stash-wealth", ());
+                            show_overlay_near(
+                                &app_handle,
+                                cursor_x,
+                                cursor_y,
+                                poe_info.as_ref().map(|i| i.game_rect),
+                                poe_info.as_ref().map(|i| i.hwnd),
+                                already_visible,
+                                false,
+                                None,
+                                false,
+                                None,
+                            );
                         });
                         return;
                     }
@@ -1418,11 +1672,13 @@ pub fn run() {
                     }
 
                     let state = app.state::<OverlayState>();
+                    let my_seq = state.scan_seq.fetch_add(1, Ordering::SeqCst) + 1;
                     if state
                         .is_capturing
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_err()
                     {
+                        eprintln!("[Alt+E] seq={my_seq} skipped (previous capture in flight)");
                         return;
                     }
 
@@ -1449,12 +1705,49 @@ pub fn run() {
                                 None
                             }
                         };
-                        let overlay_is_active = overlay_hwnd_raw
+                        let raw_is_visible = overlay_hwnd_raw
                             .map(win32::is_window_visible_raw)
                             .unwrap_or(false)
-                            || overlay_win.as_ref().is_some_and(|w| {
-                                w.is_visible().unwrap_or(false) || w.is_focused().unwrap_or(false)
-                            });
+                            || overlay_win
+                                .as_ref()
+                                .is_some_and(|w| w.is_visible().unwrap_or(false));
+                        let hidden_for_ocr_at_start = app_handle
+                            .state::<OverlayState>()
+                            .is_hidden_for_ocr
+                            .load(Ordering::SeqCst);
+                        let was_visible_before_capture = raw_is_visible || hidden_for_ocr_at_start;
+                        let overlay_is_active = was_visible_before_capture
+                            || overlay_win
+                                .as_ref()
+                                .is_some_and(|w| w.is_focused().unwrap_or(false));
+                        let overlay_rect_before_capture = if raw_is_visible {
+                            overlay_win.as_ref().and_then(get_valid_window_rect)
+                        } else {
+                            None
+                        };
+                        let pending_restore_anchor = app_handle
+                            .state::<OverlayState>()
+                            .pending_restore_anchor
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g);
+                        let stored_anchor = app_handle
+                            .state::<OverlayState>()
+                            .user_anchor
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g);
+                        let anchor_before_capture = if raw_is_visible {
+                            overlay_rect_before_capture
+                                .map(|r| (r.left, r.top))
+                                .or(pending_restore_anchor)
+                                .or(stored_anchor)
+                        } else if hidden_for_ocr_at_start {
+                            pending_restore_anchor.or(stored_anchor)
+                        } else {
+                            stored_anchor
+                        };
+                        let mut did_hide_for_ocr = false;
 
                         let (cursor_x, cursor_y) = win32::get_cursor_pos();
                         let fg = win32::get_foreground_poe_info();
@@ -1474,27 +1767,9 @@ pub fn run() {
                         );
 
                         if should_capture {
-                            // Close/hide any currently open overlay first so PoE2 underneath receives
-                            // hover/focus cleanly and DWM clears the previous overlay before any capture.
-                            if overlay_is_active {
-                                let app_clone = app_handle.clone();
-                                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                                let _ = app_handle.run_on_main_thread(move || {
-                                    app_clone
-                                        .state::<OverlayState>()
-                                        .suppress_next_focus_refocus
-                                        .store(true, Ordering::SeqCst);
-                                    hide_inspector_window_internal(&app_clone);
-                                    if let Some(hwnd) = overlay_hwnd_raw {
-                                        win32::hide_window_raw(hwnd);
-                                    }
-                                    if let Some(w) = app_clone.get_webview_window("main") {
-                                        let _ = w.hide();
-                                    }
-                                    let _ = tx.send(());
-                                });
-                                let _ = rx.recv_timeout(std::time::Duration::from_millis(120));
-                            } else {
+                            // Never hide the main overlay for a standard Alt+E text price-check.
+                            // Only close the secondary inspector window and return focus to PoE2 if needed.
+                            {
                                 let app_clone = app_handle.clone();
                                 let _ = app_handle.run_on_main_thread(move || {
                                     hide_inspector_window_internal(&app_clone);
@@ -1517,16 +1792,6 @@ pub fn run() {
                                     // Brief settle so PoE2 updates hovered item tooltip under the cursor
                                     std::thread::sleep(std::time::Duration::from_millis(45));
                                 }
-                            } else if overlay_is_active {
-                                std::thread::sleep(std::time::Duration::from_millis(45));
-                            }
-
-                            if overlay_is_active {
-                                win32::flush_dwm_twice();
-                                app_handle
-                                    .state::<OverlayState>()
-                                    .suppress_next_focus_refocus
-                                    .store(false, Ordering::SeqCst);
                             }
 
                             if let Ok(mut guard) = app_handle
@@ -1551,9 +1816,47 @@ pub fn run() {
                                 *guard = None;
                             }
 
+                            // Helper: hide main overlay strictly for OCR only when it overlaps the target crop.
+                            let hide_for_ocr_if_overlapping = |target_crop: win32::WindowRect,
+                                                               did_hide: &mut bool| {
+                                if !was_visible_before_capture || *did_hide {
+                                    return;
+                                }
+                                let overlaps = overlay_rect_before_capture
+                                    .is_some_and(|ov_rect| win32::rects_overlap(ov_rect, target_crop));
+                                if !overlaps {
+                                    return;
+                                }
+                                *did_hide = true;
+                                let app_clone = app_handle.clone();
+                                let saved_anchor = anchor_before_capture;
+                                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                                let _ = app_handle.run_on_main_thread(move || {
+                                    let st = app_clone.state::<OverlayState>();
+                                    st.suppress_next_focus_refocus.store(true, Ordering::SeqCst);
+                                    st.is_hidden_for_ocr.store(true, Ordering::SeqCst);
+                                    if let Some(pos) = saved_anchor {
+                                        if let Ok(mut guard) = st.pending_restore_anchor.lock() {
+                                            *guard = Some(pos);
+                                        }
+                                    }
+                                    suppress_anchor_updates_for(&st, 300);
+                                    if let Some(hwnd) = overlay_hwnd_raw {
+                                        win32::hide_window_raw(hwnd);
+                                    }
+                                    if let Some(w) = app_clone.get_webview_window("main") {
+                                        let _ = w.hide();
+                                    }
+                                    let _ = tx.send(());
+                                });
+                                let _ = rx.recv_timeout(std::time::Duration::from_millis(120));
+                                std::thread::sleep(std::time::Duration::from_millis(80));
+                                win32::flush_dwm_twice();
+                            };
+
                             // Pre-capture a wide GDI bitmap around the cursor BEFORE releasing Alt
-                            // or sending Ctrl+C, because PoE2 hides the `AVAILABLE TRADES / COMPETING TRADES`
-                            // tooltip as soon as Alt is released. Dropped immediately (< 5ms) if Ctrl+C succeeds.
+                            // or sending Ctrl+C, only when the overlay does NOT overlap the crop rect
+                            // (so standard item price-checks never blink or hide).
                             let pre_ocr_capture: Option<(
                                 win32::WindowRect,
                                 i32,
@@ -1566,6 +1869,12 @@ pub fn run() {
                                     pre_cx,
                                     pre_cy,
                                 )?;
+                                if was_visible_before_capture
+                                    && overlay_rect_before_capture
+                                        .is_some_and(|ov_rect| win32::rects_overlap(ov_rect, crop))
+                                {
+                                    return None;
+                                }
                                 match well_of_souls::capture_screen_rect_bgra(crop) {
                                     Ok(bmp) => Some((crop, pre_cx, pre_cy, bmp)),
                                     Err(err) => {
@@ -1594,10 +1903,6 @@ pub fn run() {
                                         capture.cursor_y,
                                         &capture.raw_text,
                                     ) {
-                                        if overlay_is_active {
-                                            std::thread::sleep(std::time::Duration::from_millis(55));
-                                            win32::flush_dwm_twice();
-                                        }
                                         let hud = well_of_souls::compute_hud_viewport_for_cursor(
                                             game_rect,
                                             capture.cursor_x,
@@ -1605,6 +1910,7 @@ pub fn run() {
                                         );
                                         let well_rect = well_of_souls::compute_well_panel_rect(hud);
                                         let well_ocr_rect = well_of_souls::compute_well_ocr_crop_rect(hud);
+                                        hide_for_ocr_if_overlapping(well_ocr_rect, &mut did_hide_for_ocr);
                                         if let Ok(bmp) = well_of_souls::capture_screen_rect_bgra(well_ocr_rect) {
                                             let bmp_w = bmp.width as f64;
                                             let bmp_h = bmp.height as f64;
@@ -1686,10 +1992,6 @@ pub fn run() {
                                         capture.cursor_x,
                                         capture.cursor_y,
                                     ) {
-                                        if overlay_is_active {
-                                            std::thread::sleep(std::time::Duration::from_millis(55));
-                                            win32::flush_dwm_twice();
-                                        }
                                         let hud = ritual::compute_hud_viewport_for_ritual(
                                             game_rect,
                                             capture.cursor_x,
@@ -1702,6 +2004,8 @@ pub fn run() {
                                             capture.cursor_x,
                                             capture.cursor_y,
                                         );
+                                        hide_for_ocr_if_overlapping(ritual_panel_rect, &mut did_hide_for_ocr);
+                                        hide_for_ocr_if_overlapping(tooltip_rect, &mut did_hide_for_ocr);
                                         if let (Ok(panel_bitmap), Ok(tooltip_bitmap)) = (
                                             well_of_souls::capture_screen_rect_bgra(ritual_panel_rect),
                                             well_of_souls::capture_screen_rect_bgra(tooltip_rect),
@@ -1731,15 +2035,12 @@ pub fn run() {
                                 // `AVAILABLE TRADES / COMPETING TRADES` tooltip is preserved intact.
                                 let ocr_source = pre_ocr_capture.or_else(|| {
                                     let game_rect = capture.game_rect?;
-                                    if overlay_is_active {
-                                        std::thread::sleep(std::time::Duration::from_millis(55));
-                                        win32::flush_dwm_twice();
-                                    }
                                     let crop = well_of_souls::compute_orderbook_ocr_crop(
                                         game_rect,
                                         capture.cursor_x,
                                         capture.cursor_y,
                                     )?;
+                                    hide_for_ocr_if_overlapping(crop, &mut did_hide_for_ocr);
                                     let bmp = well_of_souls::capture_screen_rect_bgra(crop).ok()?;
                                     Some((crop, capture.cursor_x, capture.cursor_y, bmp))
                                 });
@@ -1840,8 +2141,24 @@ pub fn run() {
                             }
 
                             let state_ref = app_handle.state::<OverlayState>();
+                            if state_ref.scan_seq.load(Ordering::SeqCst) != my_seq {
+                                eprintln!("[Alt+E] seq={my_seq} superseded before emit; dropping stale result");
+                                state_ref.is_capturing.store(false, Ordering::SeqCst);
+                                return;
+                            }
                             state_ref.is_onboarding.store(false, Ordering::SeqCst);
                             state_ref.is_manual_open.store(false, Ordering::SeqCst);
+                            if let Ok(mut guard) = state_ref.active_view.lock() {
+                                *guard = "pricecheck".to_string();
+                            }
+                            let _ = app_handle.emit("force-view-pricecheck", ());
+
+                            if did_hide_for_ocr {
+                                app_handle
+                                    .state::<OverlayState>()
+                                    .suppress_next_focus_refocus
+                                    .store(false, Ordering::SeqCst);
+                            }
 
                             if let Some(well_rect) = detected_well_rect {
                                 show_overlay_for_well(
@@ -1850,6 +2167,10 @@ pub fn run() {
                                     capture.game_rect,
                                     capture.poe_hwnd,
                                 );
+                                state_ref.is_hidden_for_ocr.store(false, Ordering::SeqCst);
+                                if let Ok(mut guard) = state_ref.pending_restore_anchor.lock() {
+                                    *guard = None;
+                                }
                             } else {
                                 show_overlay_near(
                                     &app_handle,
@@ -1857,6 +2178,11 @@ pub fn run() {
                                     capture.cursor_y,
                                     capture.game_rect,
                                     capture.poe_hwnd,
+                                    was_visible_before_capture,
+                                    hidden_for_ocr_at_start,
+                                    anchor_before_capture,
+                                    did_hide_for_ocr,
+                                    Some(my_seq),
                                 );
                             }
 
@@ -1866,6 +2192,7 @@ pub fn run() {
                                     source: "hotkey".to_string(),
                                     capture,
                                     elevation,
+                                    scan_seq: Some(my_seq),
                                     ocr_text: fallback_ocr_text,
                                     ocr_capture: fallback_ocr_capture,
                                 },
@@ -1885,14 +2212,25 @@ pub fn run() {
             storage::cache_read,
             storage::cache_write,
             storage::cache_delete,
+            storage::trade_log_append,
+            storage::trade_log_get_path,
+            storage::trade_log_open_dir,
             settings::settings_read,
             settings::settings_write,
+            stash::stash_get_state,
+            stash::stash_start_scan,
+            stash::stash_price_unpriced,
+            stash::stash_cancel_scan,
+            stash::stash_update_progress,
+            stash::stash_save_cache,
+            stash::stash_append_history,
             check_elevation_mismatch,
             capture_item_text,
             read_clipboard_text,
             write_clipboard_text,
             set_pinned,
             set_onboarding_active,
+            set_active_view,
             show_onboarding_centered,
             get_autostart_enabled,
             set_autostart_enabled,
@@ -1917,12 +2255,26 @@ pub fn run() {
                 return;
             }
             match event {
-                WindowEvent::Moved(_) if label == "main" => {
+                WindowEvent::Moved(pos) if label == "main" => {
                     hide_inspector_window_internal(window.app_handle());
+                    let state = window.app_handle().state::<OverlayState>();
+                    if !is_anchor_update_suppressed(&state)
+                        && !state.is_capturing.load(Ordering::SeqCst)
+                        && window.is_visible().unwrap_or(false)
+                        && pos.x > -16_000
+                        && pos.y > -16_000
+                    {
+                        if let Ok(mut guard) = state.user_anchor.lock() {
+                            *guard = Some((pos.x, pos.y));
+                        }
+                    }
                 }
                 WindowEvent::Focused(false) => {
                     let app = window.app_handle().clone();
                     let state = app.state::<OverlayState>();
+                    if state.is_capturing.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let elapsed_ms = state
                         .last_shown_at
                         .lock()
@@ -2215,6 +2567,7 @@ pub fn run() {
                 &tray,
                 alt_e_shortcut,
                 alt_c_shortcut,
+                alt_w_shortcut,
                 initial_poe2_running,
             );
 
@@ -2243,6 +2596,7 @@ pub fn run() {
                             &tray_for_main,
                             alt_e_shortcut,
                             alt_c_shortcut,
+                            alt_w_shortcut,
                             detected_running,
                         );
                     })

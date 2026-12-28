@@ -51,6 +51,28 @@ fn default_exchange_hotkey() -> String {
     "Alt+C".to_string()
 }
 
+fn default_stash_hotkey() -> String {
+    "Alt+W".to_string()
+}
+
+fn default_stash_trash_threshold_ex() -> f64 {
+    5.0
+}
+
+fn default_stash_freshness_minutes() -> u32 {
+    15
+}
+
+fn default_stash_enabled_groups() -> Vec<String> {
+    vec![
+        "currency".to_string(),
+        "runes".to_string(),
+        "ritual_fragments".to_string(),
+        "maps".to_string(),
+        "uniques".to_string(),
+    ]
+}
+
 /// Persistent user settings stored in `%LOCALAPPDATA%\com.poe2pricecheck.overlay\user-settings.json`.
 /// Every field carries `#[serde(default)]` and unknown fields are preserved via `extra`,
 /// ensuring upgrades adding/renaming options never wipe existing user preferences.
@@ -96,10 +118,24 @@ pub struct PersistedUserSettings {
     pub price_hotkey: String,
     #[serde(default = "default_exchange_hotkey")]
     pub exchange_hotkey: String,
+    #[serde(default = "default_stash_hotkey")]
+    pub stash_hotkey: String,
     /// `None` only when migrating from legacy v1.5 settings that did not persist this flag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_with_windows: Option<bool>,
     pub is_pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash_account_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash_tab_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub stash_only_unpriced: bool,
+    #[serde(default = "default_stash_trash_threshold_ex")]
+    pub stash_trash_threshold_ex: f64,
+    #[serde(default = "default_stash_enabled_groups")]
+    pub stash_enabled_groups: Vec<String>,
+    #[serde(default = "default_stash_freshness_minutes")]
+    pub stash_freshness_minutes: u32,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -128,8 +164,15 @@ impl Default for PersistedUserSettings {
             dismissed_update_version: None,
             price_hotkey: default_price_hotkey(),
             exchange_hotkey: default_exchange_hotkey(),
+            stash_hotkey: default_stash_hotkey(),
             launch_with_windows: None,
             is_pinned: false,
+            stash_account_name: None,
+            stash_tab_name: None,
+            stash_only_unpriced: true,
+            stash_trash_threshold_ex: default_stash_trash_threshold_ex(),
+            stash_enabled_groups: default_stash_enabled_groups(),
+            stash_freshness_minutes: default_stash_freshness_minutes(),
             extra: Map::new(),
         }
     }
