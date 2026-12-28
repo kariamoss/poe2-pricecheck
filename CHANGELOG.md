@@ -2,6 +2,27 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.10.0
+
+### Nouveautés
+- **Patrimoine Stash multi-onglets (`Alt + W`)** : estimation complète du contenu des onglets publics (devises, runes, fragments, cartes, objets uniques et équipement), avec sous-onglet **Inventaire** compact et filtrage par onglet.
+- **Optimiseur de devises** : planification en deux blocs (revente des surplus puis investissements long terme ou achat de *Divine Orb*), concentration automatique sur la meilleure cible pour les petits budgets *Chaos* (avec option **Diversifier**), validation rapide des échanges et bouton **Terminer** pour clôturer la session.
+- **Mise à jour immédiate et durable du stock** : chaque échange validé ajuste instantanément les quantités et totaux de l'**Inventaire**, et la clôture de session sauvegarde l'état ajusté avec un indicateur discret invitant à rescanner pour resynchroniser.
+- **Onglet Récents** : accès direct aux 15 derniers objets scannés avec `Alt + E` pour rouvrir leur fiche en un clic ou vider l'historique.
+
+### Améliorations
+- **Navigation par vrais onglets** : barre supérieure réorganisée (**Récents**, **Patrimoine**, **Exchange**, puis **Aide / Raccourcis** à côté des **Réglages**), avec affichage dynamique du raccourci Patrimoine dans l'aide.
+- **Réglages en 3 onglets** : fenêtre élargie et découpée en **Général**, **Prix & Jeu** et **Stash & Avancé** avec section **Options avancées** repliable. Police *Fontin* conservée de manière uniforme.
+- **Offres Live plus justes et lisibles** : calcul du montant minimal exact sur **Offre court terme** et **Offre long terme** pour éviter tout gaspillage d'unités, garde-fou budget/rentabilité sur les gros ordres hors stock, badge **Conseillé** réévalué face aux petits ordres en file avant un mur, et validation rapide **Reçu / OK** disponible sur les deux blocs de l'Optimiseur.
+- **Transitions et dimensions affinées** : animation fluide de redimensionnement entre vues compactes, **Inventaire** (`620 px`), **Optimiseur** (`820 px`) et **Réglages**, hauteur adaptée au contenu avec formatage des milliers (ex. `2 605 ex`), et suppression des sous-titres de retour obsolètes.
+- **Gestion de session Trade2** : meilleure résilience face aux limites de requêtes et à l'estimation des objets uniques.
+
+### Corrections
+- **Stabilité sur `Alt + E`** : la fenêtre ne disparaît plus lors d'un price-check texte standard, ne saute plus vers le curseur lorsqu'elle est épinglée ou déjà affichée, et résiste aux enchaînements rapides de deux `Alt + E` (y compris pendant un masquage temporaire pour capture OCR).
+- **Lecture OCR des Offres Live** : correction de la perte de lignes dans `DISPO` (opérateurs `<` / `>` conservés) et de l'inversion occasionnelle de ratio sur les carnets croisés.
+- **Bandeau d'erreur isolé** : le message de capture impossible reste limité à la vue **Récents / Price-check** et n'affiche plus la recherche de devises ni le détail brut de capture.
+- **Bandeau redondant retiré** : la notification verte de fin de session n'apparaît plus en double lorsque le badge d'ajustement après échanges est déjà visible.
+
 ## v1.9.0
 
 ### Améliorations
