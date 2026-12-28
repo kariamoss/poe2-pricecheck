@@ -1,9 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  DEFAULT_CURRENCY_OPTIMIZER_CONFIG,
+  sanitizeCurrencyOptimizerConfig,
   sanitizePoeSessId,
   validateMetaWeights,
+  type ActualProceedsOverridesMap,
   type CacheStorage,
+  type CurrencyOptimizerConfig,
   type MetaWeights,
+  type StashScanGroupId,
   type TradeIndexedOption,
   type TradePriceOption,
   type TradeSearchStatus,
@@ -72,10 +77,30 @@ export interface UserSettings {
   priceHotkey?: string;
   /** Shortcut label for opening the Currency Exchange companion panel (default: "Alt+C") */
   exchangeHotkey?: string;
+  /** Shortcut label for opening the Stash Wealth view (default: "Alt+W") */
+  stashHotkey?: string;
   /** Explicitly persisted "Lancer avec Windows" preference used to reconcile HKCU Run on boot */
   launchWithWindows?: boolean;
   /** Whether the overlay window starts pinned (does not hide on focus loss) */
   isPinned?: boolean;
+  /** PoE2 account name for public stash tab scanning (e.g. "Pseudo#1234") */
+  stashAccountName?: string;
+  /** Exact name of the public Standard (12x12) stash tab to scan */
+  stashTabName?: string;
+  /** Ignore items that already have a manual buyout price (default: true) */
+  stashOnlyUnpriced?: boolean;
+  /** Trash / low-value threshold in Exalted Orbs saved for Pass 2 grid highlighting */
+  stashTrashThresholdEx?: number;
+  /** Enabled Trade2 scan groups for the Stash Wealth view */
+  stashEnabledGroups?: StashScanGroupId[];
+  /** Freshness TTL in minutes before a group is considered stale (default: 15) */
+  stashFreshnessMinutes?: number;
+  /** Persisted settings for the local Currency Optimizer tab */
+  optimizerConfig?: CurrencyOptimizerConfig;
+  /** Persisted actual Ange trade confirmations for the Optimizer */
+  actualProceedsOverrides?: ActualProceedsOverridesMap;
+  /** Timestamp of the last committed Optimizer session (cleared on next full scan) */
+  stashLocalAdjustedAt?: number;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -95,7 +120,17 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   hasCompletedOnboarding: false,
   priceHotkey: 'Alt+E',
   exchangeHotkey: 'Alt+C',
+  stashHotkey: 'Alt+W',
   isPinned: false,
+  stashOnlyUnpriced: true,
+  stashTrashThresholdEx: 5,
+  stashEnabledGroups: ['currency', 'runes', 'ritual_fragments', 'maps', 'uniques'],
+  stashFreshnessMinutes: 15,
+  optimizerConfig: {
+    ...DEFAULT_CURRENCY_OPTIMIZER_CONFIG,
+    reserveOverrides: {},
+    ignoredItems: [],
+  },
 };
 
 const VALID_PRICE_OPTIONS = new Set<TradePriceOption>([
@@ -121,7 +156,6 @@ const VALID_INDEXED_OPTIONS = new Set<TradeIndexedOption>([
 
 const VALID_FUZZY_OPTIONS = new Set<FuzzyPresetPct>([0, 0.05, 0.1, 0.15]);
 const VALID_UI_SCALE_OPTIONS = new Set<UiScalePreset>([0.85, 1, 1.15, 1.3]);
-const VALID_FONT_STYLES = new Set<FontStylePreset>(['poe2', 'modern']);
 const VALID_LANGUAGE_OPTIONS = new Set<LanguageSetting>(['auto', 'en', 'fr']);
 
 /**
@@ -305,11 +339,7 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
       ? rawUiScaleVersion
       : CURRENT_UI_SCALE_VERSION;
 
-  const fontStyle =
-    typeof obj['fontStyle'] === 'string' &&
-    VALID_FONT_STYLES.has(obj['fontStyle'] as FontStylePreset)
-      ? (obj['fontStyle'] as FontStylePreset)
-      : DEFAULT_USER_SETTINGS.fontStyle;
+  const fontStyle: FontStylePreset = 'poe2';
 
   const autoEstimateWellChoice1 =
     typeof obj['autoEstimateWellChoice1'] === 'boolean'
@@ -406,8 +436,111 @@ export function mergeWithDefaults(raw: unknown): UserSettings {
       ? obj['exchangeHotkey'].trim()
       : DEFAULT_USER_SETTINGS.exchangeHotkey!;
 
+  settings.stashHotkey =
+    typeof obj['stashHotkey'] === 'string' && obj['stashHotkey'].trim().length > 0
+      ? obj['stashHotkey'].trim()
+      : DEFAULT_USER_SETTINGS.stashHotkey!;
+
   if (typeof obj['launchWithWindows'] === 'boolean') {
     settings.launchWithWindows = obj['launchWithWindows'];
+  }
+
+  if (typeof obj['stashAccountName'] === 'string') {
+    const trimmedAccount = obj['stashAccountName'].trim();
+    if (trimmedAccount.length > 0) {
+      settings.stashAccountName = trimmedAccount;
+    }
+  }
+
+  // Legacy `stashTabName` is intentionally ignored so Wealth View always shows all public tabs.
+  delete settings.stashTabName;
+
+  settings.stashOnlyUnpriced =
+    typeof obj['stashOnlyUnpriced'] === 'boolean'
+      ? obj['stashOnlyUnpriced']
+      : DEFAULT_USER_SETTINGS.stashOnlyUnpriced!;
+
+  settings.stashTrashThresholdEx =
+    typeof obj['stashTrashThresholdEx'] === 'number' &&
+    Number.isFinite(obj['stashTrashThresholdEx']) &&
+    obj['stashTrashThresholdEx'] >= 0
+      ? Math.round(obj['stashTrashThresholdEx'] * 100) / 100
+      : DEFAULT_USER_SETTINGS.stashTrashThresholdEx!;
+
+  const VALID_STASH_GROUPS = new Set<StashScanGroupId>([
+    'currency',
+    'runes',
+    'ritual_fragments',
+    'maps',
+    'gear',
+  ]);
+  if (Array.isArray(obj['stashEnabledGroups'])) {
+    const filtered = obj['stashEnabledGroups'].filter(
+      (g): g is StashScanGroupId => typeof g === 'string' && VALID_STASH_GROUPS.has(g as StashScanGroupId),
+    );
+    settings.stashEnabledGroups =
+      filtered.length > 0 ? [...new Set(filtered)] : [...DEFAULT_USER_SETTINGS.stashEnabledGroups!];
+  } else {
+    settings.stashEnabledGroups = [...DEFAULT_USER_SETTINGS.stashEnabledGroups!];
+  }
+
+  settings.stashFreshnessMinutes =
+    typeof obj['stashFreshnessMinutes'] === 'number' &&
+    Number.isFinite(obj['stashFreshnessMinutes']) &&
+    obj['stashFreshnessMinutes'] >= 1
+      ? Math.min(24 * 60, Math.round(obj['stashFreshnessMinutes']))
+      : DEFAULT_USER_SETTINGS.stashFreshnessMinutes!;
+
+  settings.optimizerConfig = sanitizeCurrencyOptimizerConfig(
+    obj['optimizerConfig'] && typeof obj['optimizerConfig'] === 'object'
+      ? (obj['optimizerConfig'] as Partial<CurrencyOptimizerConfig>)
+      : undefined,
+  );
+
+  if (obj['actualProceedsOverrides'] && typeof obj['actualProceedsOverrides'] === 'object' && !Array.isArray(obj['actualProceedsOverrides'])) {
+    const cleanOverrides: ActualProceedsOverridesMap = {};
+    for (const [k, rawVal] of Object.entries(obj['actualProceedsOverrides'] as Record<string, unknown>)) {
+      if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+      const v = rawVal as Record<string, unknown>;
+      const currency =
+        v['currency'] === 'Divine Orb' || v['currency'] === 'Chaos Orb' || v['currency'] === 'Exalted Orb'
+          ? v['currency']
+          : 'Exalted Orb';
+      const amount = typeof v['amount'] === 'number' && Number.isFinite(v['amount']) && v['amount'] >= 0 ? v['amount'] : 0;
+      const done = Boolean(v['done']);
+      const entry: ActualProceedsOverridesMap[string] = { currency, amount, done };
+      if (typeof v['actualSoldQty'] === 'number' && Number.isFinite(v['actualSoldQty']) && v['actualSoldQty'] >= 0) {
+        entry.actualSoldQty = v['actualSoldQty'];
+      }
+      if (typeof v['actualReceivedQty'] === 'number' && Number.isFinite(v['actualReceivedQty']) && v['actualReceivedQty'] >= 0) {
+        entry.actualReceivedQty = v['actualReceivedQty'];
+      }
+      if (typeof v['receivedCurrency'] === 'string' && v['receivedCurrency'].trim()) {
+        entry.receivedCurrency = v['receivedCurrency'].trim();
+      }
+      if (typeof v['paidCurrency'] === 'string' && v['paidCurrency'].trim()) {
+        entry.paidCurrency = v['paidCurrency'].trim();
+      }
+      if (typeof v['goldSpent'] === 'number' && Number.isFinite(v['goldSpent']) && v['goldSpent'] >= 0) {
+        entry.goldSpent = v['goldSpent'];
+      }
+      if (v['selectedTier'] === 'direct' || v['selectedTier'] === 'short' || v['selectedTier'] === 'long' || v['selectedTier'] === 'manual') {
+        entry.selectedTier = v['selectedTier'];
+      }
+      if (typeof v['timestamp'] === 'number' && Number.isFinite(v['timestamp']) && v['timestamp'] > 0) {
+        entry.timestamp = v['timestamp'];
+      }
+      cleanOverrides[k] = entry;
+    }
+    settings.actualProceedsOverrides = cleanOverrides;
+  }
+
+  if (
+    typeof obj['stashLocalAdjustedAt'] === 'number' &&
+    Number.isFinite(obj['stashLocalAdjustedAt']) &&
+    obj['stashLocalAdjustedAt'] > 0
+  ) {
+    settings.stashLocalAdjustedAt = obj['stashLocalAdjustedAt'];
   }
 
   if (obj['customMetaWeights'] !== undefined) {

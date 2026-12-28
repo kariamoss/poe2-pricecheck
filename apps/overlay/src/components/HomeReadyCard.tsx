@@ -1,12 +1,10 @@
 import { useI18n } from '../i18n/index.js';
-import { BalanceIcon, SettingsIcon } from './Icons.js';
 
 interface HomeReadyCardProps {
   poe2Running: boolean;
   priceHotkey: string;
   exchangeHotkey: string;
-  onOpenExchange: () => void;
-  onOpenSettings: () => void;
+  stashHotkey: string;
 }
 
 function formatHotkeyLabel(raw: string): string {
@@ -37,13 +35,13 @@ export function HomeReadyCard({
   poe2Running,
   priceHotkey,
   exchangeHotkey,
-  onOpenExchange,
-  onOpenSettings,
+  stashHotkey,
 }: HomeReadyCardProps) {
   const { t } = useI18n();
   const rawPriceKey = priceHotkey || 'Alt+E';
   const formattedPriceKey = formatHotkeyLabel(rawPriceKey);
   const formattedExchangeKey = formatHotkeyLabel(exchangeHotkey || 'Alt+C');
+  const formattedStashKey = formatHotkeyLabel(stashHotkey || 'Alt+W');
   const liveParts = getLiveOrderbookShortcutParts(rawPriceKey);
 
   return (
@@ -89,6 +87,13 @@ export function HomeReadyCard({
           </div>
         </li>
 
+        <li className="home-ready-item">
+          <div className="home-ready-keys">
+            <kbd>{formattedStashKey}</kbd>
+          </div>
+          <div className="home-ready-desc">{t('home.stashDesc')}</div>
+        </li>
+
         <li className="home-ready-item home-ready-item-subtle">
           <div className="home-ready-keys">
             <span className="home-context-pill">{t('home.ingamePill')}</span>
@@ -115,25 +120,6 @@ export function HomeReadyCard({
       >
         <span className="home-status-dot" aria-hidden="true" />
         <span>{poe2Running ? t('home.poe2Detected') : t('home.poe2Waiting')}</span>
-      </div>
-
-      <div className="home-ready-actions">
-        <button
-          type="button"
-          className="primary-btn home-action-btn"
-          onClick={onOpenExchange}
-        >
-          <BalanceIcon size={13} />
-          <span>{t('home.openExchange')}</span>
-        </button>
-        <button
-          type="button"
-          className="mini-btn home-action-btn home-action-secondary"
-          onClick={onOpenSettings}
-        >
-          <SettingsIcon size={13} />
-          <span>{t('home.openSettings')}</span>
-        </button>
       </div>
     </section>
   );

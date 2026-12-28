@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+} from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -12,9 +21,13 @@ import {
   isAbortError,
   isRecombinatorItemEligible,
   parseRitualTributeFromClipboard,
+  reorientOrderbook,
   resolveExactBaseType,
+  type ActualProceedsOverridesMap,
   type CurrencyExchangeSnapshot,
+  type CurrencyOptimizerConfig,
   type CurrencySearchEntry,
+  type CurrencyTargetName,
   type ListingModComparisonResult,
   type MetaWeights,
   type ParsedExchangeOrderbook,
@@ -48,6 +61,7 @@ import {
   scanRitualTribute,
   scanWellOfSouls,
   setAutostartEnabled,
+  setActiveView,
   setOnboardingActive,
   setPinned,
   setTrayLocale,
@@ -73,6 +87,7 @@ import { EstimateBanner, type SearchPhase } from './components/EstimateBanner.js
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { HomeReadyCard } from './components/HomeReadyCard.js';
+import { RecentScansCard } from './components/RecentScansCard.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
@@ -83,6 +98,11 @@ import {
 } from './components/RecombinatorPanel.js';
 import { RitualFavourBanner } from './components/RitualFavourBanner.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
+import {
+  StashWealthPanel,
+  type OptimizerLiveOffersContext,
+  type StashPanelSubTab,
+} from './components/StashWealthPanel.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
 import {
   pricecheckService,
@@ -92,6 +112,7 @@ import {
   type RecombinatorComboEstimate,
   type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
+import { stashScannerService } from './services/stash-scanner-service.js';
 import { UpdateService, type UpdateState } from './update-service.js';
 import { DEFAULT_USER_SETTINGS, type LanguageSetting, type UserSettings } from './services/user-settings.js';
 import {
@@ -131,6 +152,13 @@ import {
 } from './utils/item-history.js';
 
 const BASE_OVERLAY_WIDTH = 600;
+const STASH_INVENTORY_WIDTH = 620;
+const STASH_INVENTORY_MAX_HEIGHT = 620;
+const STASH_OPTIMIZER_WIDTH = 820;
+const STASH_OPTIMIZER_MAX_HEIGHT = 700;
+const EXCHANGE_OVERLAY_WIDTH = 680;
+const SETTINGS_OVERLAY_WIDTH = 780;
+const SETTINGS_OVERLAY_HEIGHT = 700;
 
 function formatCachedPriceForRecombinator(outcome: PricecheckOutcome): {
   displayPrice: string;
@@ -224,6 +252,8 @@ export function App() {
   const [isPinned, setIsPinned] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsOpenAdvanced, setSettingsOpenAdvanced] = useState(false);
+  const [recentsOpen, setRecentsOpen] = useState(false);
+  const [shortcutsForced, setShortcutsForced] = useState(false);
   const [focusPoeSessId, setFocusPoeSessId] = useState(false);
   const [focusUpdateSection, setFocusUpdateSection] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
@@ -288,7 +318,47 @@ export function App() {
   // Recombinator analyzer state (0 Trade2 calls on open)
   const [recombinatorOpen, setRecombinatorOpen] = useState(false);
   const [exchangeOpen, setExchangeOpen] = useState(false);
-  const [exchangeCameFromCard, setExchangeCameFromCard] = useState(false);
+  const lastSizedViewRef = useRef<'pricecheck' | 'stash-inventory' | 'stash-optimizer' | 'exchange' | 'settings'>('pricecheck');
+  const lastWindowSizeRef = useRef<{ width: number; height: number }>({
+    width: BASE_OVERLAY_WIDTH,
+    height: 420,
+  });
+  const [panelSizeStyle, setPanelSizeStyle] = useState<CSSProperties | undefined>(undefined);
+  const [panelContentFade, setPanelContentFade] = useState(false);
+  const windowTransitionTimersRef = useRef<number[]>([]);
+  const panelAnimRafRef = useRef<number | null>(null);
+  const pendingShrinkRef = useRef<{ desiredHeight: number; desiredWidth: number | undefined } | null>(null);
+  const lastSentResizeRef = useRef<{ width: number; height: number; wellKey: string } | null>(null);
+  const lastScanSeqRef = useRef(0);
+  const cancelPendingResizeAnimation = useCallback(() => {
+    for (const tId of windowTransitionTimersRef.current) {
+      window.clearTimeout(tId);
+    }
+    windowTransitionTimersRef.current = [];
+    if (panelAnimRafRef.current !== null) {
+      cancelAnimationFrame(panelAnimRafRef.current);
+      panelAnimRafRef.current = null;
+    }
+    pendingShrinkRef.current = null;
+    setPanelSizeStyle(undefined);
+    setPanelContentFade(false);
+  }, []);
+  useEffect(() => {
+    return () => {
+      for (const tId of windowTransitionTimersRef.current) {
+        window.clearTimeout(tId);
+      }
+      windowTransitionTimersRef.current = [];
+      if (panelAnimRafRef.current !== null) {
+        cancelAnimationFrame(panelAnimRafRef.current);
+        panelAnimRafRef.current = null;
+      }
+      pendingShrinkRef.current = null;
+    };
+  }, []);
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stashSubTab, setStashSubTab] = useState<StashPanelSubTab>('inventory');
+  const [exchangeBackTarget, setExchangeBackTarget] = useState<'none' | 'card' | 'optimizer'>('none');
   const [exchangeTab, setExchangeTab] = useState<ExchangePanelTab>('router');
   const [exchangeHaveId, setExchangeHaveId] = useState('divine');
   const [exchangeWantId, setExchangeWantId] = useState('exalted');
@@ -298,6 +368,79 @@ export function App() {
   );
   const [liveOrderbook, setLiveOrderbook] = useState<ParsedExchangeOrderbook | null>(null);
   const [liveOrderbookOcrDebug, setLiveOrderbookOcrDebug] = useState<CursorOcrPayload | null>(null);
+  const [liveOrderbookUpdatedAt, setLiveOrderbookUpdatedAt] = useState<number | null>(null);
+  const [optimizerLiveContext, setOptimizerLiveContext] = useState<OptimizerLiveOffersContext | null>(null);
+  const actualProceedsOverrides = useMemo<ActualProceedsOverridesMap>(
+    () => settings.actualProceedsOverrides ?? {},
+    [settings.actualProceedsOverrides],
+  );
+  const handleUpdateActualProceeds = useCallback((next: ActualProceedsOverridesMap) => {
+    setSettings((prev) => ({ ...prev, actualProceedsOverrides: next }));
+    void pricecheckService
+      .updateSettings({ ...settingsRef.current, actualProceedsOverrides: next })
+      .catch(() => {
+        // Keep optimistic trade confirmations in memory
+      });
+  }, []);
+
+  const handleFinishOptimizerSession = useCallback(
+    (doneOnly: ActualProceedsOverridesMap) => {
+      const finishedAt = Date.now();
+      const remaining: ActualProceedsOverridesMap = {};
+      for (const [k, v] of Object.entries(settingsRef.current.actualProceedsOverrides ?? {})) {
+        if (!v.done) {
+          remaining[k] = v;
+        }
+      }
+      const nextSettings: UserSettings = {
+        ...settingsRef.current,
+        actualProceedsOverrides: remaining,
+        stashLocalAdjustedAt: finishedAt,
+      };
+      setSettings((prev) => ({
+        ...prev,
+        actualProceedsOverrides: remaining,
+        stashLocalAdjustedAt: finishedAt,
+      }));
+      void pricecheckService.updateSettings(nextSettings).catch(() => {
+        // Ignore persistence errors outside Tauri
+      });
+      void stashScannerService.commitConfirmedTrades(
+        doneOnly,
+        pricecheckService.getActiveRates() ?? null,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return stashScannerService.subscribeFullScanComplete((finishedAt) => {
+      const current = settingsRef.current;
+      const cleanedOverrides: ActualProceedsOverridesMap = {};
+      for (const [k, v] of Object.entries(current.actualProceedsOverrides ?? {})) {
+        if (v.timestamp && v.timestamp > finishedAt) {
+          cleanedOverrides[k] = v;
+        }
+      }
+      const nextSettings: UserSettings = {
+        ...current,
+        actualProceedsOverrides: cleanedOverrides,
+      };
+      delete nextSettings.stashLocalAdjustedAt;
+      setSettings(nextSettings);
+      void pricecheckService.updateSettings(nextSettings).catch(() => {
+        // Ignore persistence errors outside Tauri
+      });
+    });
+  }, []);
+  const liveOrderbookRef = useRef<ParsedExchangeOrderbook | null>(null);
+  const optimizerLiveContextRef = useRef<OptimizerLiveOffersContext | null>(null);
+  useEffect(() => {
+    liveOrderbookRef.current = liveOrderbook;
+  }, [liveOrderbook]);
+  useEffect(() => {
+    optimizerLiveContextRef.current = optimizerLiveContext;
+  }, [optimizerLiveContext]);
   const [failedOcrDebug, setFailedOcrDebug] = useState<CursorOcrPayload | null>(null);
   const [showFailedOcrDebug, setShowFailedOcrDebug] = useState(false);
   const [copiedFailedOcrFlash, setCopiedFailedOcrFlash] = useState(false);
@@ -348,11 +491,11 @@ export function App() {
   const bodyInnerRef = useRef<HTMLDivElement | null>(null);
   const footerWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Apply UI scale, font style theme, and locale synchronization across services & Rust tray
+  // Apply UI scale, Fontin theme, and locale synchronization across services & Rust tray
   useEffect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(settings.uiScale));
-    document.documentElement.setAttribute('data-font-style', settings.fontStyle);
-  }, [settings.fontStyle, settings.uiScale]);
+    document.documentElement.setAttribute('data-font-style', 'poe2');
+  }, [settings.uiScale]);
 
   useEffect(() => {
     pricecheckService.setLocale(activeLocale);
@@ -376,6 +519,30 @@ export function App() {
       });
   }, []);
 
+  const handleUpdateOptimizerConfig = useCallback((next: CurrencyOptimizerConfig) => {
+    setSettings((prev) => ({ ...prev, optimizerConfig: next }));
+    void pricecheckService
+      .updateSettings({ ...settingsRef.current, optimizerConfig: next })
+      .then((res) => {
+        if (res.settings.optimizerConfig) {
+          setSettings((prev) => ({ ...prev, optimizerConfig: res.settings.optimizerConfig! }));
+        }
+      })
+      .catch(() => {
+        // Keep optimistic optimizer config in memory
+      });
+  }, []);
+
+  const handleBackFromExchange = useCallback(() => {
+    const target = exchangeBackTarget;
+    setExchangeOpen(false);
+    setExchangeBackTarget('none');
+    if (target === 'optimizer') {
+      setStashSubTab('optimizer');
+      setStashOpen(true);
+    }
+  }, [exchangeBackTarget]);
+
   const syncOutcomeToControls = useCallback(
     (
       result: PricecheckOutcome,
@@ -384,6 +551,19 @@ export function App() {
       presetRows?: FilterRow[],
     ) => {
       setOutcome(result);
+      if (
+        result.ladder.mode === 'trade-search' &&
+        result.estimate?.hasEstimate &&
+        result.estimate.estimatedExalted !== undefined &&
+        !result.searchError
+      ) {
+        void stashScannerService.updateFromTrade2Estimate(
+          result.item,
+          result.estimate.estimatedExalted,
+          result.estimate.confidence.score,
+          result.rates,
+        );
+      }
       setPriceOption(result.searchParams.priceOption);
       setStatus(result.searchParams.status);
       setIndexed(result.searchParams.indexed);
@@ -608,7 +788,10 @@ export function App() {
       setShowFailedOcrDebug(false);
       setSettingsOpen(false);
       setExchangeOpen(false);
+      setStashOpen(false);
       setLiveOrderbook(null);
+      setLiveOrderbookUpdatedAt(null);
+      setOptimizerLiveContext(null);
       setConverterOpen(false);
       setInspectedGroupKey(null);
       setInspectedPinned(false);
@@ -1507,7 +1690,10 @@ export function App() {
       setShowFailedOcrDebug(false);
       setSettingsOpen(false);
       setExchangeOpen(false);
+      setStashOpen(false);
       setLiveOrderbook(null);
+      setLiveOrderbookUpdatedAt(null);
+      setOptimizerLiveContext(null);
       setConverterOpen(false);
       setInspectedGroupKey(null);
       setInspectedPinned(false);
@@ -2058,11 +2244,188 @@ export function App() {
           bodyInner.getBoundingClientRect().height +
           footerWrap.getBoundingClientRect().height;
 
+        const viewMode: 'pricecheck' | 'stash-inventory' | 'stash-optimizer' | 'exchange' | 'settings' =
+          settingsOpen
+            ? 'settings'
+            : stashOpen
+              ? stashSubTab === 'optimizer'
+                ? 'stash-optimizer'
+                : 'stash-inventory'
+              : exchangeOpen
+                ? 'exchange'
+                : 'pricecheck';
+        const prevView = lastSizedViewRef.current;
+        const viewChanged = prevView !== viewMode;
+        lastSizedViewRef.current = viewMode;
+
+        const maxScreenH =
+          typeof window !== 'undefined' && window.screen?.availHeight > 0
+            ? Math.round(window.screen.availHeight * 0.9)
+            : STASH_OPTIMIZER_MAX_HEIGHT;
+        const maxInventoryH =
+          typeof window !== 'undefined' && window.screen?.availHeight > 0
+            ? Math.min(STASH_INVENTORY_MAX_HEIGHT, Math.round(window.screen.availHeight * 0.65))
+            : STASH_INVENTORY_MAX_HEIGHT;
+        const maxOptimizerH =
+          typeof window !== 'undefined' && window.screen?.availHeight > 0
+            ? Math.min(STASH_OPTIMIZER_MAX_HEIGHT, Math.round(window.screen.availHeight * 0.78))
+            : STASH_OPTIMIZER_MAX_HEIGHT;
+        const maxScreenW =
+          typeof window !== 'undefined' && window.screen?.availWidth > 0
+            ? Math.round(window.screen.availWidth * 0.9)
+            : 1200;
+
         const minDrawerHeight =
-          settingsOpen || recombinatorOpen ? 500 : 320;
-        const desiredHeight = Math.ceil(Math.max(contentHeight, minDrawerHeight));
-        const desiredWidth = Math.round(BASE_OVERLAY_WIDTH * settings.uiScale);
-        void resizeOverlayHeight(desiredHeight, desiredWidth, lockedWellRectRef.current);
+          viewMode === 'stash-optimizer'
+            ? 280
+            : viewMode === 'stash-inventory'
+              ? 340
+              : viewMode === 'settings'
+                ? 560
+                : recombinatorOpen
+                  ? 500
+                  : 320;
+        const desiredHeight = Math.round(
+          viewMode === 'stash-optimizer'
+            ? Math.ceil(Math.min(maxOptimizerH, Math.max(contentHeight, minDrawerHeight)))
+            : viewMode === 'stash-inventory'
+              ? Math.ceil(Math.min(maxInventoryH, Math.max(contentHeight, minDrawerHeight)))
+              : viewMode === 'settings'
+                ? Math.ceil(Math.min(SETTINGS_OVERLAY_HEIGHT, Math.min(maxScreenH, Math.max(contentHeight, minDrawerHeight))))
+                : Math.ceil(Math.min(maxScreenH, Math.max(contentHeight, minDrawerHeight))),
+        );
+
+        let desiredWidth: number;
+        if (viewMode === 'stash-optimizer') {
+          desiredWidth = Math.min(
+            maxScreenW,
+            Math.round(STASH_OPTIMIZER_WIDTH * Math.min(settings.uiScale, 1.08)),
+          );
+        } else if (viewMode === 'stash-inventory') {
+          desiredWidth = Math.min(
+            maxScreenW,
+            Math.round(STASH_INVENTORY_WIDTH * Math.min(settings.uiScale, 1.08)),
+          );
+        } else if (viewMode === 'settings') {
+          desiredWidth = Math.min(
+            maxScreenW,
+            Math.round(SETTINGS_OVERLAY_WIDTH * Math.min(settings.uiScale, 1.1)),
+          );
+        } else if (viewMode === 'exchange') {
+          desiredWidth = Math.min(
+            maxScreenW,
+            Math.round(EXCHANGE_OVERLAY_WIDTH * Math.min(settings.uiScale, 1.15)),
+          );
+        } else {
+          desiredWidth = Math.min(
+            maxScreenW,
+            Math.round(BASE_OVERLAY_WIDTH * settings.uiScale),
+          );
+        }
+
+        const wellRectNow = lockedWellRectRef.current;
+        const wellKey = wellRectNow
+          ? `${wellRectNow.left},${wellRectNow.top},${wellRectNow.right},${wellRectNow.bottom}`
+          : '';
+        const sendSizeIfChanged = (h: number, w: number) => {
+          const rh = Math.round(h);
+          const rw = Math.round(w);
+          const prevSent = lastSentResizeRef.current;
+          if (prevSent && prevSent.width === rw && prevSent.height === rh && prevSent.wellKey === wellKey) {
+            return;
+          }
+          lastSentResizeRef.current = { width: rw, height: rh, wellKey };
+          void resizeOverlayHeight(rh, rw, wellRectNow);
+        };
+
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const prevSize = lastWindowSizeRef.current;
+        const deltaW = Math.abs(desiredWidth - prevSize.width);
+        const deltaH = Math.abs(desiredHeight - prevSize.height);
+        const shouldAnimate = viewChanged && !prefersReduced && (deltaW >= 12 || deltaH >= 12);
+
+        if (shouldAnimate) {
+          for (const tId of windowTransitionTimersRef.current) {
+            window.clearTimeout(tId);
+          }
+          windowTransitionTimersRef.current = [];
+          if (panelAnimRafRef.current !== null) {
+            cancelAnimationFrame(panelAnimRafRef.current);
+            panelAnimRafRef.current = null;
+          }
+          pendingShrinkRef.current = null;
+
+          const cardEl = shellEl.querySelector('.overlay-card') as HTMLElement | null;
+          const liveRect = cardEl?.getBoundingClientRect();
+          const fromW = liveRect && liveRect.width > 120 ? Math.round(liveRect.width) : Math.max(200, prevSize.width - 8);
+          const fromH = liveRect && liveRect.height > 120 ? Math.round(liveRect.height) : Math.max(200, prevSize.height - 8);
+          const toW = Math.max(200, desiredWidth - 8);
+          const toH = Math.max(200, desiredHeight - 8);
+          const needsShrinkAfter = desiredWidth < prevSize.width || desiredHeight < prevSize.height;
+          const growFirstW = Math.max(prevSize.width, desiredWidth);
+          const growFirstH = Math.max(prevSize.height, desiredHeight);
+
+          // Expand OS window immediately when growing (transparent space stays invisible);
+          // keep OS window large during shrinking until the CSS transition ends.
+          if (growFirstW > prevSize.width || growFirstH > prevSize.height) {
+            sendSizeIfChanged(growFirstH, growFirstW);
+          }
+          if (needsShrinkAfter) {
+            pendingShrinkRef.current = { desiredHeight, desiredWidth };
+          }
+
+          setPanelSizeStyle({
+            width: `${fromW}px`,
+            height: `${fromH}px`,
+            transition: 'none',
+          });
+          setPanelContentFade(true);
+
+          panelAnimRafRef.current = requestAnimationFrame(() => {
+            panelAnimRafRef.current = null;
+            setPanelSizeStyle({
+              width: `${toW}px`,
+              height: `${toH}px`,
+              transition:
+                'width 160ms cubic-bezier(0.22, 1, 0.36, 1), height 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+            });
+          });
+
+          const endTimer = window.setTimeout(() => {
+            const target = pendingShrinkRef.current ?? { desiredHeight, desiredWidth };
+            pendingShrinkRef.current = null;
+            if (needsShrinkAfter) {
+              sendSizeIfChanged(target.desiredHeight, target.desiredWidth ?? desiredWidth);
+            }
+            lastWindowSizeRef.current = {
+              width: target.desiredWidth ?? desiredWidth,
+              height: target.desiredHeight,
+            };
+            setPanelSizeStyle(undefined);
+            setPanelContentFade(false);
+          }, 175);
+          windowTransitionTimersRef.current.push(endTimer);
+        } else if (pendingShrinkRef.current) {
+          pendingShrinkRef.current = { desiredHeight, desiredWidth };
+        } else {
+          if (viewChanged) {
+            for (const tId of windowTransitionTimersRef.current) {
+              window.clearTimeout(tId);
+            }
+            windowTransitionTimersRef.current = [];
+            if (panelAnimRafRef.current !== null) {
+              cancelAnimationFrame(panelAnimRafRef.current);
+              panelAnimRafRef.current = null;
+            }
+            setPanelSizeStyle(undefined);
+            setPanelContentFade(false);
+          }
+          lastWindowSizeRef.current = { width: desiredWidth, height: desiredHeight };
+          sendSizeIfChanged(desiredHeight, desiredWidth);
+        }
       });
     };
 
@@ -2072,10 +2435,7 @@ export function App() {
     observer.observe(footerWrap);
     measureAndResize();
 
-    const authStatus: TradeAuthStatus =
-    rateLimit.authStatus ?? (settings.poeSessId ? 'configured' : 'none');
-
-  return () => {
+    return () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
@@ -2084,6 +2444,9 @@ export function App() {
     settingsOpen,
     recombinatorOpen,
     onboardingOpen,
+    stashOpen,
+    stashSubTab,
+    exchangeOpen,
     outcome,
     isPricing,
     errorBanner,
@@ -2106,6 +2469,8 @@ export function App() {
         }
         if (liveOrderbook) {
           setLiveOrderbook(null);
+          setLiveOrderbookUpdatedAt(null);
+          setOptimizerLiveContext(null);
           return;
         }
         if (recombinatorOpen) {
@@ -2177,9 +2542,17 @@ export function App() {
 
     const bind = async () => {
       try {
+        void stashScannerService.attachTauriListeners();
         const unlistenCapture = await listen<ItemCapturedEvent>('item-captured', (event) => {
           if (!active) return;
           const payload = event.payload;
+          if (typeof payload.scanSeq === 'number') {
+            if (payload.scanSeq < lastScanSeqRef.current) {
+              return;
+            }
+            lastScanSeqRef.current = payload.scanSeq;
+          }
+          cancelPendingResizeAnimation();
           setElevation(payload.elevation);
           lastPoeHwndRef.current = payload.capture.poeHwnd;
           lastCursorRef.current = { x: payload.capture.cursorX, y: payload.capture.cursorY };
@@ -2191,6 +2564,13 @@ export function App() {
 
           setOnboardingOpen(false);
           void setOnboardingActive(false);
+          // Alt+E always forces pricecheck view deterministically
+          setRecentsOpen(false);
+          setShortcutsForced(false);
+          setStashOpen(false);
+          setExchangeOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
           if (!settingsRef.current.hasCompletedOnboarding) {
             void pricecheckService.markOnboardingCompleted().then((saved) => {
               setSettings(saved);
@@ -2229,13 +2609,29 @@ export function App() {
                   const parsedBook = await pricecheckService.parseOrderbookFromOcr(payload.ocrCapture);
                   if (!active || requestIdRef.current !== reqId) return;
                   if (parsedBook) {
-                    const ask0 = parsedBook.available[0];
-                    const bid0 = parsedBook.competing[0];
+                    const activeOptCtx = optimizerLiveContextRef.current;
+                    const wasOrderbookOpen = Boolean(liveOrderbookRef.current);
+                    let nextBook = parsedBook;
+                    if (activeOptCtx && wasOrderbookOpen && parsedBook.wantCurrency && parsedBook.haveCurrency) {
+                      const sWant = parsedBook.wantCurrency.id.trim().toLowerCase();
+                      const sHave = parsedBook.haveCurrency.id.trim().toLowerCase();
+                      const cWant = activeOptCtx.wantId.trim().toLowerCase();
+                      const cHave = activeOptCtx.haveId.trim().toLowerCase();
+                      if (sWant === cHave && sHave === cWant) {
+                        // Reversed direction scanned at Ange -> auto-flip to preserve Optimizer orientation
+                        nextBook = reorientOrderbook(parsedBook);
+                      }
+                      setLiveOrderbookUpdatedAt(Date.now());
+                    } else if (!activeOptCtx) {
+                      setLiveOrderbookUpdatedAt(Date.now());
+                    }
+                    const ask0 = nextBook.available[0];
+                    const bid0 = nextBook.competing[0];
                     const liveSpread =
                       ask0 && bid0 && ask0.havePerWant > 0
                         ? Math.max(0, Math.round((((ask0.havePerWant - bid0.havePerWant) / ask0.havePerWant) * 100) * 10) / 10)
                         : null;
-                    pricecheckService.recordLiveSpread(parsedBook, liveSpread);
+                    pricecheckService.recordLiveSpread(nextBook, liveSpread);
                     setLiveSpreadsVersion((v) => v + 1);
                     setConverterOpen(false);
                     setExchangeOpen(false);
@@ -2251,13 +2647,13 @@ export function App() {
                     setSearchPhase('idle');
                     setProvisionalEstimate(null);
                     setSearchReadyInfo(null);
-                    setLiveOrderbook(parsedBook);
+                    setLiveOrderbook(nextBook);
                     setLiveOrderbookOcrDebug(payload.ocrCapture);
                     setFailedOcrDebug(null);
                     setShowFailedOcrDebug(false);
                     setIsPricing(false);
                     const originX = payload.ocrCapture.captureOriginX;
-                    const outer = parsedBook.exchangeOuterBounds;
+                    const outer = nextBook.exchangeOuterBounds;
                     const avoidLeft =
                       originX !== undefined && outer
                         ? Math.round(originX + outer.left)
@@ -2427,19 +2823,62 @@ export function App() {
           setConverterOpen(false);
           setSettingsOpen(false);
           setRecombinatorOpen(false);
+          setStashOpen(false);
           setLiveOrderbook(null);
           setErrorBanner(null);
           setInspectedGroupKey(null);
           setInspectedPinned(false);
           void hideInspectorWindow();
+          setRecentsOpen(false);
+          setShortcutsForced(false);
           setExchangeTab('router');
-          setExchangeCameFromCard(false);
+          setExchangeBackTarget('none');
           setExchangeHaveId('divine');
           setExchangeWantId('exalted');
           setExchangeAmount(1);
           setExchangeOpen(true);
         });
         unlisteners.push(unlistenOpenExchange);
+
+        const unlistenForcePricecheck = await listen('force-view-pricecheck', () => {
+          if (!active) return;
+          cancelPendingResizeAnimation();
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setRecentsOpen(false);
+          setShortcutsForced(false);
+          setStashOpen(false);
+          setExchangeOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
+          setConverterOpen(false);
+        });
+        unlisteners.push(unlistenForcePricecheck);
+
+        const unlistenOpenStash = await listen('open-stash-wealth', () => {
+          if (!active) return;
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setConverterOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
+          setExchangeOpen(false);
+          setLiveOrderbook(null);
+          setErrorBanner(null);
+          setInspectedGroupKey(null);
+          setInspectedPinned(false);
+          void hideInspectorWindow();
+          setRecentsOpen(false);
+          setShortcutsForced(false);
+          setExchangeBackTarget('none');
+          // Rust handles toggle-hide when already visible on 'stash'; always force 'stash' here
+          setStashOpen(true);
+        });
+        unlisteners.push(unlistenOpenStash);
       } catch {
         // Running in plain Vite browser preview without Tauri runtime
       }
@@ -2487,6 +2926,7 @@ export function App() {
       for (const unlisten of unlisteners) {
         unlisten();
       }
+      stashScannerService.detachTauriListeners();
     };
   }, [runPricecheck, runSync]);
 
@@ -2599,19 +3039,41 @@ export function App() {
     return ((pair.highestRatio - pair.lowestRatio) / pair.highestRatio) * 100;
   }, [exchangeSnapshot, liveOrderbook]);
 
-  const orderbookOpen = Boolean(liveOrderbook) && !exchangeOpen;
+  const activeViewKey: 'pricecheck' | 'stash' | 'exchange' | 'settings' = settingsOpen
+    ? 'settings'
+    : stashOpen
+      ? 'stash'
+      : exchangeOpen
+        ? 'exchange'
+        : 'pricecheck';
+  useEffect(() => {
+    void setActiveView(activeViewKey);
+  }, [activeViewKey]);
+
+  const orderbookOpen =
+    Boolean(liveOrderbook) && !exchangeOpen && !stashOpen && !shortcutsForced && !recentsOpen;
   const isHomeMode =
-    !onboardingOpen && !exchangeOpen && !orderbookOpen && !isPricing && !outcome && !errorBanner;
+    !onboardingOpen &&
+    !exchangeOpen &&
+    !stashOpen &&
+    !recentsOpen &&
+    (shortcutsForced || (!orderbookOpen && !isPricing && !outcome && !errorBanner));
   const orderbookSubtitle = liveOrderbook
     ? liveOrderbook.wantCurrency || liveOrderbook.haveCurrency
       ? `${liveOrderbook.wantCurrency?.name ?? '?'} <-> ${liveOrderbook.haveCurrency?.name ?? '?'}`
       : undefined
     : undefined;
-  const frameRaritySlug = exchangeOpen || orderbookOpen || isHomeMode ? 'currency' : cardRaritySlug;
+  const frameRaritySlug =
+    exchangeOpen || stashOpen || orderbookOpen || isHomeMode || recentsOpen
+      ? 'currency'
+      : cardRaritySlug;
   const exchangeTabLabel = t('header.exchangeSubtitleDefault');
-  const exchangeBackLabel = outcome?.item
-    ? outcome.item.name || outcome.item.typeLine
-    : undefined;
+  const exchangeBackLabel =
+    exchangeBackTarget === 'optimizer'
+      ? t('opt.backShort')
+      : exchangeBackTarget === 'card' && outcome?.item
+        ? outcome.item.name || outcome.item.typeLine
+        : undefined;
 
   return (
     <I18nProvider
@@ -2621,6 +3083,7 @@ export function App() {
     <div className="overlay-shell" ref={shellRef}>
       <div
         className={`overlay-card poe-frame-${frameRaritySlug} ${isPinned ? 'overlay-card-pinned' : ''}`}
+        style={panelSizeStyle}
       >
         <div ref={headerWrapRef} className="header-wrap" onMouseDown={handleHeaderMouseDown}>
           <HeaderBar
@@ -2629,9 +3092,13 @@ export function App() {
             showDetailedAffixBar={showDetailedAffixBar}
             isPinned={isPinned}
             settingsOpen={settingsOpen}
+            recentsOpen={recentsOpen}
             exchangeOpen={exchangeOpen}
             exchangeTabLabel={exchangeTabLabel}
             exchangeBackLabel={exchangeBackLabel}
+            stashOpen={stashOpen}
+            stashBackLabel={undefined}
+            stashHotkey={settings.stashHotkey ?? 'Alt+W'}
             orderbookOpen={orderbookOpen}
             orderbookSubtitle={orderbookSubtitle}
             isHomeMode={isHomeMode}
@@ -2644,29 +3111,89 @@ export function App() {
             nextItemName={nextItemName}
             onHistoryPrev={() => handleNavigateHistory(historyIndex - 1)}
             onHistoryNext={() => handleNavigateHistory(historyIndex + 1)}
-            onBackFromExchange={() => setExchangeOpen(false)}
-            onToggleExchange={() => {
+            onBackFromExchange={handleBackFromExchange}
+            onBackFromStash={() => {
+              setRecentsOpen(false);
+              setShortcutsForced(false);
+              setStashOpen(false);
+            }}
+            onSelectRecents={() => {
+              if (recentsOpen && !settingsOpen) {
+                return;
+              }
               setConverterOpen(false);
               setSettingsOpen(false);
               setRecombinatorOpen(false);
+              setStashOpen(false);
+              setExchangeOpen(false);
+              setExchangeBackTarget('none');
+              setShortcutsForced(false);
               setInspectedGroupKey(null);
               setInspectedPinned(false);
               void hideInspectorWindow();
-              setExchangeCameFromCard(false);
+              setRecentsOpen(true);
+            }}
+            onSelectShortcuts={() => {
+              if (isHomeMode && !settingsOpen) {
+                return;
+              }
+              setConverterOpen(false);
+              setSettingsOpen(false);
+              setRecombinatorOpen(false);
+              setStashOpen(false);
+              setExchangeOpen(false);
+              setExchangeBackTarget('none');
+              setRecentsOpen(false);
+              setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              void hideInspectorWindow();
+              setShortcutsForced(true);
+            }}
+            onToggleStash={() => {
+              if (stashOpen && !settingsOpen) {
+                return;
+              }
+              setRecentsOpen(false);
+              setShortcutsForced(false);
+              setConverterOpen(false);
+              setSettingsOpen(false);
+              setRecombinatorOpen(false);
+              setExchangeOpen(false);
+              setExchangeBackTarget('none');
+              setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              void hideInspectorWindow();
               setLiveOrderbook(null);
-              setExchangeOpen((prev) => {
-                if (!prev) {
-                  setExchangeHaveId('divine');
-                  setExchangeWantId('exalted');
-                  setExchangeAmount(1);
-                }
-                return !prev;
-              });
+              setStashOpen(true);
+            }}
+            onToggleExchange={() => {
+              if (exchangeOpen && !settingsOpen) {
+                return;
+              }
+              setRecentsOpen(false);
+              setShortcutsForced(false);
+              setConverterOpen(false);
+              setSettingsOpen(false);
+              setRecombinatorOpen(false);
+              setStashOpen(false);
+              setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              void hideInspectorWindow();
+              setExchangeBackTarget('none');
+              setLiveOrderbook(null);
+              setExchangeHaveId('divine');
+              setExchangeWantId('exalted');
+              setExchangeAmount(1);
+              setExchangeOpen(true);
             }}
             onToggleRecombinator={handleToggleRecombinator}
             onTogglePin={handleTogglePin}
             onToggleSettings={() => {
+              if (settingsOpen) {
+                return;
+              }
               setConverterOpen(false);
+              setExchangeBackTarget('none');
               setInspectedGroupKey(null);
               setInspectedPinned(false);
               void hideInspectorWindow();
@@ -2674,13 +3201,13 @@ export function App() {
               setSettingsOpenAdvanced(false);
               setFocusPoeSessId(false);
               setFocusUpdateSection(false);
-              setSettingsOpen((prev) => !prev);
+              setSettingsOpen(true);
             }}
             onClose={handleClose}
           />
         </div>
 
-        <div className="overlay-body-stage">
+        <div className={`overlay-body-stage ${panelContentFade ? 'overlay-body-fade-in' : ''}`}>
           <main className="overlay-body" ref={bodyElRef}>
             <div className="overlay-body-inner" ref={bodyInnerRef}>
               {showUpdateBanner && (
@@ -2700,67 +3227,10 @@ export function App() {
                 </div>
               )}
 
-              {errorBanner && (
+              {!onboardingOpen && !stashOpen && !exchangeOpen && !settingsOpen && !isHomeMode && errorBanner && (
                 <div className="banner banner-error">
                   <div className="banner-title">{errorBanner.title}</div>
                   <div>{errorBanner.detail}</div>
-                  {errorBanner.kind === 'capture-failed' && (
-                    <div className="error-quick-search-wrap">
-                      <CurrencyQuickSearch
-                        rates={activeRatesForSearch}
-                        staticData={activeStaticData}
-                        placeholder={t('error.captureSearchPlaceholder')}
-                        onSelect={(entry) => void handleSelectCurrencyQuick(entry)}
-                      />
-                      {failedOcrDebug && failedOcrDebug.lines.length > 0 && (() => {
-                        const dump = [
-                          [
-                            `capture: ${Math.round(failedOcrDebug.captureWidth)}x${Math.round(failedOcrDebug.captureHeight)}`,
-                            `origin: (${Math.round(failedOcrDebug.captureOriginX ?? 0)},${Math.round(failedOcrDebug.captureOriginY ?? 0)})`,
-                            `cursorRel: (${Math.round(failedOcrDebug.cursorRelX)},${Math.round(failedOcrDebug.cursorRelY)})`,
-                            `segments: ${failedOcrDebug.lines.length}`,
-                            ...(failedOcrDebug.debugNote ? [`note: ${failedOcrDebug.debugNote}`] : []),
-                          ].join(' | '),
-                          ...failedOcrDebug.lines.map(
-                            (l) =>
-                              `[${Math.round(l.x)},${Math.round(l.y)} ${Math.round(l.width)}x${Math.round(l.height)}] ${l.text}`,
-                          ),
-                        ].join('\n');
-                        return (
-                          <div className="obc-debug-wrap" style={{ marginTop: '0.45rem' }}>
-                            <div className="obc-debug-bar">
-                              <button
-                                type="button"
-                                className="obc-debug-toggle"
-                                onClick={() => setShowFailedOcrDebug((v) => !v)}
-                                aria-expanded={showFailedOcrDebug}
-                              >
-                                {showFailedOcrDebug
-                                  ? t('obc.hideOcrDebug')
-                                  : t('obc.showOcrDebug', { count: failedOcrDebug.lines.length })}
-                              </button>
-                              {showFailedOcrDebug && (
-                                <button
-                                  type="button"
-                                  className="obc-debug-copy"
-                                  onClick={() => {
-                                    void copyTextToClipboard(dump);
-                                    setCopiedFailedOcrFlash(true);
-                                    window.setTimeout(() => setCopiedFailedOcrFlash(false), 1200);
-                                  }}
-                                >
-                                  {copiedFailedOcrFlash ? t('common.copied') : t('common.copy')}
-                                </button>
-                              )}
-                            </div>
-                            {showFailedOcrDebug && (
-                              <pre className="obc-debug-box mono">{dump}</pre>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -2772,11 +3242,35 @@ export function App() {
                 />
               )}
 
-              {!onboardingOpen && !exchangeOpen && !orderbookOpen && isPricing && !outcome && (
+              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !shortcutsForced && isPricing && !outcome && (
                 <div className="loading-panel">
                   <span className="loading-spinner" />
                   <span>{t('footer.analyzingTrade2')}</span>
                 </div>
+              )}
+
+              {!onboardingOpen && recentsOpen && !stashOpen && !exchangeOpen && (
+                <RecentScansCard
+                  entries={history}
+                  activeIndex={historyIndex}
+                  priceHotkey={settings.priceHotkey ?? 'Alt+E'}
+                  staticData={activeStaticData}
+                  onSelectEntry={(idx) => {
+                    setErrorBanner(null);
+                    setLiveOrderbook(null);
+                    setRecentsOpen(false);
+                    setShortcutsForced(false);
+                    if (idx !== historyIndex) {
+                      handleNavigateHistory(idx);
+                    }
+                  }}
+                  onClearHistory={() => {
+                    setHistory([]);
+                    setHistoryIndex(0);
+                    setOutcome(null);
+                    setErrorBanner(null);
+                  }}
+                />
               )}
 
               {isHomeMode && (
@@ -2784,30 +3278,7 @@ export function App() {
                   poe2Running={poe2Running}
                   priceHotkey={settings.priceHotkey ?? 'Alt+E'}
                   exchangeHotkey={settings.exchangeHotkey ?? 'Alt+C'}
-                  onOpenExchange={() => {
-                    setConverterOpen(false);
-                    setSettingsOpen(false);
-                    setRecombinatorOpen(false);
-                    setLiveOrderbook(null);
-                    setErrorBanner(null);
-                    setExchangeTab('router');
-                    setExchangeCameFromCard(false);
-                    setExchangeHaveId('divine');
-                    setExchangeWantId('exalted');
-                    setExchangeAmount(1);
-                    setExchangeOpen(true);
-                  }}
-                  onOpenSettings={() => {
-                    setConverterOpen(false);
-                    setRecombinatorOpen(false);
-                    setInspectedGroupKey(null);
-                    setInspectedPinned(false);
-                    void hideInspectorWindow();
-                    setSettingsOpenAdvanced(false);
-                    setFocusPoeSessId(false);
-                    setFocusUpdateSection(false);
-                    setSettingsOpen(true);
-                  }}
+                  stashHotkey={settings.stashHotkey ?? 'Alt+W'}
                 />
               )}
 
@@ -2820,6 +3291,66 @@ export function App() {
                     ? { hourlySpreadPct: liveOrderbookHourlySpreadPct }
                     : {})}
                   ocrDebug={liveOrderbookOcrDebug}
+                  optimizerContext={optimizerLiveContext}
+                  orderbookUpdatedAt={liveOrderbookUpdatedAt}
+                  onBackToOptimizer={() => {
+                    setLiveOrderbook(null);
+                    setLiveOrderbookOcrDebug(null);
+                    setLiveOrderbookUpdatedAt(null);
+                    setOptimizerLiveContext(null);
+                    setStashSubTab('optimizer');
+                    setStashOpen(true);
+                  }}
+                  onValidateOptimizerProceeds={(rowKey, currency: CurrencyTargetName, amount, meta) => {
+                    const isBlock2 = meta?.block === 2;
+                    handleUpdateActualProceeds({
+                      ...actualProceedsOverrides,
+                      [rowKey]: {
+                        currency,
+                        amount: isBlock2 && meta ? meta.actualSoldQty : amount,
+                        ...(meta ? { actualSoldQty: meta.actualSoldQty } : {}),
+                        actualReceivedQty: amount,
+                        ...(meta
+                          ? {
+                              paidCurrency: meta.paidCurrency,
+                              receivedCurrency: meta.receivedCurrency,
+                            }
+                          : {}),
+                        selectedTier: 'manual',
+                        timestamp: Date.now(),
+                        done: true,
+                      },
+                    });
+                    setLiveOrderbook(null);
+                    setLiveOrderbookOcrDebug(null);
+                    setLiveOrderbookUpdatedAt(null);
+                    setOptimizerLiveContext(null);
+                    setStashSubTab('optimizer');
+                    setStashOpen(true);
+                  }}
+                  onConfirmStrategy={(payload) => {
+                    handleUpdateActualProceeds({
+                      ...actualProceedsOverrides,
+                      [payload.rowKey]: {
+                        currency: payload.targetCurrency,
+                        amount: payload.block === 1 ? payload.actualReceivedQty : payload.actualSoldQty,
+                        actualSoldQty: payload.actualSoldQty,
+                        actualReceivedQty: payload.actualReceivedQty,
+                        receivedCurrency: payload.receivedCurrency,
+                        paidCurrency: payload.paidCurrency,
+                        goldSpent: payload.goldSpent,
+                        selectedTier: payload.selectedTier,
+                        timestamp: payload.timestamp,
+                        done: true,
+                      },
+                    });
+                    setLiveOrderbook(null);
+                    setLiveOrderbookOcrDebug(null);
+                    setLiveOrderbookUpdatedAt(null);
+                    setOptimizerLiveContext(null);
+                    setStashSubTab('optimizer');
+                    setStashOpen(true);
+                  }}
                   onChangePair={(want, have) => {
                     const updated: ParsedExchangeOrderbook = { ...liveOrderbook };
                     if (want) updated.wantCurrency = want;
@@ -2837,12 +3368,15 @@ export function App() {
                     setLiveSpreadsVersion((v) => v + 1);
                   }}
                   onOpenRouter={(haveId, wantId, haveQty) => {
+                    const cameFromOpt = Boolean(optimizerLiveContext);
                     setLiveOrderbook(null);
+                    setLiveOrderbookUpdatedAt(null);
+                    setOptimizerLiveContext(null);
                     setExchangeHaveId(haveId);
                     setExchangeWantId(wantId);
                     setExchangeAmount(haveQty > 0 ? haveQty : 1);
                     setExchangeTab('router');
-                    setExchangeCameFromCard(false);
+                    setExchangeBackTarget(cameFromOpt ? 'optimizer' : 'none');
                     setExchangeOpen(true);
                   }}
                   onInspectWant={(want) => {
@@ -2857,6 +3391,62 @@ export function App() {
                 />
               )}
 
+              {!onboardingOpen && stashOpen && (
+                <StashWealthPanel
+                  rates={activeRatesForSearch ?? null}
+                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
+                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                  accountName={settings.stashAccountName}
+                  onlyUnpriced={settings.stashOnlyUnpriced ?? true}
+                  trashThresholdEx={settings.stashTrashThresholdEx ?? 5}
+                  subTab={stashSubTab}
+                  onSubTabChange={setStashSubTab}
+                  optimizerConfig={settings.optimizerConfig}
+                  actualProceedsOverrides={actualProceedsOverrides}
+                  localAdjustedAt={settings.stashLocalAdjustedAt}
+                  onUpdateActualProceeds={handleUpdateActualProceeds}
+                  onFinishOptimizerSession={handleFinishOptimizerSession}
+                  onUpdateOptimizerConfig={handleUpdateOptimizerConfig}
+                  onOpenLiveOffers={(ctx) => {
+                    const seededBook: ParsedExchangeOrderbook = {
+                      wantCurrency: {
+                        id: ctx.wantId,
+                        name: ctx.wantName,
+                        category: ctx.wantCategory,
+                        confidence: 1,
+                        matchedLine: ctx.wantName,
+                      },
+                      haveCurrency: {
+                        id: ctx.haveId,
+                        name: ctx.haveName,
+                        category: ctx.haveCategory,
+                        confidence: 1,
+                        matchedLine: ctx.haveName,
+                      },
+                      available: [],
+                      competing: [],
+                      panelBounds: { left: 0, right: 0, top: 0, bottom: 0 },
+                      ratioColumnSplitX: 0,
+                      rawAvailableCount: 0,
+                      rawCompetingCount: 0,
+                    };
+                    setOptimizerLiveContext(ctx);
+                    setLiveOrderbookOcrDebug(null);
+                    setLiveOrderbookUpdatedAt(null);
+                    setLiveOrderbook(seededBook);
+                    setStashSubTab('optimizer');
+                    setStashOpen(false);
+                    setExchangeOpen(false);
+                  }}
+                  onOpenSettings={() => {
+                    setSettingsOpenAdvanced(false);
+                    setFocusPoeSessId(false);
+                    setFocusUpdateSection(false);
+                    setSettingsOpen(true);
+                  }}
+                />
+              )}
+
               {!onboardingOpen && exchangeOpen && (
                 <CurrencyExchangePanel
                   rates={activeRatesForSearch ?? null}
@@ -2867,7 +3457,7 @@ export function App() {
                   initialWantId={exchangeWantId}
                   initialAmount={exchangeAmount}
                   liveSpreads={freshLiveSpreads}
-                  cameFromCard={exchangeCameFromCard}
+                  cameFromCard={false}
                   onTabChange={setExchangeTab}
                   onInspectCurrency={(id, name, category) => {
                     void handleSelectCurrencyQuick({
@@ -2877,11 +3467,11 @@ export function App() {
                       valueInExalted: activeRatesForSearch?.ratesInExalted[id] ?? 1,
                     });
                   }}
-                  onBackToCard={() => setExchangeOpen(false)}
+                  onBackToCard={handleBackFromExchange}
                 />
               )}
 
-              {!onboardingOpen && !exchangeOpen && !orderbookOpen && outcome && (
+              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !shortcutsForced && outcome && (
                 <div className="outcome-stack">
                   {outcome.ladder.mode === 'direct-currency' &&
                   outcome.currencyAdvice &&
@@ -2900,7 +3490,7 @@ export function App() {
                           setExchangeWantId(haveId === 'divine' ? 'exalted' : 'divine');
                           setExchangeAmount(stackSize > 0 ? stackSize : 1);
                           setExchangeTab('router');
-                          setExchangeCameFromCard(true);
+                          setExchangeBackTarget('card');
                           setExchangeOpen(true);
                         }}
                       />
@@ -3047,6 +3637,11 @@ export function App() {
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onReopenOnboarding={handleReopenOnboarding}
               onAutostartChange={setAutostartEnabledState}
+              onSwitchToAnonymous={async () => {
+                const res = await pricecheckService.clearSessionCookie();
+                setSettings(res.settings);
+                setRateLimit(res.rateLimit);
+              }}
               onSave={handleSaveSettings}
               onClose={handleCloseSettings}
             />

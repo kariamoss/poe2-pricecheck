@@ -135,7 +135,7 @@ export function InspectorWindowApp() {
   useLayoutEffect(() => {
     if (!payload) return;
     document.documentElement.style.setProperty('--ui-scale', String(payload.uiScale));
-    document.documentElement.setAttribute('data-font-style', payload.fontStyle);
+    document.documentElement.setAttribute('data-font-style', 'poe2');
 
     const rafId = requestAnimationFrame(() => {
       const el = shellRef.current;

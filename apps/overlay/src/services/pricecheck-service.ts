@@ -7,6 +7,7 @@ import {
   TradeClient,
   TradeClientError,
   TradeDataLoader,
+  UniquePricesLoader,
   analyzeCurrencyItem,
   buildRecombinatorTradeQueryOptions,
   buildTradeQuery,
@@ -55,12 +56,14 @@ import {
   type SerializedRateLimitState,
   type TradeAuthStatus,
   type TradeDataBundle,
+  type TradeHttpDebugEntry,
   type TradeIndexedOption,
   type TradeLeague,
   type TradePriceOption,
   type TradeRarityOption,
   type TradeSearchReadyInfo,
   type TradeSearchStatus,
+  type UniquePricesSnapshot,
   type WellOfSoulsEvaluation,
   type WellOfSoulsOption,
 } from '@poe2-pricecheck/core';
@@ -331,8 +334,13 @@ const LIVE_SPREAD_TTL_MS = 3 * 60 * 1000;
 export class OverlayPricecheckService {
   private readonly transport = new TauriHttpTransport();
   private readonly cache = new TauriCacheStorage();
-  private readonly rateLimiter = new RateLimitGuard();
+  private readonly rateLimiter = new RateLimitGuard({
+    onResponseRecorded: () => {
+      void this.persistRateLimitState();
+    },
+  });
   private readonly tradeLoader: TradeDataLoader;
+  private readonly uniquePricesLoader: UniquePricesLoader;
   private readonly exchangeClient: CurrencyExchangeClient;
   private tradeClient: TradeClient;
 
@@ -350,6 +358,7 @@ export class OverlayPricecheckService {
   private remoteMetaLoaded = false;
   private metaWeightsListeners = new Set<(weights: MetaWeights) => void>();
   private exchangeSnapshotListeners = new Set<(snap: CurrencyExchangeSnapshot | null) => void>();
+  private manualActivityListeners = new Set<() => void>();
   private locale: CoreLocale = 'en';
 
   setLocale(locale: CoreLocale): void {
@@ -366,12 +375,32 @@ export class OverlayPricecheckService {
       cache: this.cache,
       rateLimiter: this.rateLimiter,
     });
+    this.uniquePricesLoader = new UniquePricesLoader({
+      transport: this.transport,
+      cache: this.cache,
+    });
     this.exchangeClient = new CurrencyExchangeClient({
       transport: this.transport,
       cache: this.cache,
       onDiagnostic: (msg) => console.warn(msg),
+      onHttpDebugLog: (entry) => this.appendTradeDebugLog(entry),
     });
     this.tradeClient = this.createTradeClient(undefined);
+  }
+
+  private appendTradeDebugLog(entry: TradeHttpDebugEntry): void {
+    if (
+      typeof window !== 'undefined' &&
+      '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
+    ) {
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) =>
+          invoke('trade_log_append', { line: JSON.stringify(entry) }),
+        )
+        .catch(() => {
+          // Non-fatal diagnostic log failure
+        });
+    }
   }
 
   private createTradeClient(sessionCookie: string | undefined): TradeClient {
@@ -379,11 +408,41 @@ export class OverlayPricecheckService {
     const opts: ConstructorParameters<typeof TradeClient>[0] = {
       transport: this.transport,
       rateLimiter: this.rateLimiter,
+      onAuthExpired: ({ status, endpoint, message, headersSummary, bodyExcerpt }) => {
+        console.warn(
+          `[Trade2 Auth] POESESSID marked expired (HTTP ${status} on ${endpoint}: ${message})` +
+            (headersSummary ? ` [${headersSummary}]` : '') +
+            (bodyExcerpt ? ` body="${bodyExcerpt}"` : '') +
+            ' — falling back to anonymous mode.',
+        );
+      },
+      onSearchDiagnostic: (d) => {
+        const acct = d.rateLimitAccountState
+          ? ` acct=${d.rateLimitAccount ?? '-'} state=${d.rateLimitAccountState}`
+          : '';
+        console.info(
+          `[Trade2 /search] mode=${d.mode} status=${d.status} ip=${d.rateLimitIp} state=${d.rateLimitIpState}${acct} total=${d.totalHits ?? '-'} waitMs=${d.waitMs}`,
+        );
+      },
+      onHttpDebugLog: (entry) => this.appendTradeDebugLog(entry),
     };
     if (cleanSess) {
       opts.sessionCookie = cleanSess;
     }
     return new TradeClient(opts);
+  }
+
+  async clearSessionCookie(): Promise<{ settings: UserSettings; rateLimit: RateLimitSnapshot }> {
+    await this.ensureSettingsLoaded();
+    const next: UserSettings = { ...this.settings };
+    delete next.poeSessId;
+    const saved = await saveUserSettings(this.cache, next);
+    this.settings = saved;
+    this.tradeClient = this.createTradeClient(undefined);
+    return {
+      settings: saved,
+      rateLimit: this.getRateLimitSnapshot(),
+    };
   }
 
   getAuthStatus(): TradeAuthStatus {
@@ -422,6 +481,58 @@ export class OverlayPricecheckService {
     this.exchangeSnapshotListeners.add(listener);
     return () => {
       this.exchangeSnapshotListeners.delete(listener);
+    };
+  }
+
+  subscribeManualActivity(listener: () => void): () => void {
+    this.manualActivityListeners.add(listener);
+    return () => {
+      this.manualActivityListeners.delete(listener);
+    };
+  }
+
+  notifyManualActivity(): void {
+    for (const listener of this.manualActivityListeners) {
+      listener();
+    }
+  }
+
+  async ensureSharedStashResources(): Promise<{
+    tradeClient: TradeClient;
+    rateLimiter: RateLimitGuard;
+    statMatcher: StatMatcher;
+    tradeData: TradeDataBundle;
+    rates: CurrencyRatesSnapshot;
+    uniquePrices: UniquePricesSnapshot;
+    league: string;
+    settings: UserSettings;
+    metaWeights: MetaWeights;
+    locale: CoreLocale;
+    persistRateLimit: () => Promise<void>;
+  }> {
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      await this.initialize(false);
+    }
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      throw new Error(
+        this.locale === 'fr'
+          ? 'Les caches Trade2 ne sont pas encore initialisés.'
+          : 'Trade2 caches are not initialized yet.',
+      );
+    }
+    const uniquePrices = await this.uniquePricesLoader.load(this.activeLeague);
+    return {
+      tradeClient: this.tradeClient,
+      rateLimiter: this.rateLimiter,
+      statMatcher: this.statMatcher,
+      tradeData: this.tradeData,
+      rates: this.rates,
+      uniquePrices,
+      league: this.activeLeague,
+      settings: this.settings,
+      metaWeights: this.getActiveMetaWeights(),
+      locale: this.locale,
+      persistRateLimit: () => this.persistRateLimitState(),
     };
   }
 
@@ -1446,6 +1557,7 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
     params: InteractiveSearchParams = {},
     callbacks?: PricecheckProgressCallbacks,
   ): Promise<PricecheckOutcome> {
+    this.notifyManualActivity();
     const startedAt = performance.now();
     throwIfAborted(callbacks?.signal);
 

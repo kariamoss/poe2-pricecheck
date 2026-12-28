@@ -4,10 +4,13 @@ import {
   BalanceIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloseIcon,
+  HelpCircleIcon,
   PinIcon,
   RecombinatorIcon,
   SettingsIcon,
+  StashIcon,
 } from './Icons.js';
 
 interface HeaderBarProps {
@@ -16,9 +19,13 @@ interface HeaderBarProps {
   showDetailedAffixBar?: boolean | undefined;
   isPinned: boolean;
   settingsOpen: boolean;
+  recentsOpen?: boolean;
   exchangeOpen?: boolean;
   exchangeTabLabel?: string | undefined;
   exchangeBackLabel?: string | undefined;
+  stashOpen?: boolean;
+  stashBackLabel?: string | undefined;
+  stashHotkey?: string | undefined;
   orderbookOpen?: boolean;
   orderbookSubtitle?: string | undefined;
   isHomeMode?: boolean;
@@ -31,8 +38,12 @@ interface HeaderBarProps {
   nextItemName?: string | undefined;
   onHistoryPrev: () => void;
   onHistoryNext: () => void;
+  onSelectRecents?: () => void;
+  onSelectShortcuts?: () => void;
   onToggleExchange?: () => void;
   onBackFromExchange?: () => void;
+  onToggleStash?: () => void;
+  onBackFromStash?: () => void;
   onToggleRecombinator: () => void;
   onTogglePin: () => void;
   onToggleSettings: () => void;
@@ -93,13 +104,17 @@ export function HeaderBar({
   showDetailedAffixBar,
   isPinned,
   settingsOpen,
+  recentsOpen = false,
   exchangeOpen = false,
   exchangeTabLabel,
   exchangeBackLabel,
+  stashOpen = false,
+  stashBackLabel,
+  stashHotkey = 'Alt+W',
   orderbookOpen = false,
   orderbookSubtitle,
   isHomeMode = false,
-  appVersion,
+  appVersion: _appVersion,
   recombinatorOpen,
   recombinatorTarget,
   historyCount,
@@ -108,25 +123,33 @@ export function HeaderBar({
   nextItemName,
   onHistoryPrev,
   onHistoryNext,
+  onSelectRecents,
+  onSelectShortcuts,
   onToggleExchange,
   onBackFromExchange,
+  onToggleStash,
+  onBackFromStash,
   onToggleRecombinator,
   onTogglePin,
   onToggleSettings,
   onClose,
 }: HeaderBarProps) {
   const { t } = useI18n();
-  const isExchangeMode = exchangeOpen || orderbookOpen;
-  const isNeutralHeader = isExchangeMode || isHomeMode;
+  const isExchangeMode = exchangeOpen || orderbookOpen || stashOpen;
+  const isNeutralHeader = isExchangeMode || isHomeMode || recentsOpen;
   const primaryTitle = orderbookOpen
     ? t('header.liveOffersTitle')
-    : exchangeOpen
-      ? t('header.exchangeTitle')
-      : isHomeMode
-        ? t('header.appTitle')
-        : item
-          ? item.name || item.typeLine
-          : t('header.appTitle');
+    : stashOpen
+      ? t('header.stashTitle')
+      : exchangeOpen
+        ? t('header.exchangeTitle')
+        : recentsOpen
+          ? t('header.recentsTitle').toUpperCase()
+          : isHomeMode
+            ? t('header.appTitle')
+            : item
+              ? item.name || item.typeLine
+              : t('header.appTitle');
   const showBaseInSubtitle = !isNeutralHeader && Boolean(item?.name && item.typeLine);
   const raritySlug = isNeutralHeader ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
 
@@ -170,32 +193,46 @@ export function HeaderBar({
             title={
               orderbookOpen
                 ? t('header.liveOffersTooltip')
-                : exchangeOpen
-                  ? t('header.exchangeTooltip')
-                  : isHomeMode
-                    ? t('header.appTooltip')
-                    : item?.name
-                      ? `${item.name} — ${item.typeLine}`
-                      : primaryTitle
+                : stashOpen
+                  ? t('header.stashTitle')
+                  : exchangeOpen
+                    ? t('header.exchangeTooltip')
+                    : recentsOpen
+                      ? t('header.recentsTitle')
+                      : isHomeMode
+                        ? t('header.appTooltip')
+                        : item?.name
+                          ? `${item.name} — ${item.typeLine}`
+                          : primaryTitle
             }
             data-tauri-drag-region
           >
             {primaryTitle}
           </h1>
         </div>
-        {isHomeMode && !isExchangeMode ? (
-          appVersion ? (
-            <div className="header-sub-row" data-tauri-drag-region>
-              <span className="item-subtitle-text mono" data-tauri-drag-region>
-                v{appVersion}
-              </span>
-            </div>
-          ) : null
-        ) : orderbookOpen ? (
+        {(isHomeMode || recentsOpen) && !isExchangeMode ? null : orderbookOpen ? (
           <div className="header-sub-row" data-tauri-drag-region>
             <span className="item-subtitle-text" data-tauri-drag-region>
               {orderbookSubtitle ?? 'Currency Exchange'}
             </span>
+          </div>
+        ) : stashOpen ? (
+          <div className="header-sub-row" data-tauri-drag-region>
+            {stashBackLabel && onBackFromStash ? (
+              <button
+                type="button"
+                className="header-back-btn"
+                onClick={onBackFromStash}
+                title={t('header.backTo', { label: stashBackLabel })}
+              >
+                <ChevronLeftIcon size={11} />
+                <span>{t('header.backTo', { label: stashBackLabel })}</span>
+              </button>
+            ) : (
+              <span className="item-subtitle-text" data-tauri-drag-region>
+                {t('header.stashSubtitle', { hotkey: stashHotkey })}
+              </span>
+            )}
           </div>
         ) : exchangeOpen ? (
           <div className="header-sub-row" data-tauri-drag-region>
@@ -306,18 +343,43 @@ export function HeaderBar({
             <RecombinatorIcon size={14} />
           </button>
         )}
+        {onSelectRecents && (
+          <button
+            type="button"
+            className={`icon-btn icon-btn-tab ${recentsOpen && !settingsOpen ? 'icon-btn-active icon-btn-tab-active' : ''}`}
+            onClick={onSelectRecents}
+            title={t('header.recentsTitle')}
+            aria-pressed={recentsOpen && !settingsOpen}
+            aria-label={t('header.recentsAria')}
+          >
+            <ClockIcon size={14} />
+          </button>
+        )}
+        {onToggleStash && (
+          <button
+            type="button"
+            className={`icon-btn icon-btn-tab ${stashOpen && !settingsOpen ? 'icon-btn-active icon-btn-tab-active' : ''}`}
+            onClick={onToggleStash}
+            title={t('header.stashTooltip', { hotkey: stashHotkey })}
+            aria-pressed={stashOpen && !settingsOpen}
+            aria-label={t('header.stashAria')}
+          >
+            <StashIcon size={14} />
+          </button>
+        )}
         {onToggleExchange && (
           <button
             type="button"
-            className={`icon-btn ${exchangeOpen ? 'icon-btn-active' : ''}`}
+            className={`icon-btn icon-btn-tab ${exchangeOpen && !settingsOpen ? 'icon-btn-active icon-btn-tab-active' : ''}`}
             onClick={onToggleExchange}
             title="Currency Exchange (Alt+C)"
-            aria-pressed={exchangeOpen}
+            aria-pressed={exchangeOpen && !settingsOpen}
             aria-label={t('header.exchangeAria')}
           >
             <BalanceIcon size={14} />
           </button>
         )}
+        <span className="header-actions-sep" aria-hidden="true" />
         <button
           type="button"
           className={`icon-btn ${isPinned ? 'icon-btn-active' : ''}`}
@@ -328,9 +390,21 @@ export function HeaderBar({
         >
           <PinIcon size={14} />
         </button>
+        {onSelectShortcuts && (
+          <button
+            type="button"
+            className={`icon-btn icon-btn-tab ${isHomeMode && !settingsOpen ? 'icon-btn-active icon-btn-tab-active' : ''}`}
+            onClick={onSelectShortcuts}
+            title={t('header.shortcutsTitle')}
+            aria-pressed={isHomeMode && !settingsOpen}
+            aria-label={t('header.shortcutsAria')}
+          >
+            <HelpCircleIcon size={14} />
+          </button>
+        )}
         <button
           type="button"
-          className={`icon-btn ${settingsOpen ? 'icon-btn-active' : ''}`}
+          className={`icon-btn icon-btn-tab ${settingsOpen ? 'icon-btn-active icon-btn-tab-active' : ''}`}
           onClick={onToggleSettings}
           title={t('header.settingsTitle')}
           aria-pressed={settingsOpen}

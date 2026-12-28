@@ -261,4 +261,54 @@ describe('user-settings MetaWeights & remote URL validation', () => {
       league: 'Standard',
     });
   });
+
+  it('defaults and sanitizes optimizerConfig without breaking legacy settings', () => {
+    const legacy = mergeWithDefaults({ league: 'Standard' });
+    expect(legacy.optimizerConfig).toEqual({
+      profile: 'light-farm',
+      minTradeExalted: 15,
+      holdRisingThresholdPct: 5,
+      divineTargetPct: 50,
+      configVersion: 2,
+      reserveOverrides: {},
+      ignoredItems: [],
+    });
+
+    // Legacy unversioned default holdRisingThresholdPct=15 migrates once to 5
+    const migratedOldDefault = mergeWithDefaults({
+      optimizerConfig: {
+        profile: 'light-farm',
+        minTradeExalted: 15,
+        holdRisingThresholdPct: 15,
+        divineTargetPct: 50,
+      },
+    });
+    expect(migratedOldDefault.optimizerConfig?.holdRisingThresholdPct).toBe(5);
+    expect(migratedOldDefault.optimizerConfig?.configVersion).toBe(2);
+
+    const custom = mergeWithDefaults({
+      optimizerConfig: {
+        profile: 'active-craft',
+        minTradeExalted: 25,
+        holdRisingThresholdPct: 20,
+        divineTargetPct: 60,
+        reserveOverrides: {
+          "Armourer's Scrap": 40,
+          'Divine Orb': 0,
+        },
+        ignoredItems: ['Iron Rune', 'iron rune', 'Divine Orb'],
+      },
+    });
+    expect(custom.optimizerConfig).toEqual({
+      profile: 'active-craft',
+      minTradeExalted: 25,
+      holdRisingThresholdPct: 20,
+      divineTargetPct: 60,
+      configVersion: 2,
+      reserveOverrides: {
+        'armourers scrap': 40,
+      },
+      ignoredItems: ['iron rune'],
+    });
+  });
 });

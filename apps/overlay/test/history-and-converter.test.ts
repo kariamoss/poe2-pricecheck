@@ -111,21 +111,16 @@ function makeHistoryEntry(id: string, name?: string): ItemHistoryEntry {
   };
 }
 
-describe('Overlay item history (circular 5-item buffer)', () => {
-  it('caps history at 5 entries in most-recent-first order', () => {
+describe('Overlay item history (circular 15-item buffer)', () => {
+  it('caps history at MAX_ITEM_HISTORY entries in most-recent-first order', () => {
     let history: ItemHistoryEntry[] = [];
-    for (const id of ['1', '2', '3', '4', '5', '6']) {
-      history = upsertItemHistory(history, makeHistoryEntry(id, `Item ${id}`));
+    for (let i = 1; i <= MAX_ITEM_HISTORY + 1; i++) {
+      history = upsertItemHistory(history, makeHistoryEntry(String(i), `Item ${i}`));
     }
 
     expect(history).toHaveLength(MAX_ITEM_HISTORY);
-    expect(history.map((e) => e.rawText)).toEqual([
-      'RAW_6',
-      'RAW_5',
-      'RAW_4',
-      'RAW_3',
-      'RAW_2',
-    ]);
+    expect(history[0]?.rawText).toBe(`RAW_${MAX_ITEM_HISTORY + 1}`);
+    expect(history[MAX_ITEM_HISTORY - 1]?.rawText).toBe('RAW_2');
   });
 
   it('deduplicates by exact rawText and moves the updated entry to head', () => {

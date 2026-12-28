@@ -29,8 +29,12 @@ interface CurrencyExchangePanelProps {
   initialAmount?: number;
   /** Opportunistic live orderbook spreads observed during this session (TTL 3 min) */
   liveSpreads?: readonly ObservedLiveSpread[];
-  /** True when opened from a CurrencyCard so we display the `<- Fiche` return button */
+  /** True when opened from a CurrencyCard or Optimizer so we display the return button */
   cameFromCard?: boolean;
+  /** Optional custom label for the return button (defaults to Card) */
+  backButtonLabel?: string | undefined;
+  /** Optional custom tooltip for the return button */
+  backButtonTitle?: string | undefined;
   onTabChange?: (tab: ExchangePanelTab) => void;
   onInspectCurrency: (id: string, name: string, category: string) => void;
   onBackToCard?: () => void;
@@ -385,6 +389,8 @@ export function CurrencyExchangePanel({
   initialAmount = 1,
   liveSpreads = [],
   cameFromCard = false,
+  backButtonLabel,
+  backButtonTitle,
   onTabChange,
   onInspectCurrency,
   onBackToCard,
@@ -577,10 +583,10 @@ export function CurrencyExchangePanel({
             type="button"
             className="cep-back-btn"
             onClick={onBackToCard}
-            title={t('cep.backBtnTitle')}
+            title={backButtonTitle ?? t('cep.backBtnTitle')}
           >
             <ChevronLeftIcon size={12} />
-            <span>{t('cep.backBtn')}</span>
+            <span>{backButtonLabel ?? t('cep.backBtn')}</span>
           </button>
         )}
       </div>
@@ -591,11 +597,11 @@ export function CurrencyExchangePanel({
         <div className="cep-body">
           <div className="cep-router-inputs">
             <CurrencyAutocomplete
-              label={t('cep.iHave')}
-              valueId={haveId}
+              label={t('cep.iWant')}
+              valueId={wantId}
               rates={rates}
               staticData={staticData}
-              onSelect={handleSelectHave}
+              onSelect={handleSelectWant}
             />
             <button
               type="button"
@@ -607,17 +613,19 @@ export function CurrencyExchangePanel({
               <SwapIcon size={13} />
             </button>
             <CurrencyAutocomplete
-              label={t('cep.iWant')}
-              valueId={wantId}
+              label={t('cep.iHave')}
+              valueId={haveId}
               rates={rates}
               staticData={staticData}
-              onSelect={handleSelectWant}
+              onSelect={handleSelectHave}
             />
           </div>
 
           <div className="cep-quick-row">
             <div className="cep-qty-wrap">
-              <span className="cep-qty-label">{t('common.qty')}</span>
+              <span className="cep-qty-label">
+                {t('common.qty')} ({shortCurrencyUnitLabel(haveId, rates)})
+              </span>
               <input
                 type="text"
                 inputMode="decimal"

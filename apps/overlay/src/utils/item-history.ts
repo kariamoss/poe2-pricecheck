@@ -18,7 +18,7 @@ import type {
   TolerancePresetKind,
 } from './filter-state.js';
 
-export const MAX_ITEM_HISTORY = 5;
+export const MAX_ITEM_HISTORY = 15;
 
 export interface WellOfSoulsUiState {
   scanning: boolean;
@@ -52,6 +52,7 @@ export interface ItemHistoryEntry {
   activeFuzzyPct: number;
   isDirty: boolean;
   errorBanner: { title: string; detail: string } | null;
+  scannedAt?: number;
   wellOfSouls?: WellOfSoulsUiState | null;
   ritual?: RitualUiState | null;
 }
@@ -112,6 +113,7 @@ export function upsertItemHistory(
   const normalizedEntry: ItemHistoryEntry = {
     ...entry,
     fingerprint: entryFp,
+    scannedAt: entry.scannedAt ?? Date.now(),
   };
   const withoutDuplicate = history.filter(
     (item) =>

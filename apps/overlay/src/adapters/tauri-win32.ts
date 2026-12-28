@@ -60,6 +60,7 @@ export interface ItemCapturedEvent {
   source: 'hotkey' | 'tray' | string;
   capture: CaptureItemResult;
   elevation: ElevationStatus;
+  scanSeq?: number;
   ocrText?: string;
   ocrCapture?: CursorOcrPayload;
 }
@@ -147,6 +148,16 @@ export async function setPinned(pinned: boolean): Promise<void> {
 export async function setOnboardingActive(active: boolean): Promise<void> {
   try {
     await invoke<void>('set_onboarding_active', { active });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function setActiveView(
+  view: 'pricecheck' | 'stash' | 'exchange' | 'settings',
+): Promise<void> {
+  try {
+    await invoke<void>('set_active_view', { view });
   } catch {
     // Ignore outside Tauri runtime
   }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
   sanitizePoeSessId,
   type MetaWeights,
@@ -18,7 +19,6 @@ import {
 } from '../update-service.js';
 import {
   parseMetaWeightsJson,
-  type FontStylePreset,
   type FuzzyPresetPct,
   type UiScalePreset,
   type UserSettings,
@@ -51,6 +51,7 @@ interface SettingsDrawerProps {
   onOpenReleaseUrl: (url: string) => void;
   onReopenOnboarding: () => void;
   onAutostartChange: (enabled: boolean) => void;
+  onSwitchToAnonymous?: () => Promise<void>;
   onSave: (next: UserSettings) => Promise<void>;
   onClose: () => void;
 }
@@ -107,6 +108,7 @@ export function SettingsDrawer({
   onOpenReleaseUrl,
   onReopenOnboarding,
   onAutostartChange,
+  onSwitchToAnonymous,
   onSave,
   onClose,
 }: SettingsDrawerProps) {
@@ -119,7 +121,6 @@ export function SettingsDrawer({
   const [defaultIndexed, setDefaultIndexed] = useState<TradeIndexedOption>(settings.defaultIndexed);
   const [defaultFuzzyPct, setDefaultFuzzyPct] = useState<FuzzyPresetPct>(settings.defaultFuzzyPct);
   const [uiScale, setUiScale] = useState<UiScalePreset>(settings.uiScale);
-  const [fontStyle, setFontStyle] = useState<FontStylePreset>(settings.fontStyle);
   const [autoEstimateWellChoice1, setAutoEstimateWellChoice1] = useState<boolean>(
     settings.autoEstimateWellChoice1,
   );
@@ -130,8 +131,25 @@ export function SettingsDrawer({
     settings.showDetailedAffixBar,
   );
   const [ocrDebug, setOcrDebug] = useState<boolean>(settings.ocrDebug ?? false);
+  const [stashAccountName, setStashAccountName] = useState<string>(
+    settings.stashAccountName ?? '',
+  );
+  const [stashOnlyUnpriced, setStashOnlyUnpriced] = useState<boolean>(
+    settings.stashOnlyUnpriced ?? true,
+  );
+  const [stashTrashThresholdEx, setStashTrashThresholdEx] = useState<string>(
+    String(settings.stashTrashThresholdEx ?? 5),
+  );
+  const [stashHotkey, setStashHotkey] = useState<string>(settings.stashHotkey ?? 'Alt+W');
   const [autostart, setAutostart] = useState<boolean>(initialAutostartEnabled);
   const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'stash'>(() =>
+    focusUpdateSection
+      ? 'general'
+      : initialOpenAdvanced || focusPoeSessId
+        ? 'stash'
+        : 'general',
+  );
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(initialOpenAdvanced);
   const [poeSessId, setPoeSessId] = useState<string>(settings.poeSessId ?? '');
   const [customWeights, setCustomWeights] = useState<MetaWeights | undefined>(
@@ -152,10 +170,11 @@ export function SettingsDrawer({
   const updateSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (initialOpenAdvanced) {
+    if (initialOpenAdvanced || focusPoeSessId) {
+      setActiveTab('stash');
       setAdvancedOpen(true);
     }
-  }, [initialOpenAdvanced]);
+  }, [focusPoeSessId, initialOpenAdvanced]);
 
   useEffect(() => {
     if (!focusPoeSessId || !advancedOpen) {
@@ -176,6 +195,7 @@ export function SettingsDrawer({
     if (!focusUpdateSection) {
       return;
     }
+    setActiveTab('general');
     const rafId = requestAnimationFrame(() => {
       updateSectionRef.current?.scrollIntoView({ block: 'nearest' });
     });
@@ -269,14 +289,28 @@ export function SettingsDrawer({
       defaultIndexed,
       defaultFuzzyPct,
       uiScale,
-      fontStyle,
+      fontStyle: 'poe2',
       autoEstimateWellChoice1,
       ritualPatientDevotion,
       showDetailedAffixBar,
       ocrDebug,
       hasCompletedOnboarding: settings.hasCompletedOnboarding,
       launchWithWindows: autostart,
+      stashOnlyUnpriced,
     };
+    const trimmedStashAccount = stashAccountName.trim();
+    if (trimmedStashAccount) {
+      next.stashAccountName = trimmedStashAccount;
+    } else {
+      delete next.stashAccountName;
+    }
+    delete next.stashTabName;
+    const parsedThreshold = Number(stashTrashThresholdEx.replace(',', '.'));
+    next.stashTrashThresholdEx =
+      Number.isFinite(parsedThreshold) && parsedThreshold >= 0
+        ? Math.round(parsedThreshold * 100) / 100
+        : 5;
+    next.stashHotkey = stashHotkey.trim() || 'Alt+W';
     if (league.trim()) {
       next.league = league.trim();
     } else {
@@ -373,8 +407,40 @@ export function SettingsDrawer({
           </button>
         </div>
 
+        <div className="settings-tabs" role="tablist" aria-label={t('settings.title')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'general'}
+            className={`settings-tab ${activeTab === 'general' ? 'settings-tab-active' : ''}`}
+            onClick={() => setActiveTab('general')}
+          >
+            {t('settings.tabGeneral')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pricing'}
+            className={`settings-tab ${activeTab === 'pricing' ? 'settings-tab-active' : ''}`}
+            onClick={() => setActiveTab('pricing')}
+          >
+            {t('settings.tabPricing')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'stash'}
+            className={`settings-tab ${activeTab === 'stash' ? 'settings-tab-active' : ''}`}
+            onClick={() => setActiveTab('stash')}
+          >
+            {t('settings.tabStash')}
+          </button>
+        </div>
+
         <div className="settings-body">
           <div className="settings-body-content">
+            {activeTab === 'general' && (
+              <>
             <section className="settings-section" aria-labelledby="settings-sec-general">
               <h3 id="settings-sec-general" className="settings-section-title">
                 {t('settings.secGeneral')}
@@ -444,32 +510,6 @@ export function SettingsDrawer({
               </div>
 
               <div className="setting-field">
-                <span className="setting-label">{t('settings.fontLabel')}</span>
-                <div
-                  className="segmented-control segmented-2"
-                  role="group"
-                  aria-label={t('settings.fontLabel')}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={fontStyle === 'poe2'}
-                    className={`seg-btn ${fontStyle === 'poe2' ? 'seg-btn-active' : ''}`}
-                    onClick={() => setFontStyle('poe2')}
-                  >
-                    {t('settings.fontPoe2')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={fontStyle === 'modern'}
-                    className={`seg-btn ${fontStyle === 'modern' ? 'seg-btn-active' : ''}`}
-                    onClick={() => setFontStyle('modern')}
-                  >
-                    {t('settings.fontModern')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="setting-field">
                 <label className="setting-toggle-row" htmlFor="set-windows-autostart">
                   <input
                     id="set-windows-autostart"
@@ -484,298 +524,6 @@ export function SettingsDrawer({
                   <div className="weights-feedback feedback-err">{autostartError}</div>
                 )}
               </div>
-            </section>
-
-            <section className="settings-section" aria-labelledby="settings-sec-pricing">
-              <h3 id="settings-sec-pricing" className="settings-section-title">
-                {t('settings.secPricing')}
-              </h3>
-
-              <div className="setting-grid-2">
-                <div className="setting-field">
-                  <label className="setting-label" htmlFor="set-status">
-                    {t('settings.statusLabel')}
-                  </label>
-                  <select
-                    id="set-status"
-                    className="setting-select"
-                    value={defaultStatus}
-                    onChange={(e) => setDefaultStatus(e.target.value as TradeSearchStatus)}
-                  >
-                    <option value="securable">{t('settings.statusSecurable')}</option>
-                    <option value="online">{t('settings.statusOnline')}</option>
-                    <option value="any">{t('settings.statusAny')}</option>
-                  </select>
-                </div>
-
-                <div className="setting-field">
-                  <label className="setting-label" htmlFor="set-indexed">
-                    {t('settings.indexedLabel')}
-                  </label>
-                  <select
-                    id="set-indexed"
-                    className="setting-select"
-                    value={defaultIndexed}
-                    onChange={(e) => setDefaultIndexed(e.target.value as TradeIndexedOption)}
-                  >
-                    <option value="1day">{t('settings.indexed1d')}</option>
-                    <option value="3days">{t('settings.indexed3d')}</option>
-                    <option value="1week">{t('settings.indexed1w')}</option>
-                    <option value="any">{t('settings.indexedAny')}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="setting-field">
-                <label className="setting-label" htmlFor="set-currency">
-                  {t('settings.currencyLabel')}
-                </label>
-                <select
-                  id="set-currency"
-                  className="setting-select"
-                  value={defaultPriceOption}
-                  onChange={(e) => setDefaultPriceOption(e.target.value as TradePriceOption)}
-                >
-                  <option value="any">{t('settings.currencyAny')}</option>
-                  <option value="exalted_divine">{t('settings.currencyExDiv')}</option>
-                  <option value="exalted">{t('settings.currencyEx')}</option>
-                  <option value="divine">{t('settings.currencyDiv')}</option>
-                  <option value="chaos">{t('settings.currencyChaos')}</option>
-                </select>
-              </div>
-
-              <div className="setting-field">
-                <span className="setting-label">{t('settings.marginLabel')}</span>
-                <div
-                  className="segmented-control segmented-4"
-                  role="group"
-                  aria-label={t('settings.marginLabel')}
-                >
-                  {MARGIN_PRESETS.map((preset) => (
-                    <button
-                      key={preset.pct}
-                      type="button"
-                      aria-pressed={defaultFuzzyPct === preset.pct}
-                      className={`seg-btn ${defaultFuzzyPct === preset.pct ? 'seg-btn-active' : ''}`}
-                      onClick={() => setDefaultFuzzyPct(preset.pct)}
-                    >
-                      {preset.pct === 0 ? t('filter.presetExact') : preset.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="setting-hint">{t('settings.marginHint')}</div>
-              </div>
-            </section>
-
-            <section className="settings-section" aria-labelledby="settings-sec-ingame">
-              <h3 id="settings-sec-ingame" className="settings-section-title">
-                {t('settings.secIngame')}
-              </h3>
-
-              <div className="setting-field">
-                <label className="setting-toggle-row" htmlFor="set-auto-well-choice1">
-                  <input
-                    id="set-auto-well-choice1"
-                    type="checkbox"
-                    checked={autoEstimateWellChoice1}
-                    onChange={(e) => setAutoEstimateWellChoice1(e.target.checked)}
-                  />
-                  <span>{t('settings.autoWellLabel')}</span>
-                </label>
-                <div className="setting-hint">{t('settings.autoWellHint')}</div>
-              </div>
-
-              <div className="setting-field">
-                <label className="setting-toggle-row" htmlFor="set-detailed-affix-bar">
-                  <input
-                    id="set-detailed-affix-bar"
-                    type="checkbox"
-                    checked={showDetailedAffixBar}
-                    onChange={(e) => setShowDetailedAffixBar(e.target.checked)}
-                  />
-                  <span>{t('settings.detailedAffixLabel')}</span>
-                </label>
-                <div className="setting-hint">{t('settings.detailedAffixHint')}</div>
-              </div>
-
-              <div className="setting-field">
-                <label className="setting-toggle-row" htmlFor="set-ritual-patient-devotion">
-                  <input
-                    id="set-ritual-patient-devotion"
-                    type="checkbox"
-                    checked={ritualPatientDevotion}
-                    onChange={(e) => setRitualPatientDevotion(e.target.checked)}
-                  />
-                  <span>{t('settings.ritualPatientLabel')}</span>
-                </label>
-                <div className="setting-hint">{t('settings.ritualPatientHint')}</div>
-              </div>
-            </section>
-
-            <section className="settings-advanced" aria-label={t('settings.advancedToggle')}>
-              <button
-                type="button"
-                className="settings-advanced-toggle"
-                aria-expanded={advancedOpen}
-                aria-controls="settings-advanced-panel"
-                onClick={() => setAdvancedOpen((prev) => !prev)}
-              >
-                <ChevronRightIcon
-                  size={13}
-                  className={`advanced-chevron ${advancedOpen ? 'advanced-chevron-open' : ''}`}
-                />
-                <span>{t('settings.advancedToggle')}</span>
-              </button>
-
-              {advancedOpen && (
-                <div id="settings-advanced-panel" className="settings-advanced-body">
-                  <div className="setting-field">
-                    <div className="setting-label-row">
-                      <label className="setting-label" htmlFor="set-poesessid">
-                        {t('settings.sessionLabel')}
-                      </label>
-                      <span
-                        className={`session-status-badge session-badge-${displayedAuthStatus}`}
-                      >
-                        {t(AUTH_BADGE_KEYS[displayedAuthStatus])}
-                      </span>
-                    </div>
-                    <div className="setting-input-row">
-                      <input
-                        ref={poeSessIdInputRef}
-                        id="set-poesessid"
-                        type="password"
-                        autoComplete="off"
-                        spellCheck={false}
-                        className="setting-input mono"
-                        value={poeSessId}
-                        placeholder={t('settings.sessionPlaceholder')}
-                        onChange={(e) => setPoeSessId(e.target.value)}
-                      />
-                      {poeSessId && (
-                        <button type="button" className="mini-btn" onClick={() => setPoeSessId('')}>
-                          {t('settings.clearBtn')}
-                        </button>
-                      )}
-                    </div>
-                    <div className="setting-hint">{t('settings.sessionHint')}</div>
-                  </div>
-
-                  <div className="setting-field">
-                    <span className="setting-label">{t('settings.metaWeightsLabel')}</span>
-                    <div className="setting-hint">{t('settings.metaWeightsHint')}</div>
-                    <div className="weights-box">
-                      <div className="weights-status-col">
-                        <div className="weights-status">
-                          {customWeights ? (
-                            <span className="weights-active">
-                              {t('settings.weightsLocal')}
-                              <strong>{customWeightsLabel ?? `v${customWeights.version}`}</strong>
-                            </span>
-                          ) : isBundledFallback ? (
-                            <span className="weights-default">
-                              {t('settings.weightsBundled', { league: displayedWeights.league })}
-                            </span>
-                          ) : (
-                            <span className="weights-active">
-                              {t('settings.weightsSynced')}
-                              <strong>{displayedWeights.league}</strong>)
-                            </span>
-                          )}
-                        </div>
-                        <div className="weights-meta-line">
-                          {t('settings.weightsMetaLine', {
-                            league: displayedWeights.league,
-                            date: formatGeneratedAt(
-                              displayedWeights.generatedAt,
-                              locale,
-                              t('settings.weightsBuiltInDate'),
-                            ),
-                          })}
-                        </div>
-                      </div>
-                      <div className="weights-actions">
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept=".json,application/json"
-                          style={{ display: 'none' }}
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) {
-                              handleImportFile(file);
-                            }
-                            e.target.value = '';
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="mini-btn"
-                          onClick={() => fileInputRef.current?.click()}
-                        >
-                          <UploadIcon size={12} />
-                          <span>{t('settings.importJson')}</span>
-                        </button>
-                        {customWeights && (
-                          <button type="button" className="mini-btn" onClick={handleResetWeights}>
-                            {t('settings.resetWeights')}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="remote-weights-row">
-                      <label className="setting-sublabel" htmlFor="set-remote-meta-url">
-                        {t('settings.remoteUrlLabel')}
-                      </label>
-                      <div className="setting-input-row">
-                        <input
-                          id="set-remote-meta-url"
-                          type="url"
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="setting-input mono"
-                          value={remoteMetaUrl}
-                          placeholder="https://raw.githubusercontent.com/.../meta-weights.json"
-                          onChange={(e) => setRemoteMetaUrl(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="mini-btn"
-                          disabled={!remoteMetaUrl.trim() || updatingRemote}
-                          onClick={() => void handleUpdateRemoteWeights()}
-                        >
-                          <RefreshIcon size={12} />
-                          <span>{updatingRemote ? 'Sync...' : t('settings.updateBtn')}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {weightsFeedback && (
-                      <div
-                        className={`weights-feedback ${
-                          weightsFeedback.tone === 'err' ? 'feedback-err' : 'feedback-ok'
-                        }`}
-                      >
-                        {weightsFeedback.message}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="setting-field">
-                    <label className="setting-toggle-row" htmlFor="set-ocr-debug">
-                      <input
-                        id="set-ocr-debug"
-                        type="checkbox"
-                        checked={ocrDebug}
-                        onChange={(e) => setOcrDebug(e.target.checked)}
-                      />
-                      <span>{t('settings.ocrDebugLabel')}</span>
-                    </label>
-                    <div className="setting-hint">{t('settings.ocrDebugHint')}</div>
-                  </div>
-                </div>
-              )}
             </section>
 
             <section
@@ -906,6 +654,405 @@ export function SettingsDrawer({
                 {t('settings.quickGuide')}
               </button>
             </div>
+              </>
+            )}
+
+            {activeTab === 'pricing' && (
+              <>
+            <section className="settings-section" aria-labelledby="settings-sec-pricing">
+              <h3 id="settings-sec-pricing" className="settings-section-title">
+                {t('settings.secPricing')}
+              </h3>
+
+              <div className="setting-grid-2">
+                <div className="setting-field">
+                  <label className="setting-label" htmlFor="set-status">
+                    {t('settings.statusLabel')}
+                  </label>
+                  <select
+                    id="set-status"
+                    className="setting-select"
+                    value={defaultStatus}
+                    onChange={(e) => setDefaultStatus(e.target.value as TradeSearchStatus)}
+                  >
+                    <option value="securable">{t('settings.statusSecurable')}</option>
+                    <option value="online">{t('settings.statusOnline')}</option>
+                    <option value="any">{t('settings.statusAny')}</option>
+                  </select>
+                </div>
+
+                <div className="setting-field">
+                  <label className="setting-label" htmlFor="set-indexed">
+                    {t('settings.indexedLabel')}
+                  </label>
+                  <select
+                    id="set-indexed"
+                    className="setting-select"
+                    value={defaultIndexed}
+                    onChange={(e) => setDefaultIndexed(e.target.value as TradeIndexedOption)}
+                  >
+                    <option value="1day">{t('settings.indexed1d')}</option>
+                    <option value="3days">{t('settings.indexed3d')}</option>
+                    <option value="1week">{t('settings.indexed1w')}</option>
+                    <option value="any">{t('settings.indexedAny')}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="setting-field">
+                <label className="setting-label" htmlFor="set-currency">
+                  {t('settings.currencyLabel')}
+                </label>
+                <select
+                  id="set-currency"
+                  className="setting-select"
+                  value={defaultPriceOption}
+                  onChange={(e) => setDefaultPriceOption(e.target.value as TradePriceOption)}
+                >
+                  <option value="any">{t('settings.currencyAny')}</option>
+                  <option value="exalted_divine">{t('settings.currencyExDiv')}</option>
+                  <option value="exalted">{t('settings.currencyEx')}</option>
+                  <option value="divine">{t('settings.currencyDiv')}</option>
+                  <option value="chaos">{t('settings.currencyChaos')}</option>
+                </select>
+              </div>
+
+              <div className="setting-field">
+                <span className="setting-label">{t('settings.marginLabel')}</span>
+                <div
+                  className="segmented-control segmented-4"
+                  role="group"
+                  aria-label={t('settings.marginLabel')}
+                >
+                  {MARGIN_PRESETS.map((preset) => (
+                    <button
+                      key={preset.pct}
+                      type="button"
+                      aria-pressed={defaultFuzzyPct === preset.pct}
+                      className={`seg-btn ${defaultFuzzyPct === preset.pct ? 'seg-btn-active' : ''}`}
+                      onClick={() => setDefaultFuzzyPct(preset.pct)}
+                    >
+                      {preset.pct === 0 ? t('filter.presetExact') : preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="setting-hint">{t('settings.marginHint')}</div>
+              </div>
+            </section>
+
+            <section className="settings-section" aria-labelledby="settings-sec-ingame">
+              <h3 id="settings-sec-ingame" className="settings-section-title">
+                {t('settings.secIngame')}
+              </h3>
+
+              <div className="setting-field">
+                <label className="setting-toggle-row" htmlFor="set-auto-well-choice1">
+                  <input
+                    id="set-auto-well-choice1"
+                    type="checkbox"
+                    checked={autoEstimateWellChoice1}
+                    onChange={(e) => setAutoEstimateWellChoice1(e.target.checked)}
+                  />
+                  <span>{t('settings.autoWellLabel')}</span>
+                </label>
+                <div className="setting-hint">{t('settings.autoWellHint')}</div>
+              </div>
+
+              <div className="setting-field">
+                <label className="setting-toggle-row" htmlFor="set-detailed-affix-bar">
+                  <input
+                    id="set-detailed-affix-bar"
+                    type="checkbox"
+                    checked={showDetailedAffixBar}
+                    onChange={(e) => setShowDetailedAffixBar(e.target.checked)}
+                  />
+                  <span>{t('settings.detailedAffixLabel')}</span>
+                </label>
+                <div className="setting-hint">{t('settings.detailedAffixHint')}</div>
+              </div>
+
+              <div className="setting-field">
+                <label className="setting-toggle-row" htmlFor="set-ritual-patient-devotion">
+                  <input
+                    id="set-ritual-patient-devotion"
+                    type="checkbox"
+                    checked={ritualPatientDevotion}
+                    onChange={(e) => setRitualPatientDevotion(e.target.checked)}
+                  />
+                  <span>{t('settings.ritualPatientLabel')}</span>
+                </label>
+                <div className="setting-hint">{t('settings.ritualPatientHint')}</div>
+              </div>
+            </section>
+              </>
+            )}
+
+            {activeTab === 'stash' && (
+              <>
+            <section className="settings-section" aria-labelledby="settings-sec-stash">
+              <h3 id="settings-sec-stash" className="settings-section-title">
+                {t('settings.secStash')}
+              </h3>
+
+              <div className="setting-field">
+                <label className="setting-label" htmlFor="set-stash-account">
+                  {t('settings.stashAccountLabel')}
+                </label>
+                <input
+                  id="set-stash-account"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="setting-input"
+                  value={stashAccountName}
+                  placeholder={t('settings.stashAccountPlaceholder')}
+                  onChange={(e) => setStashAccountName(e.target.value)}
+                />
+              </div>
+
+              <div className="setting-field">
+                <label className="setting-label" htmlFor="set-stash-hotkey">
+                  {t('settings.stashHotkeyLabel')}
+                </label>
+                <input
+                  id="set-stash-hotkey"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="setting-input mono"
+                  value={stashHotkey}
+                  placeholder="Alt+W"
+                  onChange={(e) => setStashHotkey(e.target.value)}
+                />
+                <div className="setting-hint">{t('settings.stashHotkeyHint')}</div>
+              </div>
+
+              <div className="setting-field">
+                <label className="setting-toggle-row" htmlFor="set-stash-only-unpriced">
+                  <input
+                    id="set-stash-only-unpriced"
+                    type="checkbox"
+                    checked={stashOnlyUnpriced}
+                    onChange={(e) => setStashOnlyUnpriced(e.target.checked)}
+                  />
+                  <span>{t('settings.stashOnlyUnpricedLabel')}</span>
+                </label>
+                <div className="setting-hint">{t('settings.stashOnlyUnpricedHint')}</div>
+              </div>
+            </section>
+
+            <section className="settings-advanced" aria-label={t('settings.advancedToggle')}>
+              <button
+                type="button"
+                className="settings-advanced-toggle"
+                aria-expanded={advancedOpen}
+                aria-controls="settings-advanced-panel"
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+              >
+                <ChevronRightIcon
+                  size={13}
+                  className={`advanced-chevron ${advancedOpen ? 'advanced-chevron-open' : ''}`}
+                />
+                <span>{t('settings.advancedToggle')}</span>
+              </button>
+
+              {advancedOpen && (
+                <div id="settings-advanced-panel" className="settings-advanced-body">
+                  <div className="setting-field">
+                    <label className="setting-label" htmlFor="set-stash-threshold">
+                      {t('settings.stashThresholdLabel')}
+                    </label>
+                    <input
+                      id="set-stash-threshold"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      className="setting-input mono"
+                      value={stashTrashThresholdEx}
+                      onChange={(e) => setStashTrashThresholdEx(e.target.value)}
+                    />
+                    <div className="setting-hint">{t('settings.stashThresholdHint')}</div>
+                  </div>
+
+                  <div className="setting-field">
+                    <div className="setting-label-row">
+                      <label className="setting-label" htmlFor="set-poesessid">
+                        {t('settings.sessionLabel')}
+                      </label>
+                      <span
+                        className={`session-status-badge session-badge-${displayedAuthStatus}`}
+                      >
+                        {t(AUTH_BADGE_KEYS[displayedAuthStatus])}
+                      </span>
+                    </div>
+                    <div className="setting-input-row">
+                      <input
+                        ref={poeSessIdInputRef}
+                        id="set-poesessid"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="setting-input mono"
+                        value={poeSessId}
+                        placeholder={t('settings.sessionPlaceholder')}
+                        onChange={(e) => setPoeSessId(e.target.value)}
+                      />
+                      {poeSessId && (
+                        <button type="button" className="mini-btn" onClick={() => setPoeSessId('')}>
+                          {t('settings.clearBtn')}
+                        </button>
+                      )}
+                    </div>
+                    {(displayedAuthStatus === 'expired' || Boolean(settings.poeSessId)) &&
+                      onSwitchToAnonymous && (
+                        <div className="session-anon-row">
+                          <button
+                            type="button"
+                            className="mini-btn"
+                            onClick={() => {
+                              setPoeSessId('');
+                              void onSwitchToAnonymous();
+                            }}
+                          >
+                            {t('settings.switchAnonymousBtn')}
+                          </button>
+                        </div>
+                      )}
+                    <div className="setting-hint">{t('settings.sessionHint')}</div>
+                    <div className="session-anon-row">
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={() => {
+                          void invoke('trade_log_open_dir').catch(() => {
+                            // Ignore outside Tauri runtime
+                          });
+                        }}
+                      >
+                        {t('settings.openLogsBtn')}
+                      </button>
+                    </div>
+                    <div className="setting-hint">{t('settings.openLogsHint')}</div>
+                  </div>
+
+                  <div className="setting-field">
+                    <span className="setting-label">{t('settings.metaWeightsLabel')}</span>
+                    <div className="setting-hint">{t('settings.metaWeightsHint')}</div>
+                    <div className="weights-box">
+                      <div className="weights-status-col">
+                        <div className="weights-status">
+                          {customWeights ? (
+                            <span className="weights-active">
+                              {t('settings.weightsLocal')}
+                              <strong>{customWeightsLabel ?? `v${customWeights.version}`}</strong>
+                            </span>
+                          ) : isBundledFallback ? (
+                            <span className="weights-default">
+                              {t('settings.weightsBundled', { league: displayedWeights.league })}
+                            </span>
+                          ) : (
+                            <span className="weights-active">
+                              {t('settings.weightsSynced')}
+                              <strong>{displayedWeights.league}</strong>)
+                            </span>
+                          )}
+                        </div>
+                        <div className="weights-meta-line">
+                          {t('settings.weightsMetaLine', {
+                            league: displayedWeights.league,
+                            date: formatGeneratedAt(
+                              displayedWeights.generatedAt,
+                              locale,
+                              t('settings.weightsBuiltInDate'),
+                            ),
+                          })}
+                        </div>
+                      </div>
+                      <div className="weights-actions">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              handleImportFile(file);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          <UploadIcon size={12} />
+                          <span>{t('settings.importJson')}</span>
+                        </button>
+                        {customWeights && (
+                          <button type="button" className="mini-btn" onClick={handleResetWeights}>
+                            {t('settings.resetWeights')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="remote-weights-row">
+                      <label className="setting-sublabel" htmlFor="set-remote-meta-url">
+                        {t('settings.remoteUrlLabel')}
+                      </label>
+                      <div className="setting-input-row">
+                        <input
+                          id="set-remote-meta-url"
+                          type="url"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="setting-input mono"
+                          value={remoteMetaUrl}
+                          placeholder="https://raw.githubusercontent.com/.../meta-weights.json"
+                          onChange={(e) => setRemoteMetaUrl(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          disabled={!remoteMetaUrl.trim() || updatingRemote}
+                          onClick={() => void handleUpdateRemoteWeights()}
+                        >
+                          <RefreshIcon size={12} />
+                          <span>{updatingRemote ? 'Sync...' : t('settings.updateBtn')}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {weightsFeedback && (
+                      <div
+                        className={`weights-feedback ${
+                          weightsFeedback.tone === 'err' ? 'feedback-err' : 'feedback-ok'
+                        }`}
+                      >
+                        {weightsFeedback.message}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="setting-field">
+                    <label className="setting-toggle-row" htmlFor="set-ocr-debug">
+                      <input
+                        id="set-ocr-debug"
+                        type="checkbox"
+                        checked={ocrDebug}
+                        onChange={(e) => setOcrDebug(e.target.checked)}
+                      />
+                      <span>{t('settings.ocrDebugLabel')}</span>
+                    </label>
+                    <div className="setting-hint">{t('settings.ocrDebugHint')}</div>
+                  </div>
+                </div>
+              )}
+            </section>
+              </>
+            )}
           </div>
         </div>
 

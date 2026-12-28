@@ -1055,3 +1055,482 @@ npm run dev:overlay
   - `npm run ocr:debug -- <image.png> <live-offers|well-of-souls|ritual>` : rejoue le vrai pipeline Rust/WinRT OCR sur un PNG.
   - `npm run test:trade-smoke` : smoke test live routinier pré-release (~10–12 requêtes max).
   - `npm run test:trade-audit` : audit profond live GGG (`--from-cache`, `--category=<nom>`, `--no-save-cache`).
+
+---
+
+### Stash Scanner — Passe 1 : Scan d'onglet Standard (`12×12`) & file de pricing (Terminée)
+- **Modèle pur & convertisseur Trade2 (`packages/core/src/stash/`)** :
+  - `types.ts` : types extensibles `StashTabType` (`'standard' | 'quad' | 'currency'`), `StashItemEntry`, `CachedItemPrice`, `StashScanSnapshot` (`gridCols: 12`, `gridRows: 12`), `StashScanProgress`, `StashCacheData`, TTL par défaut `24 h` et purge à `7 j`.
+  - `trade-item-adapter.ts` : portage pur TypeScript de `reconstructTrade2ItemText` (depuis `scripts/trade-audit.mjs`, support `explicitMods[].mods[].tier`, `extended.mods`, `extended.hashes`, tags de mods), `convertTrade2FetchToStashEntry` (coordonnées `x/y`, taille `w/h`, `stackSize`, `itemId`, `stashName`, `iconUrl`, `listedPrice`, `hasVariableRolls` via `magnitudes[]`), et helpers de comparaison d'onglet insensibles à la casse/espaces (`normalizeStashTabName`, `matchStashTabName`, `filterEntriesByTab`, `extractDiscoveredTabs`).
+  - `stash-planner.ts` : `planStashPricing` partitionnant en (1) cache hit valide par `itemId` (`0` requête), (2) pricing local instantané via `CurrencyRatesSnapshot` (`stackSize × unitPrice` pour devises, runes, omens, essences, fragments, gemmes uncut et uniques à rolls fixes), et (3) file Trade2 (rares, joyaux, waystones, tablettes, uniques à rolls variables) ; `purgeStaleStashCache`, `computeStashTotals`, `buildStashScanSnapshot`.
+  - `tsconfig.pure.json` (`types: []`, zéro dépendance Node/DOM) conservé intact.
+- **Intégration client Trade2 & rate limiting partagé (`packages/core/src/trade/`)** :
+  - Ajout des filtres optionnels `account` et `sale_type` dans `query-builder.ts`.
+  - Ajout de `TradeClient.fetchRawBatch` et `TradeClient.searchPublicStashTab` (`status: 'any'`, `sort: { indexed: 'desc' }`, `sale_type: 'unpriced'` si `onlyUnpriced: true`, lots `/fetch` de `10`) réutilisant strictement le même `guardedTransport`, `RateLimitGuard` et gestion `429`/`Retry-After`.
+- **État Rust, persistance atomique & worker TS** (`apps/overlay/src-tauri/src/stash.rs`, `settings.rs`, `lib.rs`, `apps/overlay/src/services/stash-scanner-service.ts`, `pricecheck-service.ts`, `user-settings.ts`) :
+  - Stockage atomique `<app_local_data_dir>/stash-cache.json` avec purge automatique des entrées de plus de `7 j`.
+  - Commandes Tauri exposées : `stash_get_state`, `stash_start_scan(forceRefresh?)`, `stash_cancel_scan`, `stash_update_progress`, `stash_save_cache` + diffusion multi-fenêtres de l'événement `stash-scan-progress` (prêt pour la fenêtre overlay grille click-through en Passe 2).
+  - `StashScannerService` séquentiel et annulable partageant l'instance unique de `TradeClient` / `RateLimitGuard` : émission immédiate après le pricing local, dépilage unitaire en arrière-plan, mise en pause automatique lors d'un price-check manuel `Alt+E` (`subscribeManualActivity`) ou approche de saturation des buckets GGG.
+- **Réglages & i18n EN/FR** (`SettingsDrawer.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Sous-section `Stash Scanner (12x12)` (sans caractère absent de Fontin ni emoji) : compte PoE2 (`Pseudo#1234`), onglet public avec puces/datalist `discoveredTabs`, option « Ignorer les items déjà pricés manuellement » (activée par défaut), seuil bas prix / trash (`ex`), boutons `Scanner l'onglet` / `Annuler` et ligne de statut compacte (items trouvés, progression, valeur totale, dernier scan).
+- **Tests & vérifications** :
+  - `packages/core/test/stash/stash-scanner.test.ts` (`6` tests) et `stash::tests::saves_atomically_and_purges_entries_older_than_7_days` (`1` test Rust).
+  - `npm run build:core` OK, `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) OK, `npm test` `331/331` (`42/42` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `40/40` (+ `1/1` test OCR) OK, 0 warning.
+
+---
+
+### Stash Scanner — Vue Patrimoine Multi-Onglets (Terminée)
+- **Scan multi-onglets sans filtre obligatoire & gestion du cap 100 Trade2** (`packages/core/src/trade/trade-client.ts`, `packages/core/src/stash/`) :
+  - `tabName` optionnel (vide = tous les onglets publics détectés sur le compte, groupés automatiquement par `listing.stash.name`).
+  - Vérification en direct sur `/api/trade2/data/filters` : `sale_type.option = "unpriced"` correspond exactement à `"No Listed Price"` côté PoE2 Trade2 (et est omis lorsque `onlyUnpriced: false` pour récupérer aussi les items déjà pricés).
+  - `TradeClient.searchPublicStashTab` exécute d'abord **une** recherche globale (`indexed: desc`), puis, si `total > result.length`, relance automatiquement des sous-requêtes partitionnées par grandes catégories Trade2 officielles (`currency`, `map`, `jewel`, `weapon`, `armour`, `accessory`, `flask`), déduplique par `item.id` et expose `truncated` + `totalReported` si un compartiment dépasse encore 100.
+- **Pricing local instantané par défaut & agrégateur `buildStashWealthSummary`** (`packages/core/src/stash/stash-planner.ts`, `wealth-summary.ts`, `types.ts`) :
+  - Extension de la couverture snapshot locale (0 requête Trade2 par item) : Devises, Essences, Runes / Soul Cores / Idols, Omens & Rituel, Fragments / Breachstones / Simulacrum / Splinters, Distilled Emotions, Catalysts, gemmes Uncut/Lineage, Uniques standards à rolls fixes, et **Waystones** (`T1–T16`, valeur de base locale par tier).
+  - `priceRaresViaTrade2` passé à `false` par défaut dans `planStashPricing` : les rares non couverts restent dans `unpricedEntries` (0 requête Trade2) avec un compteur `unpricedCount` clair, et peuvent être pricés à la demande par onglet via `stashScannerService.priceUnpricedInTab(tabName)`.
+  - `buildStashWealthSummary(entries, prices, previousSnapshot?, options?)` : totaux globaux (`totalExalted`, `totalDivine`, `deltaExalted`), ventilation par onglet (`tabs[]` avec `inferredTabType` parmi `'currency' | 'essence' | 'fragment' | 'rune' | 'ritual' | 'map' | 'unique' | 'stash'`, incluant `Monney` et les sous-onglets romains `XV`/`XVI`), et lignes triées par valeur totale décroissante avec regroupement des piles identiques (y compris Waystones rares T15/T16 pricées par le snapshot local).
+- **Historique léger `stash-history.json` & raccourci global `Alt+W`** (`apps/overlay/src-tauri/src/stash.rs`, `settings.rs`, `lib.rs`, `apps/overlay/src/services/stash-scanner-service.ts`, `user-settings.ts`) :
+  - Nouvelle commande `stash_append_history` et champ `previousHistory` / `historyCount` dans `stash_get_state` : écriture atomique dans `<app_local_data_dir>/stash-history.json`, conservation des `90` derniers points, déduplication `< 15 min` (remplace le dernier point de la même ligue).
+  - Enregistrement du raccourci global `Alt+W` (`open-stash-wealth`, réglable dans `user-settings.stashHotkey`) suivant le même cycle de vie PoE2 que `Alt+C`.
+- **Panneau dédié `StashWealthPanel` & réglages épurés** (`apps/overlay/src/components/StashWealthPanel.tsx`, `HeaderBar.tsx`, `Icons.tsx`, `SettingsDrawer.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Bouton coffre discret dans `HeaderBar` ouvrant la vue dédiée `PATRIMOINE STASH` (bandeau total `div` + `ex` + delta + horodatage + bouton `Scanner`/`Annuler` + barre de progression, pilules d'onglets cliquables `Tous` + onglets détectés, liste triée par valeur totale décroissante avec quantité `xN`, badge d'onglet, prix unitaire, sourdine sous le seuil bas prix, et bouton `Pricer les rares (N)` conditionnel).
+  - Correction du léger rognage vertical des titres de section `.settings-section-title` (`line-height: 1.38`, `padding-top`, `flex-shrink: 0`) et simplification de la sous-section `Stash Scanner` dans les Réglages (compte PoE2, filtre d'onglet optionnel vide par défaut, seuil bas prix, raccourci Patrimoine, case `Ignorer les items déjà pricés manuellement`).
+- **Tests & vérifications** :
+  - `packages/core/test/stash/stash-scanner.test.ts` (`10` tests : conversion, `planStashPricing`, mode rapide `priceRaresViaTrade2: false` + Waystones, `buildStashWealthSummary`, scan partitionné `> 100` dédupliqué, historique `15 min`/`90`).
+  - `apps/overlay/src-tauri/src/stash.rs` (`2` tests Rust : purge `7 j` et historique `15 min`/`90`).
+  - `npm run build:core` OK, `npm run typecheck` (`tsconfig.pure.json` intact) OK, `npm test` `335/335` (`42/42` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `41/41` (+ `1/1` test OCR) OK.
+
+---
+
+### Stash Scanner — Scan intelligent par groupes séquentiels (Terminée)
+- **Registre pur `STASH_SCAN_GROUPS`, cache par groupe & fusion incrémentale** (`packages/core/src/stash/stash-groups.ts`, `types.ts`, `index.ts`) :
+  - Groupes alignés à 100 % sur `VALID_TRADE2_CATEGORIES` (aucune catégorie inventée ni redondante) :
+    - `currency` (actif par défaut) : `['currency']` (devises de base, Essences, Catalysts, Distilled Emotions…)
+    - `runes` (actif par défaut) : `['currency.socketable']` (Runes, Soul Cores, Idols)
+    - `ritual_fragments` (actif par défaut) : `['currency.omen', 'map.fragment', 'map.breachstone', 'map.bosskey']`
+    - `maps` (actif par défaut) : `['map.waystone', 'map.tablet', 'map.logbook', 'map.barya', 'map.ultimatum']`
+    - `gear` (désactivé par défaut) : `['weapon', 'armour', 'accessory', 'jewel', 'flask', 'gem', 'sanctum.relic']`
+  - `selectGroupsToScan(enabledGroups, groupSnapshots, { mode: 'stale' | 'all' | 'single', singleGroupId?, ttlMs?, now? })` : TTL par défaut `15 min`, reprise auto des groupes en erreur.
+  - `mergeGroupSnapshots(groupSnapshots, enabledGroups, options)` : fusion multi-groupes dédupliquée par `itemId` (conservation du snapshot le plus récent), calcul `truncated` / `totalReported`, `lastScannedAt` par onglet et `StashWealthSummary` complet (`deltaExalted` inclus).
+- **Double passe anti-cap 100 par groupe & persistance progressive** (`packages/core/src/trade/trade-client.ts`, `apps/overlay/src-tauri/src/stash.rs`, `settings.rs`, `apps/overlay/src/services/stash-scanner-service.ts`, `user-settings.ts`) :
+  - `TradeClient.searchPublicStashCategories` : pour chaque catégorie officielle d'un groupe, exécute `sort: { indexed: 'desc' }`, et si `total > result.length`, relance une 2e passe `sort: { indexed: 'asc' }` dédupliquée par `item.id` (couverture jusqu'à `200` items par catégorie, `truncated: true` uniquement si `total > mergedUniqueCount`).
+  - `stash-cache.json` stocke désormais `groupSnapshots` (sauvegarde atomique après **chaque** groupe terminé + émission `stash-scan-progress`, préservant les lots déjà scannés en cas d'annulation).
+  - Réglages persistés : `stashEnabledGroups` et `stashFreshnessMinutes` (`15 min` par défaut) dans `settings.rs` et `user-settings.ts`.
+- **UI `StashWealthPanel` & Réglages** (`StashWealthPanel.tsx`, `SettingsDrawer.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Bandeau total enrichi des boutons **Scanner** (`stale`), **Tout rescan** (`all`) et **Annuler**, avec progression par groupe (`Groupe 2/4 : Maps - 48 items`).
+  - Barre compacte de pilules de groupes cochables affichant la fraîcheur (`<1 min`, `4 min`, `jamais`) et un bouton de refresh individuel (`single`) par groupe.
+  - Réglages complétés avec les groupes activés par défaut et le TTL de fraîcheur en minutes.
+- **Tests & vérifications** :
+  - `packages/core/test/stash/stash-scanner.test.ts` (`14` tests : validité de toutes les catégories contre `VALID_TRADE2_CATEGORIES`, `selectGroupsToScan` `'stale'`/`'all'`/`'single'`, `mergeGroupSnapshots`, double passe `desc`+`asc` dédupliquée).
+  - `npm run build:core` OK, `npm run typecheck` (`tsconfig.pure.json` intact) OK, `npm test` `339/339` (`42/42` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `41/41` (+ `1/1` test OCR) OK, 0 warning.
+
+### Correctifs post-test live multi-onglets (Terminée)
+- **Suppression de `Nom de l'onglet public` & déblocage multi-onglets** (`SettingsDrawer.tsx`, `user-settings.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`, `App.tsx`) : retrait complet du champ `stashTabName` des Réglages et ignorance explicite de toute ancienne valeur persistée (cause du `Terminé (9/9)` bloqué sur `"Essences"` alors que `88` items étaient présents dans `groupSnapshots`).
+- **Classification `Djinn Barya` / `Inscribed Ultimatum`, pricing local Waystones & libellé `Maps #1`** (`packages/core/src/stash/trade-item-adapter.ts`, `stash-planner.ts`, `wealth-summary.ts`, `types.ts`) :
+  - Détection prioritaire des classes `barya`, `ultimatum`, `logbook`, `breachstone`, `simulacrum`, `audience with the king`, `crisis fragment` avant le fallback `frameType === 5 -> Stackable Currency`.
+  - `extractWaystoneTier` étendu (regex `tier` sur `typeLine`/`rawText` + fallback `Monster Level - 64` pour les Waystones corrompues/rares/magiques).
+  - `planStashPricing` ne verrouille plus un item derrière un ancien cache `source: 'unpriced'` si le snapshot local peut désormais le valoriser.
+  - Export de `formatStashTabLabel` (`Maps #1` pour les sous-onglets purement numériques inférés en `'map'`) et ajout de `displayLabel` sur `StashTabWealthSummary`.
+  - Vérification contre `.cache/trade2-data-items.json` et `VALID_TRADE2_CATEGORIES` : les catégories de `ritual_fragments` (`currency.omen`, `map.fragment`, `map.breachstone`, `map.bosskey`) sont toutes officielles et valides.
+- **Progression par groupe, compte à rebours temps réel & transparence des pilules** (`stash-scanner-service.ts`, `StashWealthPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Émission de `resumeAtMs` + `pauseReason` (`'rate-limit' | 'manual-check'`) et décrémentation chaque seconde côté UI (`Rate-limit GGG : 14s... · Groupe 4/4 : Maps` / `En pause (Alt+E) : ...`).
+  - Barre de progression calée sur `groupIndex / groupTotal` pendant `fetching-tab` / `paused`, résumé final fidèle aux totaux fusionnés (`Terminé · 58/63 pricés`) et pluriel `1 onglet` / `N onglets`.
+  - Badge de compteur d'items (`0`, `25`, `59`) et état visuel d'erreur explicite (`err`, bordure rouge + message en tooltip) sur chaque pilule de groupe.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`16` tests : Waystones rares/corrompues + fallback `Monster Level`, upgrade d'un cache `unpriced`, `Djinn Barya`/`Inscribed Ultimatum` -> `Maps #1`, validité `ritual_fragments`) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`341/341`, `42/42` fichiers), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Unification lookup snapshot `Forgemarks` & file `Pricer les non-pricés (N)` (Terminée)
+- **Lookup snapshot unifié** (`packages/core/src/stash/stash-planner.ts`) : `lookupSnapshotUnitPriceExalted` réutilise désormais directement `matchParsedItemToExchange` du price-checker principal (résolution par nom et ID interne GGG/poe.ninja), corrigeant le cas `Sanguar Resin` (clé `crimson-copper` dans `exchangeCatalog`, catégorie `Forgemarks`, `8.75 ex`) ainsi que `Sanguar Thread` / `Sanguar Oil` et les gemmes Uncut avec niveau.
+- **Commande dédiée `stash_price_unpriced` & `forceSearch: true`** (`apps/overlay/src-tauri/src/stash.rs`, `lib.rs`, `apps/overlay/src/services/stash-scanner-service.ts`, `StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Bouton renommé **`Pricer les non-pricés (N)`** (EN : **`Price unpriced (N)`**).
+  - Ajout de `selectUnpricedItemsForTrade2` (n'exclut pas les items non-rares comme `Djinn Barya` / `Inscribed Ultimatum`) et de la commande Tauri `stash_price_unpriced` lisant directement les items fusionnés depuis `groupSnapshots` (sans re-scanner les groupes ni blocage TTL), re-tentant d'abord le snapshot local puis dépilant via `runSearchLadder` avec **`forceSearch: true`**, catégorie normalisée et progression `1/N`, `2/N`…
+- **Message UI propre** (`packages/core/src/pricing/price-estimator.ts`) : suppression de la mention CLI `(utilisez --force-search pour interroger Trade2)` au profit de `Absent des taux poe.ninja` / `cliquez sur « Chercher sur Trade2 » ci-dessous` (EN/FR).
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`18` tests : `Sanguar Resin` / `crimson-copper` × `stackSize`, sélection `Djinn Barya` + `Inscribed Ultimatum` pour `forceSearch: true`) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`343/343`, `42/42` fichiers), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Fallback anonyme `POESESSID`, état `no-listings` & clés d'épreuve (Terminée)
+- **Correction de la boucle `Session expirée` + fallback anonyme** (`packages/core/src/trade/trade-client.ts`, `search-ladder.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `App.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Jamais de déclenchement sur Cloudflare `403`, rate-limit `429`, ni sur une requête anonyme sans cookie.
+  - Dès qu'un `POESESSID` envoyé est rejeté (`HTTP 401`, message d'invalidité de session, ou règle `Ip`-only sur `200`), `TradeClient` désactive immédiatement le cookie (`cookieDisabledForSession = true`), loggue le code HTTP exact via `onAuthExpired`, et retente en anonyme sans renvoyer le cookie expiré (les `400` complexité passent toujours par `SearchLadder` pour simplifier les filtres).
+  - Ajout du bouton **`Repasser en anonyme`** / **`Switch to anonymous`** dans les Réglages (`pricecheckService.clearSessionCookie()`), réinitialisant immédiatement le client en mémoire et l'alerte UI.
+- **État `no-listings`, relâchement des clés d'épreuve & visibilité d'erreurs** (`packages/core/src/stash/types.ts`, `stash-planner.ts`, `wealth-summary.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`, `styles.css`) :
+  - Distinction explicite dans `CachedItemPrice.source` entre `'unpriced'` (à vérifier) et `'no-listings'` (vérifié sur Trade2 avec `0` offre : sort du compteur `non pricés` et de la file, affiché avec le badge discret **`Aucune offre`** / **`No listings`**).
+  - Fallback automatique vers la base seule (`misc.area_level` / `type.ilvl` désactivés) pour `map.barya` / `map.ultimatum` lorsque la recherche exacte retourne `0` offre.
+  - Progression en direct incluant le nom de l'item (`Évaluation Trade2 : 2/4 · Djinn Barya`) et affichage explicite de toute erreur HTTP/rate-limit/timeout dans la ligne de statut.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`19` tests) et `packages/core/test/auth-session.test.ts` (`7` tests : `403`/`429` sans faux `expired`, fallback anonyme `401` sans renvoyer le cookie expiré) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`345/345`, `42/42` fichiers), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Rate-limit monotone, statut groupe sans « 0 item » & auto-pricing des petits restes (Terminée)
+- **Cooldown monotone et motif exact du palier bloquant** (`packages/core/src/net/rate-limiter.ts`, `packages/core/src/stash/types.ts`, `apps/overlay/src/services/stash-scanner-service.ts`, `apps/overlay/src/components/StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Ajout de `RateLimitGuard.getWaitUntilUtilizationBelow(policies, maxUtilization)` retournant `{ waitMs, blockingLabel? }` calculé sur le timestamp réel de libération de la fenêtre glissante (+ `safetyMarginMs`), éliminant le rebond `4s -> 3s -> 2s -> 4s` dû à l'ancien `Math.max(3_000, limiterWait)`.
+  - `waitForBackgroundSlot` dort proprement par tranches annulables jusqu'à `10_000 ms`, n'émet `resumeAtMs` que si la cible bouge de `> 1_500 ms` et transmet `pauseReasonLabel` (ex. `Rate-limit GGG (4/5 (10s)) : 8s…`).
+- **Remplacement de `- 0 items` pendant la recherche** (`packages/core/src/trade/trade-client.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Ajout de `onCategoryProgress(index, total, category)` sur `SearchPublicStashCategoriesOptions` et suppression de l'initialisation `groupItemsCount: 0`.
+  - Tant qu'aucun item n'est revenu, l'UI affiche `(recherche…)` ou `(cat. X/Y…)` (`stash.progressGroupSearching` / `stash.progressGroupSearchingCat`), et n'affiche le compteur d'items qu'à partir de `groupItemsCount > 0`.
+- **Auto-pricing des petits reliquats dans la foulée** (`apps/overlay/src/services/stash-scanner-service.ts`) :
+  - Constante `AUTO_PRICE_UNPRICED_MAX_ITEMS = 15` : en fin de scan multi-groupes (`mode !== 'single'`), s'il reste entre `1` et `15` items non pricés, la file Trade2 (`runTrade2PricingQueue`) s'enchaîne automatiquement avant d'enregistrer l'historique et d'émettre `done`.
+- **Tests & vérifications** : nouveau test unitaire de décroissance monotone dans `packages/core/test/rate-limiter.test.ts` (`17/17`) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`346/346`, `42/42` fichiers) et `npm run build:overlay` OK (aucun fichier Rust modifié sur cette passe).
+
+### Vues exclusives `Alt+W`, scan global 1-requête & arrêt immédiat sur HTTP 429 (Terminée)
+- **Rendu strictement exclusif dans `App.tsx`** (`apps/overlay/src/App.tsx`) : ajout de `!stashOpen` sur le résultat pricecheck (`outcome-stack`), l'indicateur de chargement `isPricing && !outcome` et `errorBanner` (l'item reste conservé en mémoire pour revenir instantanément via `< Retour à <NomItem>` ou un second `Alt+W`, sans relancer de recherche).
+- **Stratégie « 1 requête globale d'abord »** (`packages/core/src/stash/stash-groups.ts`, `stash/index.ts`, `packages/core/src/index.ts`, `apps/overlay/src/services/stash-scanner-service.ts`, `StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Lors d'un scan normal (`mode !== 'single'`), exécute d'abord **1 seul** `POST /api/trade2/search` sans `category.option` (`partitionOnTruncate: false`).
+  - Si `totalHits <= 100`, récupère les items par lots de 10 via `/fetch` et les répartit localement dans tous les groupes (`classifyStashItemGroup` / `partitionEntriesIntoGroupSnapshots`, couvrant `Rituel`, `Fragments`, `Runes`, `Maps`, `Devises`, `Équip.` sans jamais rater un onglet spécialisé).
+  - Le découpage séquentiel par groupes Trade2 n'est activé que si `totalHits > 100` ou lors d'un refresh ciblé (`mode === 'single'`).
+- **Zéro boucle d'auto-retry sur `HTTP 429` & `blockedUntil` monotone** (`packages/core/src/net/http-transport.ts`, `rate-limiter.ts`, `trade-client.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`) :
+  - Option `skip429Retry` ajoutée sur `HttpRequest` / `TradeRequestOptions` (activée par défaut sur `searchPublicStashTab` et `searchPublicStashCategories`) : même sur un `Retry-After` court, `RateLimitGuard.wrapTransport` ne retente plus un `429` de fond.
+  - `RateLimitGuard.getBlockedUntilMs(policies?)` expose l'horodatage exact de fin de blocage (`Retry-After` ou restriction de tier GGG, backoff conservateur `10 s` sur un `429` sans en-tête).
+  - `StashScannerService` persiste immédiatement l'état rate-limit, arrête le scan ou la file `priceUnpriced` dès le premier `429` / `RateLimitExceededError` (plus de `continue;` vers le groupe suivant ni de sleep+retry), refuse de démarrer tant que `blockedUntil > now`, et affiche un compte à rebours monotone `1s` dans `StashWealthPanel`.
+- **Tests & vérifications** : `packages/core/test/rate-limiter.test.ts` (`18/18` : `getBlockedUntilMs`, `skip429Retry`, `429` sans en-tête) et `packages/core/test/stash/stash-scanner.test.ts` (`21/21` : 1-requête globale + répartition `Rituel`/`Fragments`/`Runes`/`Maps`/`Équip.`, arrêt immédiat sur premier `429` sans groupe suivant).
+
+### Suppression des chevauchements `STASH_SCAN_GROUPS`, sync stricte `X-Rate-Limit-*-State` & diagnostics `/search` / auth (Terminée)
+- **Diagnostic live sur `%LOCALAPPDATA%\com.poe2pricecheck.overlay\stash-cache.json`** :
+  - `runes` (`27` items) était en **doublon à 100 % (`27/27`)** de `currency` (`63` items) car la catégorie parent Trade2 `currency` englobe déjà `currency.socketable` et `currency.omen`.
+  - Le run enregistré à `22:02:24Z` (`currency` puis `runes` +5,7s puis `ritual_fragments` +7,9s) correspondait à une ancienne boucle multi-groupes encore active côté app.
+- **`STASH_SCAN_GROUPS` strictement disjoints & `buildDisjointSearchCategories`** (`packages/core/src/stash/types.ts`, `stash-groups.ts`, `stash/index.ts`, `packages/core/src/index.ts`, `stash-scanner-service.ts`) :
+  - `runes.categories = []` (peuplé localement depuis `currency`, `currency.socketable` uniquement en refresh manuel `mode === 'single'`).
+  - `currency.omen` retiré de `ritual_fragments` (déjà couvert par `currency`).
+  - `buildDisjointSearchCategories` fusionne toutes les sous-catégories `map.*` en une seule requête `'map'` : même au-delà de `100` items, un fallback par défaut ne lance que **2** `/search` (`currency` + `map`) au lieu de `10`.
+  - Logs explicites `[StashScan] globalSearch mode=... totalHits=... truncated=...` et motif exact de tout basculement multi-groupes.
+- **Sync `X-Rate-Limit-*-State` & logs diagnostiques** (`packages/core/src/net/rate-limiter.ts`, `trade-client.ts`, `pricecheck-service.ts`, `stash-scanner-service.ts`) :
+  - `getWaitUntilUtilizationBelow` impose désormais `effectiveMaxHits = Math.max(0, Math.min(tier.maxHits - 2, maxAllowedHits))` : attente proactive garantie dès `currentHits >= max - 1` sur toutes les fenêtres (courte, `60s`, `300s`), et blocage immédiat sur `activePenalty > 0`.
+  - Espacement défensif `1 500 ms` entre requêtes `/search` du Stash Scanner.
+  - Callback `onSearchDiagnostic` (zéro cookie) logguant `mode`, `status`, `X-Rate-Limit-Ip`, `X-Rate-Limit-Ip-State`, `totalHits` et `waitMs` ; `onAuthExpired` enrichi avec en-têtes diagnostiques et extrait de réponse (`<= 160` car.).
+- **Audit persistance `POESESSID`** : `settings.rs`, `user-settings.ts`, `SettingsDrawer.tsx` et `pricecheck-service.ts` conservent bien `poeSessId` (`len=32` confirmé dans `user-settings.json`), et aucun `429` / `403` / timeout / erreur réseau ne le marque expiré ni ne l'efface.
+- **Tests & vérifications** : `packages/core/test/rate-limiter.test.ts` (`19/19`) et `packages/core/test/stash/stash-scanner.test.ts` (`22/22`) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`351/351`, `42/42` fichiers), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Persistance immédiate rate-limit, stop sur `401`/`429`, `trade-debug.log` & `User-Agent` `1.9.0` (Terminée)
+- **Diagnostic réel `%LOCALAPPDATA%\com.poe2pricecheck.overlay\cache\rate-limit-state.json`** (`8 238` octets) : `trade-search-request-limit` et `trade-fetch-request-limit` portaient déjà un blocage actif `retryAfterUntilMs` (`600 s`, jusqu'à `22:24:51Z`) avec `357` fetch sur `6 h` (`1000/21600s`) et `130` search sur `6 h`.
+- **Persistance immédiate sur disque** (`packages/core/src/net/rate-limiter.ts`, `apps/overlay/src/services/pricecheck-service.ts`) :
+  - Ajout du hook `RateLimitGuardOptions.onResponseRecorded`, déclenché instantanément sur chaque `HTTP 429`, `Retry-After` ou header `X-Rate-Limit-*-State`, appelant `persistRateLimitState()` dans `cache/rate-limit-state.json` (atomique) afin qu'un redémarrage conserve le blocage `retryAfterUntilMs` et affiche immédiatement `Pause XXXs` dans `FooterBar`.
+- **Zéro retry aggravant sur `401` ou `429` dans le Stash Scanner** (`packages/core/src/trade/trade-client.ts`, `search-ladder.ts`, `stash-scanner-service.ts`) :
+  - Option `disableAnonFallback: true` activée sur `searchPublicStashTab`, `searchPublicStashCategories` et `stash_price_unpriced` : sur `401` ou échec de session, marque la session expirée et **stoppe immédiatement** sans envoyer de requête anonyme filtrée sur `account`.
+  - Vérification qu'aucun `useEffect`, timer ni démarrage ne lance `/api/trade2/search` en arrière-plan sans action explicite de l'utilisateur.
+- **Journal HTTP `trade-debug.log` (JSONL, rotation `1 Mo`, zéro cookie)** (`apps/overlay/src-tauri/src/storage.rs`, `lib.rs`, `trade-client.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Commandes Rust `trade_log_append`, `trade_log_get_path` et `trade_log_open_dir`.
+  - `TradeHttpDebugEntry` journalise `ts`, `source` (`pricecheck | stash-global | stash-group | stash-unpriced`), `endpoint`, `mode`, `hasAccountFilter`, `category`, `status`, `retryAfter`, `server`, `cfRay`, `xRateLimit*`, `total` (200 `/search`) et `bodyExcerpt` (`<= 200` car. si `status >= 400`).
+  - Bouton **« Ouvrir le dossier des logs »** / **« Open logs folder »** ajouté dans Réglages > Avancé.
+- **`User-Agent` constant & propre** (`apps/overlay/src-tauri/src/http.rs`) : porté à `OAuth poe2-local-pricecheck/1.9.0 (contact: kariamoss@users.noreply.github.com)` avec remplacement systématique si vide.
+- **Tests & vérifications** : nouveau test `disableAnonFallback` + log JSONL sans cookie dans `packages/core/test/auth-session.test.ts` (`8/8`).
+
+### Routage déterministe `Alt+W`/`Alt+E`, groupe `Uniques`, dédup `stash-group` & solveur Offres Live compact (Terminée)
+- **Routage déterministe `Alt+W` / `Alt+E`** (`apps/overlay/src-tauri/src/lib.rs`, `apps/overlay/src/adapters/tauri-win32.ts`, `App.tsx`) :
+  - État `OverlayState.active_view` + commande `set_active_view` synchronisée depuis `App.tsx`.
+  - `Alt+W` masque et rend le focus au jeu si la fenêtre est déjà visible sur `stash` ; sinon force `active_view = "stash"` et émet `open-stash-wealth` **avant** `show_overlay_near` (zéro flash du dernier item, item conservé en mémoire pour `< Retour à ...`).
+  - `Alt+E` force `active_view = "pricecheck"` et émet `force-view-pricecheck` (et remet à zéro `stashOpen`, `exchangeOpen`, `settingsOpen`, `recombinatorOpen` dès `item-captured`).
+- **Groupe `Uniques` dédié & économie de quota Stash Scanner** (`packages/core/src/stash/types.ts`, `stash-groups.ts`, `stash/index.ts`, `core/src/index.ts`, `trade-client.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`, `SettingsDrawer.tsx`, `settings.rs`, `user-settings.ts`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Ajout du groupe `uniques` (activé par défaut) : tout item `Unique` est classé dans `uniques` (hors du groupe `gear` désactivé) ; en fallback `> 100`, `buildDisjointSearchSpecs` émet **1 seul** `/search` filtré sur `type_filters.filters.rarity.option = "unique"`.
+  - Indicateur `+{count} masqués` (`merged.hiddenItemsCount`) dans `StashWealthPanel` si des items déjà récupérés appartiennent à un groupe désactivé.
+  - `skipFetchIfTruncated: true` sur `stash-global` : si `total > 100` ou `total > resultIds.length`, `0` batch `/fetch` n'est gaspillé avant le basculement vers `stash-group`.
+  - Déduplication stricte `(category, rarity)` dans `searchPublicStashCategories` et 2e passe `asc` restreinte à `totalHits > 100` (supprime le doublon `currency` `total: 66` observé à `22:50:44` et `22:50:54` dans `trade-debug.log`).
+- **Solveur entier compact Offres Live (`orderbook-ocr.ts`)** :
+  - `findIntegerOrderInBand` cherche désormais le plus petit couple entier valide `(want, have)` strictement dans la bande utile (et plafonne les écarts trop serrés), éliminant les ordres `95:12` et `98:11` sur `Omen of Refreshment <-> Exalted Orb` : **`7:1`** (court terme, `qty=1`), **`10:2`** (`qty=10`), **`17:2`** (long terme, `qty=1` et `10`) avec `isRoundedMinUnit` et `roundingNote`.
+- **Audit Exchange / Offres Live & `trade-debug.log`** (`packages/core/src/pricing/currency-exchange-client.ts`, `pricecheck-service.ts`) :
+  - `CurrencyExchangeClient` interroge uniquement le CDN public `web.poecdn.com` (zéro `POESESSID`, jamais de `session_expired`), et journalise désormais aussi chaque appel dans `trade-debug.log` avec `source: "exchange"`.
+- **Tests & vérifications** : `packages/core/test/orderbook-ocr.test.ts` (`20/20`, repro `Omen of Refreshment <-> Exalted Orb` `qty=1`/`10` + `Exalted <-> Vaal Orb` + `Exalted <-> Blacksmith's Whetstone`), `packages/core/test/stash/stash-scanner.test.ts` (`23/23`, `Uniques`, `skipFetchIfTruncated`, dédup `(category, rarity)` sans passe `asc` sur `total: 66`).
+
+### Élimination de la rafale `Équip.`, espacement anti-WAF `5s`, `idsCount` & `authDowngradedReason` (Terminée)
+- **Diagnostic réel `trade-debug.log` (`23:12:48`–`23:13:18`)** : `stash-global` (`total: 91`, `resultIds.length < 91`) avait déclenché `skipFetchIfTruncated` puis basculé sur `stash-group` en envoyant **8 `/search` avec `hasAccountFilter: true` en 29 s** (`currency` + 7 catégories `Équip.` : `weapon`, `armour`, `accessory`, `jewel`, `flask`, `gem`, `sanctum.relic`), provoquant un `429 Retry-After=600` Cloudflare hors `X-Rate-Limit-Ip-State` (`3:10, 8:60, 13:300`).
+- **Max 1 `/search` par groupe en fallback + espacement `5 000 ms`** (`packages/core/src/stash/types.ts`, `stash-groups.ts`, `apps/overlay/src/services/stash-scanner-service.ts`) :
+  - `gear` n'émet plus 7 requêtes : `buildDisjointSearchSpecs` émet uniquement `{ rarity: 'nonunique' }` (**1 appel** au lieu de 7, y compris en refresh manuel `mode === 'single'`).
+  - Fallback `> 100` plafonné à **4 appels max** tous groupes confondus (`currency`, `map`, `rarity:unique`, `rarity:nonunique`).
+  - `MIN_ACCOUNT_SEARCH_DELAY_MS = 5_000` imposé entre deux `/api/trade2/search` portant `hasAccountFilter: true` dans le Stash Scanner.
+- **Diagnostics `trade-debug.log` & aide `POESESSID`** (`packages/core/src/trade/trade-client.ts`, `apps/overlay/src/i18n/en.ts`, `apps/overlay/src/i18n/fr.ts`) :
+  - Ajout des champs `idsCount` (taille réelle de `result[]` sur `/search`) et `authDowngradedReason` (`missing-account-ratelimit-header`, `http-401`, `invalid-session-error`) dans `TradeHttpDebugEntry` (jamais le cookie).
+  - Clarification EN/FR dans `settings.sessionHint` : copier `POESESSID` depuis `www.pathofexile.com` (et non `pathofexile2.com`).
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`24/24` : court-circuit `total=91` avec `20` uniques en `1` `/search`, fallback `<= 1` `/search` par groupe dont `gear` = `rarity:nonunique`) et `packages/core/test/auth-session.test.ts` (`9/9` : `idsCount` + `authDowngradedReason`).
+
+### Libellés de progression réels, delta historique par onglet & pricing local des Uniques (`poe2scout`) (Terminée)
+- **Progression fidèle sans « 1 requête »** (`apps/overlay/src/components/StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - `/search` : `Analyse du coffre public…` (`Scanning public stash...`), `/fetch` : `Récupération des items (30/81)…` avec barre de progression dynamique lot par lot, fallback multi-groupes : `Scan par groupe (2/4 : Maps)…`.
+- **Delta historique par onglet & sous-titre corrigé** (`packages/core/src/stash/types.ts`, `wealth-summary.ts`, `stash-groups.ts`, `StashWealthPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - `buildStashWealthSummary` calcule `deltaExalted` pour chaque entrée de `tabs[]` depuis `previousSnapshot.byTab` (insensible à la casse, `undefined` pour un nouvel onglet).
+  - Le bandeau affiche le delta propre à l'onglet sélectionné et le sous-titre `27 items · Onglet Monney · Dernier scan : HH:MM`.
+  - Chaque pilule d'onglet affiche un delta compact vert/rouge (`+X` / `-X`) dès `|deltaExalted| >= 1`.
+- **Pricing instantané des Uniques standards via `poe2scout` (TTL `1 h`, `0` quota Trade2)** (`packages/core/src/data/unique-prices.ts`, `core/src/index.ts`, `stash-planner.ts`, `pricecheck-service.ts`, `stash-scanner-service.ts`) :
+  - Vérification en direct : `poe.ninja` ne renvoie aucune table Unique PoE2 ; `https://api.poe2scout.com/poe2/Leagues/{league}/Uniques/ByCategory?category=...` (`accessory`, `armour`, `flask`, `jewel`, `map`, `weapon`, `sanctum`) expose directement `CurrentPrice` en Exalted Orbs.
+  - Nouveau module pur `UniquePricesLoader` (`cache/unique-prices-<league>.json`, TTL `1 h`, repli silencieux sur cache périmé/vide).
+  - `lookupUniquePriceExalted` normalise casse et apostrophes (`'` / `’`) avec priorité `name::typeLine` puis `name`. Les Uniques **corrompus** ou non référencés restent `unpriced` pour `Pricer les non-pricés`.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`26/26` : `deltaExalted` par onglet + nouvel onglet, pricing `Arakaali's Gift` / `Black Sun Crest` avec apostrophe courbe + exclusion Unique corrompu).
+
+### Diagnostic plancher `1 ex` `poe2scout` & sync `Alt+E` / clic rapide sur ligne Patrimoine (Terminée)
+- **Cause racine prouvée en direct sur `api.poe2scout.com`** : sur `515` Uniques en cache, **`303` (`59 %`)** avaient `CurrentPrice === 1` et **`0` item** sous `1 ex` (`MIN PRICE: 1`, `BELOW 1: 0`) — `poe2scout` renvoie lui-même un plancher entier `1 ex` (y compris sur `/Items/{itemId}` pour `The Blood Thorn`, et des oscillations entières `3→2→2→1→4→1` sur `Sanguis Heroum`).
+- **Correction honnête & préservation des décimales** (`packages/core/src/data/unique-prices.ts`, `stash-planner.ts`, `wealth-summary.ts`, `core/src/index.ts`) :
+  - Ajout de `isSubExaltedFloor?: boolean` sur `UniquePriceEntry` (uniquement lorsque `poe2scout` renvoie exactement `1`) et export de `lookupUniquePriceEntry`.
+  - Les valeurs décimales (`0.2 ex`, `3.2 ex`, etc.) sont conservées intégralement sans plancher ni arrondi entier.
+  - Les entrées au plancher ambigu `poe2scout` (`isSubExaltedFloor: true`) s'affichent désormais **`<= 1 ex`** avec confiance basse (`35`) au lieu d'un faux `1 ex` ferme.
+- **Sync `Alt+E` → `stash-cache.json` & bouton loupe par ligne** (`apps/overlay/src/services/stash-scanner-service.ts`, `App.tsx`, `StashWealthPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - `updateFromTrade2Estimate` met automatiquement à jour le prix exact (`source: 'trade2'`) dans `stash-cache.json` lorsqu'un `Alt+E` vérifie un Unique standard présent dans le stash (`name + typeLine`).
+  - Bouton discret loupe sur chaque ligne `Unique` / `Rare` / `unpriced` (`priceSingleItemById`) pour vérifier son prix exact sur Trade2 en 1 clic.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`27/27` : `The Blood Thorn` `0.2 ex`, `Sanguis Heroum` `3.2 ex`, `Birthright Buckle` plancher `<= 1 ex` / conf. `35`).
+
+### Simplification Vue Patrimoine, recalcul `snapshot` à la volée (`<= 1 ex`) & nettoyage Réglages (Terminée)
+- **Vue Patrimoine simplifiée** (`apps/overlay/src/components/StashWealthPanel.tsx`, `apps/overlay/src/App.tsx`, `apps/overlay/src/services/stash-scanner-service.ts`) :
+  - Remplacement du duo `Scanner` / `Tout rescan` par un seul bouton **`Scanner`** (`mode: 'all'`, `forceRefresh: true`, aucun saut silencieux `< 15 min` lié au TTL) + `Annuler` pendant le scan.
+  - Suppression complète de la rangée des 6 pilules de groupes (`Devises`, `Runes`, `Rituel & Frag.`, `Maps`, `Uniques`, `Équip.`) : seule la barre des vrais onglets publics détectés (`Tous`, `Monney`, `Runes`, `Essences`, `Maps #1`, `Unique`, etc.) reste affichée.
+  - Toute ancienne sélection partielle `enabledGroups` sauvegardée est ignorée lors des scans et fusions standards (`ALL_STASH_GROUP_IDS`).
+  - Garde-fou `stash-history.json` : aucun point n'est enregistré lors d'un scan partiel (`mode === 'single'`), tronqué (`truncated`), avec erreur de groupe (`hasGroupError`) ou annulé (`signal.aborted`).
+- **Affichage effectif de `<= 1 ex` & recalcul `source: 'snapshot'` à la volée** (`packages/core/src/stash/types.ts`, `stash-planner.ts`, `wealth-summary.ts`, `StashWealthPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - `planStashPricing` ne réutilise le cache persistant `stash-cache.json` que pour `source: 'trade2'` et `source: 'no-listings'` (plus jamais pour `source: 'snapshot'`, recalculé gratuitement à chaque ouverture/scan via `recomputeLocalSnapshotPrices`). Le fallback frais hors Trade2 est restreint à `source: 'unpriced'`.
+  - Propagation de `isSubExaltedFloor` sur `CachedItemPrice`, `StashWealthRow` (y compris lorsqu'on regroupe des piles identiques) et `StashTabWealthSummary` (`pricedCount > 0 && floorPricedCount === pricedCount`).
+  - Rendu explicite `<= 1 ex` atténué/italique (`.stash-row-floor` + tooltip `stash.subExFloorTooltip`) et préfixe `<= ` sur les totaux d'onglet/bandeau lorsque tous les items pricés du périmètre sont au plancher `poe2scout`.
+- **Nettoyage des Réglages** (`apps/overlay/src/components/SettingsDrawer.tsx`) :
+  - Suppression des contrôles et états locaux `stashFreshnessMinutes` et `stashEnabledGroups` ; la section Stash conserve uniquement le compte PoE2 (`Pseudo#1234`), le seuil bas prix, le raccourci Patrimoine et l'option `Ignorer les items déjà pricés manuellement`.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`29/29` : réévaluation d'anciennes entrées `source: 'snapshot'` `1 ex` en `<= 1 ex` avec préservation de `source: 'trade2'` `3 ex`, regroupement de piles floor avec `<= `, marquage `tab.isSubExaltedFloor`, et sélection systématique de tous les groupes en scan standard). `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`42/42` fichiers, `361/361` tests), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Hydratation dynamique `isSubExaltedFloor` sur caches `unique-prices` & bouton `Vérifier sur Trade2` (Terminée)
+- **Cause racine exacte du `1 ex` persistant après `01:14`** : le cache disque `%LOCALAPPDATA%\com.poe2pricecheck.overlay\cache\unique-prices-conquerors-of-wraeclast.json` (généré à `23:52:52Z`, encore frais dans le TTL `1 h`) contenait des entrées `priceExalted: 1` **sans** champ `isSubExaltedFloor`, et `UniquePricesLoader.load()` les réhydratait telles quelles.
+- **Vérification live `poe.ninja` PoE2** : confirmé que `poe.ninja` ne expose **aucune** table Unique PoE2 exploitable sur `Conquerors of Wraeclast` ni `Standard` (`/poe2/api/economy/exchange/current/overview?type=Unique*` renvoie `lines: []`, `/poe2/api/economy/stash/current/item/overview` et `/api/data/itemoverview` renvoient `404`, et les pages web `/poe2/economy/.../unique-weapons` ne servent que le shell SPA). `poe2scout` reste donc la source snapshot pour les Uniques.
+- **Hydratation dynamique & schéma `v2`** (`packages/core/src/data/unique-prices.ts`, `packages/core/src/index.ts`) :
+  - Ajout de `UNIQUE_PRICES_SCHEMA_VERSION = 2`, `normalizeUniquePriceEntry` et `hydrateUniquePricesSnapshot`.
+  - `isSubExaltedFloor: true` est désormais recalculé **dynamiquement** à la lecture de tout cache (`cache`, `stale-cache`, `poe2scout`) et dans `lookupUniquePriceEntry` dès que `priceExalted === 1` (et `isSubExaltedFloor === undefined`).
+- **Vérification Trade2 en 1 clic sur les Uniques ambigus** (`apps/overlay/src/services/stash-scanner-service.ts`, `StashWealthPanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Ajout de `priceFloorItemsInTab` et du bouton **`Vérifier sur Trade2 (N)`** / **`Verify on Trade2 (N)`** dans tout onglet contenant des items au plancher `<= 1 ex` (en plus de la loupe individuelle par ligne, avec respect strict du rate limiter GGG et arrêt immédiat sur `429`/`401`).
+  - `priceSingleItemById` lit désormais les items depuis `mergeGroupSnapshots` (avec fallback `lastSnapshot`) et surface proprement un éventuel `429` avec `resumeAtMs`.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`30/30` : hydratation d'un ancien cache `unique-prices` sans `isSubExaltedFloor` produisant `<= 1 ex` et `tab.isSubExaltedFloor: true` de bout en bout, puis écrasement immédiat par de vrais prix `source: 'trade2'` `0.2 ex` / `3 ex`). `npm run build:core`, `npm run typecheck`, `npm test` (`42/42` fichiers, `362/362` tests), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Correctif plafond GGG `50` IDs par `/search` (Divines manquantes dans `Monney`) (Terminée)
+- **Cause racine prouvée dans `trade-debug.log` (`00:20:58Z`–`00:21:33Z`)** : l'API Trade2 limite `result[]` à **`50` IDs par requête `/search`** même lorsque `total <= 100` (`stash-global`: `total=92, idsCount=50` ; `currency`: `total=68, idsCount=50` ; `nonunique`: `total=72, idsCount=50`). La 2e passe `indexed: "asc"` n'étant déclenchée que pour `total > 100`, les `18` items les plus anciens de `currency` (dont les **`4 Divine Orb`** de `Monney`) étaient silencieusement ignorés, produisant un faux `-1221 ex`.
+- **Correctif** (`packages/core/src/trade/trade-client.ts`, `apps/overlay/src/services/stash-scanner-service.ts`) :
+  - `searchPublicStashTab` accepte `allowAscPass: true` (activé par le Stash Scanner) : dès que `totalHits <= 100` et `totalHits > resultIds.length`, lance **une** passe `indexed: "asc"` (avec espacement `5 s`), couvrant `92/92` items en **2 `/search`** au lieu de `5` appels de groupes.
+  - `searchPublicStashCategories` lance désormais la 2e passe `asc` dès que `totalHits > resultIds.length && (resultIds.length >= 50 || totalHits > 100)` (couvre `currency` `total=68, idsCount=50` à `100 %`).
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`31/31` : repro exacte `total=92 / desc=50` et `currency total=68 / desc=50` avec `Divine Orb x4` côté `asc`). `npm run build:core`, `npm run typecheck`, `npm test` (`42/42` fichiers, `363/363` tests), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### TTL différencié `stash-cache.json` : `7 j` (`< 2 ex` / `no-listings`) vs `24 h` (`>= 2 ex`) (Terminée)
+- **Implémentation** (`packages/core/src/stash/types.ts`, `stash-planner.ts`, `stash/index.ts`, `core/src/index.ts`, `apps/overlay/src/services/stash-scanner-service.ts`) :
+  - Ajout de `DEFAULT_STASH_LOW_VALUE_TTL_MS = 7 * 24 * 60 * 60 * 1000`, `STASH_LOW_VALUE_TTL_THRESHOLD_EX = 2` et de `resolveTrade2PriceTtlMs(source, unitExalted)`.
+  - `staleAfterMs` est fixé à **`7 j`** pour `source: 'no-listings'` et `source: 'trade2'` avec `unitExalted < 2`, et **`24 h`** pour `source: 'trade2'` avec `unitExalted >= 2` (y compris dans `runTrade2PricingQueue` et `updateFromTrade2Estimate`).
+  - `isCachedPriceFresh(cached, now, stackSize)` applique également la règle dynamiquement aux anciennes entrées `stash-cache.json` encore stockées avec `staleAfterMs: 24 h`, tout en préservant les TTL personnalisés.
+  - Les entrées `source: 'snapshot'` restent recalculées à la volée, et la loupe individuelle (`priceSingleItemById`) ainsi qu'`Alt+E` contournent toujours le TTL.
+- **Tests & vérifications** : `packages/core/test/stash/stash-scanner.test.ts` (`32/32` : `< 2 ex` et `no-listings` valides à `5 j` / expirés après `7 j`, `4 ex` expiré à `30 h`). `npm run build:core`, `npm run typecheck`, `npm test` (`42/42` fichiers, `364/364` tests), `npm run build:overlay` et `cargo check` OK, 0 warning.
+
+### Optimiseur de patrimoine Currency — Moteur pur, onglet Patrimoine & pont Offres Live (Terminée)
+- **Moteur pur (`packages/core/src/stash/currency-optimizer.ts`, exporté via `stash/index.ts` et `index.ts`)** :
+  - `tsconfig.pure.json` intact (`types: []`, zéro dépendance Node/DOM, 0 requête Trade2 supplémentaire).
+  - 3 profils de réserves de farm (`'light-farm' | 'active-craft' | 'max-liquidation'`) avec protection permanente de la `Divine Orb` (`Infinity`, non contournable via `reserveOverrides` ni `max-liquidation`), surcharges persistées (`reserveOverrides`, `ignoredItems`, `minTradeExalted: 15`, `holdRisingThresholdPct: 15`).
+  - `buildCurrencyOptimizationPlan(summary, snapshotRates, config, options)` : agrège les quantités échangeables chez Ange sur tous les onglets publics (excluant Uniques, Waystones, clés d'épreuve et items hors catalogue), réutilise `analyzeCurrencyItem` / `computeCurrencyYield` / `DEFAULT_GOLD_FEE_CONFIG` pour `estimatedGold`, `exPer1kGold`, `trend7dVsDivPct` et `liquidityTier`, détecte `'hold-rising'` (`>= +15 %` vs Div décoché par défaut), calcule la sélection Pareto par défaut (`max 6` ou `>= 80 %` de l'excédent liquidable) et la consolidation finale en `Divine Orb` (`convertableDivines`, `exaltedToConvertForDivines`, `remainingExaltedAfterDiv`, `nextDivineProgressPct`) en combinant `selectedExalted` + `spareExaltedInStock`.
+  - Helper pur `summarizeOptimizationSelection(plan, selectedKeys)` pour recalculer le bandeau Pareto en temps réel.
+- **Persistance légère (`apps/overlay/src/services/user-settings.ts`)** :
+  - Ajout de `optimizerConfig` (`profile`, `minTradeExalted`, `holdRisingThresholdPct`, `reserveOverrides`, `ignoredItems`) sanitisé via `sanitizeCurrencyOptimizerConfig` avec valeurs par défaut automatiques pour les anciennes configs (conservé automatiquement côté Rust via `PersistedUserSettings.extra`).
+- **UI Patrimoine & Pont 1-clic vers Offres Live (`StashWealthPanel.tsx`, `CurrencyOptimizerTab.tsx`, `CurrencyExchangePanel.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Sélecteur à 2 onglets en haut de la vue Patrimoine (`Alt+W`) : **`Inventaire`** | **`Optimiseur`** (aucun bouton ajouté dans `HeaderBar`).
+  - Bandeau de synthèse Pareto (`+X ex` / `+Y div`, `% de l'excédent capté`, Gold estimé, encart `Consolidation` ou jauge `% d'une Divine`), contrôles compacts (profil, seuil `10/15/25/50 ex`, `Réinitialiser réserves`), lignes cochables avec stepper `Garder`, bouton `Ignorer`, badges tendance 7j vs Div / liquidité / cible (`-> ex` ou `-> div`) et section pliable **En hausse / Ignorés / Sous le seuil**.
+  - Pont 1-clic **`Offres Live`** pré-remplissant `CurrencyExchangePanel` dans le sens de vente (`J'ai` = excédent, `Je veux` = `Exalted Orb` / `Divine Orb`, quantité = `excessQty`) avec retour direct **`Retour à l'Optimiseur`**.
+- **Tests & vérifications** :
+  - `packages/core/test/stash/currency-optimizer.test.ts` (`5` tests : profils + overrides + protection permanente `Divine Orb` + agrégation multi-onglets, exclusions Uniques/Waystones/clés/hors-Ange, `'hold-rising'` `Sanguar Resin` `+79 %`, sélection Pareto `>= 80 %` + `minTradeExalted`, consolidation finale en `Divine Orb`).
+  - `apps/overlay/test/user-settings.test.ts` (`10/10` : rétro-compatibilité et sanitisation `optimizerConfig`).
+  - `npm run build:core` OK, `npm run typecheck` (`tsconfig.pure.json` intact) OK, `npm test` (`43/43` fichiers, `370/370` tests, parité i18n EN/FR & zéro glyphe interdit Fontin/emoji) OK, `npm run build:overlay` OK, `cargo check --manifest-path apps/overlay/src-tauri/Cargo.toml` OK.
+
+### Routage pivot `Chaos` vs `Exalt` -> `Divine`, dédoublonnement retour & polish Fontin (Terminée)
+- **Pivot optimal vers `Divine Orb` & zéro rétrogradation `Chaos -> Exalt`** (`packages/core/src/stash/currency-optimizer.ts`, `stash/index.ts`, `core/src/index.ts`) :
+  - `buildCurrencyOptimizationPlan` accepte désormais `options.exchangeSnapshot` et évalue le meilleur pivot `preferredBridge: 'Chaos Orb' | 'Exalted Orb'` avec les mêmes données de paires GGG (`buildExchangePairKey`) + frais Gold (`DEFAULT_GOLD_FEE_CONFIG`).
+  - Quand `Chaos -> Divine` bat `Exalt -> Divine` net de Gold, `Chaos Orb` n'est **jamais** proposé à la vente contre `Exalted Orb` : si l'excédent atteint `>= divInChaos`, il cible directement `Divine Orb` ; sinon il reste conservé comme apport direct `spareChaosInStock` (`0` Gold intermédiaire).
+  - Cible optimale par ligne (`targetCurrency`: `'Divine Orb' | 'Chaos Orb' | 'Exalted Orb'`) selon la liquidité réelle de la paire `item -> Chaos` vs `item -> Exalted` (repli propre sur `Exalted Orb` si non liquide en `Chaos`).
+  - Consolidation multi-devises incluant le coût Gold réel de l'étape finale (`salesGold + consolidationGold` dans `selectedGold`, `totalChaosAvailable`, `totalExaltedPool`, `chaosToConvertForDivines`, `exToChaosNeeded`).
+- **Pont `Currency Exchange`, bouton retour unique & typographie Fontin** (`CurrencyOptimizerTab.tsx`, `StashWealthPanel.tsx`, `App.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Passage de `exchangeSnapshot` à `StashWealthPanel` / `CurrencyOptimizerTab` et pré-remplissage de `Je veux` avec la vraie `targetCurrencyId` (`chaos`, `exalted` ou `divine`).
+  - Suppression du bouton retour en double dans `CurrencyExchangePanel` (seul le lien discret `< Retour à ...` sous le titre dans `HeaderBar` est conservé).
+  - Suppression des `~` ambigus en police Fontin devant les montants Gold/ex, accords singulier/pluriel propres EN/FR (`1 vente` / `5 ventes`, `+1 div sécurisée` / `+2 div sécurisées`), et masquage des notes `dont 0 ex/chaos déjà en stock`.
+- **Tests & vérifications** : `packages/core/test/stash/currency-optimizer.test.ts` (`7/7` : repro `1 div = 22.7 chaos = 380 ex`, `Chaos` non dégradé vers `Exalt`, `Chaos -> Divine` direct si excédent `>= 22.7`, `Armourer's Scrap -> Chaos` vs `Essence of Abrasion -> Exalt`, consolidation `11 + 12 = 23 chaos -> 1 div` avec `consolidationGold` inclus). `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`43/43` fichiers, `372/372` tests), `npm run build:overlay` et `cargo check` OK.
+
+### Optimiseur Currency v2 — Architecture portefeuille 2 blocs & protection d'arrondi (Terminée)
+- **Moteur pur (`packages/core/src/stash/currency-optimizer.ts`, exporté via `stash/index.ts` et `index.ts`)** :
+  - `tsconfig.pure.json` intact (`types: []`, zéro dépendance Node/DOM).
+  - Suppression complète de la sélection artificielle Pareto 80 % : **Bloc 1 (Purge)** retient toutes les piles échangeables au-dessus des réserves de farm qui stagnent ou s'érodent (`trend7dVsDivPct < holdRisingThresholdPct`, défaut `+15%`, excédent `>= minTradeExalted`), en excluant toujours `Divine Orb` ainsi que `Chaos Orb` quand Chaos est le meilleur pivot ou en hausse.
+  - **Protection contre la perte d'arrondi entier (`Math.floor` sur `Chaos Orb` / `Divine Orb`)** : si `roundingLossPct > 12%` (ex. `Artificer's Orb x28` ≈ `1.96 chaos`), essaie d'abord d'ajuster `sellQty` à la baisse vers le multiple entier propre (`15 -> 1 chaos`, `13` laissés en stock) uniquement si la valeur reste `>= minTradeExalted` ; sinon bascule proprement vers `Exalted Orb` sans perte.
+  - **Balayage final `Exalted Orb`** (`exaltedSweep`, clé `__exalted_sweep__`) : convertit l'excédent d'Exalts en stock + les produits `-> ex` du Bloc 1 vers `Chaos Orb` (ou `Divine Orb`) dès `>= minTradeExalted`.
+  - Support optionnel d'`actualProceedsOverrides` (`{ currency, amount, done }`) et helper pur `computeOptimizationBlocks` recalculant immédiatement le balayage, la jauge de portefeuille et le Bloc 2 selon les montants réellement reçus chez Ange.
+  - **Bloc 2 (Réallocation de portefeuille)** : ajout de `divineTargetPct` (défaut `50`, réglable `40 / 50 / 60 / 70 %`). Calcule la répartition investissable hors réserves de farm (`Socle Divine`, `Croissance conservée`, `Cash disponible`). Sous la cible, renforce d'abord la Divine (ou stationne en tampon `Chaos Orb` si `< 1 div`). À ou au-dessus de la cible, n'achète plus de Divine et répartit le cash sur `2–3` devises liquides (`H`/`M` strictement, `L` exclues) à tendance 7j positive (`resolveCurrencyPrior` réutilisé, `early_erosion`/shards/gemmes Uncut `< 19` exclus, plafond `48–50 %` par ligne, ratio Gold vérifié), avec repli explicite en `Chaos Orb` si aucun candidat valide n'existe.
+- **UI 2 blocs, persistance & pont 1-clic vente/achat (`CurrencyOptimizerTab.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Persistance rétrocompatible de `optimizerConfig.divineTargetPct` (défaut `50`).
+  - Jauge de portefeuille empilée en tête (`Socle Divine` + marqueur cible / `Croissance conservée` / `Cash à placer` / `Réserves de farm` séparées), contrôles compacts (`Profil`, `Seuil`, `Divine 40/50/60/70%`).
+  - **BLOC 1 — PURGE** avec cases à cocher, stepper `Garder`, champ éditable `Reçu` recalculant le Bloc 2 en temps réel, notes de protection d'arrondi, ligne finale de balayage `Exalted -> Chaos`, et bouton `Offres Live` (mode vente).
+  - **BLOC 2 — RÉALLOCATION DU CASH** avec décision explicite, badges rôle (`Socle`/`Croissance`/`Tampon`), liquidité `H`/`M`, part `%`, motif 7j + signal long terme, et bouton `Offres Live` pré-rempli en mode **achat** (`J'ai = Chaos/Exalt`, `Je veux = actif cible`, `Qté = montant alloué`, retour `< Retour à l'Optimiseur`).
+  - Zéro emoji système, zéro glyphe absent de Fontin, zéro `~` devant les nombres, parité i18n EN/FR stricte.
+- **Tests & vérifications** :
+  - `packages/core/test/stash/currency-optimizer.test.ts` (`9/9` : zéro perte d'arrondi sur `Artificer's Orb x28` -> `15 -> 1 chaos` ou bascule `Exalted`, balayage `Exalted -> Chaos`, cap `divineTargetPct = 50` avec `2–3` candidats `H`/`M` et exclusion stricte de `L`, renforcement Divine / tampon Chaos sous la cible, recalcul temps réel via `actualProceedsOverrides`, suppression de la coupure Pareto 80 %).
+  - `apps/overlay/test/user-settings.test.ts` (`10/10` : sanitisation et rétrocompatibilité `divineTargetPct`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`43/43` fichiers, `374/374` tests), `npm run build:overlay` et `cargo check` OK (0 warning).
+
+### Optimiseur Currency v2.1 — Fenêtre agrandie `Alt+W`, grille alignée, seuil `+5 %` & Bloc 2 anti-FOMO (Terminée)
+- **Redimensionnement automatique par vue** (`apps/overlay/src-tauri/src/lib.rs`, `apps/overlay/src/App.tsx`, `styles.css`) :
+  - `MAX_OVERLAY_HEIGHT_RATIO` porté à **`0.90`** pour afficher confortablement la vue Patrimoine en 1080p/1440p.
+  - À l'ouverture de `stash` (`Alt+W`), redimensionnement auto vers **`840 px`** de large × jusqu'à **`800 px`** de haut (borné à 90 % de l'écran actif), avec préservation d'un éventuel redimensionnement manuel à la souris pendant la session ; `exchange` passe à `680 px`, et le retour sur `pricecheck` (`Alt+E`) restaure le gabarit compact `600 px`.
+  - Hauteur max de `.opt-rows-list` / `.stash-rows-list` passée de `21rem` à `calc(90vh - 14.5rem)` / `calc(90vh - 14rem)`.
+- **Grille horizontale alignée & contrôles explicites** (`CurrencyOptimizerTab.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Grilles CSS alignées pour le **Bloc 1** (`.opt-grid-purge`, 6 colonnes alignées incluant le balayage final d'Exalts) et le **Bloc 2** (`.opt-grid-buy`, 4 colonnes).
+  - Contrôles renommés avec tooltips : **`Vente min.`** / `Min trade` (`10 ex`, `15 ex`, `25 ex`, `50 ex`) et **`Plafond Divine`** / `Divine cap` (`40%`, `50%`, `60%`, `70%`).
+  - Accords singulier/pluriel propres EN/FR (fini les `devise(s) montante(s)` / `actif(s) liquide(s)`).
+- **Protection haussière `+5 %` & calibrage Bloc 2** (`packages/core/src/stash/currency-optimizer.ts`, `stash/index.ts`, `core/src/index.ts`, `user-settings.ts`) :
+  - `DEFAULT_CURRENCY_OPTIMIZER_HOLD_RISING_PCT` abaissé à **`5`** (avec migration unique `configVersion: 2` de l'ancien défaut non versionné `15 -> 5` sans écraser les overrides explicites).
+  - Les actifs entre **`+2 %` et `+5 %`** restent visibles dans le Bloc 1 mais **décochés par défaut** (`slightlyPositive: true`, badge discret `Décoché` / `Unchecked`).
+  - **Ordres entiers stricts** dans le Bloc 2 (`payAmount >= 1` et `estimatedReceiveQty >= 1` entiers ; un candidat est sauté si le budget ne permet pas d'acheter `1` unité entière).
+  - **Anti-FOMO & diversification par famille** (`resolveGrowthFamilyKey`) : forte priorité aux réserves long terme (`excellent_store: 52`, `good_store: 45` vs `meta_dependent: 10`), zone optimale `+10..+80 %`, plafond `+80..+120 %`, décote de prudence au-delà de `+120 %` (`(pic récent)`), et **max 1 seul actif par famille** (ex. jamais 2 Catalysts en même temps).
+  - **Transparence `Chaos Orb` excédentaires** : option `includeSpareChaos` (défaut `true`) exposée via une case à cocher dans l'en-tête du Bloc 2 (`Inclure mes X chaos excédentaires`) ; décochée, les Chaos excédentaires passent explicitement dans `Croissance conservée` (`heldSpareChaosUnits`, mention `dont X chaos en stock conservés`).
+- **Tests & vérifications** :
+  - `packages/core/test/stash/currency-optimizer.test.ts` (`11/11` : `+6.8%` / `+11%` / `+14%` hors Bloc 1 Purge, `+3.5%` décoché par défaut, ordres entiers stricts, max 1 actif par famille, `good_store` devant un pic `+250%` `meta_dependent`, toggle `includeSpareChaos`).
+  - `apps/overlay/test/user-settings.test.ts` (`10/10` : migration unique `15 -> 5` et `configVersion: 2`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` et `cargo check` OK (0 warning).
+  - `npm test` : `42/43` fichiers (`375/376` tests passés), dont `currency-optimizer.test.ts` (`11/11`), `user-settings.test.ts` (`10/10`) et `i18n.test.ts` (`7/7`) ; 1 échec préexistant lié à la date figée `2026-12-14` dans `packages/core/test/meta-calibrator.test.ts` (> 14 j).
+
+### Alignement PoE2 (`JE VEUX | J'AI`), `qtySide: 'have'` & pont Optimiseur -> `OFFRES LIVE` (Terminée)
+- **Orientation alignée sur le jeu** (`apps/overlay/src/components/CurrencyExchangePanel.tsx`) : inversion de la barre `Échanges` pour afficher **`JE VEUX` à gauche** et **`J'AI` à droite** (comme PoE2 et `OFFRES LIVE`), avec bouton d'inversion centrale conservé et rappel de la devise dans `Qté (<devise>)`.
+- **Mode `À vendre (J'ai)` | `Voulue (Je veux)` dans `OFFRES LIVE`** (`packages/core/src/pricing/orderbook-ocr.ts`, `core/src/index.ts`, `OrderbookCard.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Support de `qtySide: 'want' | 'have'` (`simulateInstantFillFromHave`, `findIntegerOrderInBandForHave`, défaut `'want'` inchangé pour `Alt+E` sans contexte).
+  - Pour `qtySide: 'have'` (ex. vendre `23 Blacksmith's Whetstone` contre `Chaos Orb`, `AVAILABLE 1:14.80`, `COMPETING 1:13 / 1:9`), les 3 stratégies produisent des couples entiers réalistes **`haveQty <= 23`** (`1:15` direct, `1:14` court terme, `2:19` long terme) sans jamais exploser vers `23 -> 342`.
+  - Export de `reorientOrderbook` inversant proprement `I WANT <-> I HAVE` et `AVAILABLE <-> COMPETING` quand la paire scannée chez Ange est en sens inverse.
+- **Pont direct Optimiseur -> `OFFRES LIVE` & validation rapide** (`CurrencyOptimizerTab.tsx`, `StashWealthPanel.tsx`, `OrderbookCard.tsx`, `App.tsx`) :
+  - Clic sur `Offres Live` depuis le Bloc 1 (y compris le balayage final d'Exalts) ou le Bloc 2 ouvre désormais la vraie vue **`OFFRES LIVE`** avec `optimizerContext` (`qtySide: 'have'`, quantité exacte à vendre/dépenser).
+  - État `actualProceedsOverrides` remonté dans `App.tsx` : bandeau compact `< Retour à l'Optimiseur` + action + (Bloc 1) champ **`Reçu`** pré-rempli et bouton **`Valider & retour`** mettant à jour le Bloc 2 en direct.
+  - Bouton secondaire `Comparer dans Échanges` conservé en bas d'`OFFRES LIVE`.
+- **`Alt+E` intelligent avec `optimizerContext`** (`App.tsx`) :
+  - Quand `Alt+E` scanne la **même paire** (dans le même sens ou inversée via `reorientOrderbook`) depuis `OFFRES LIVE` avec un `optimizerContext` actif, conserve le contexte, `qtySide`, la quantité et `< Retour à l'Optimiseur`, rafraîchit uniquement `AVAILABLE`/`COMPETING` et affiche **`Carnet mis à jour HH:MM:SS`**.
+  - Quand `Alt+E` scanne une autre paire chez Ange, affiche la nouvelle paire tout en gardant le retour possible ; un `Alt+E` sur un objet d'équipement classique réinitialise proprement le contexte et ouvre `pricecheck`.
+- **Tests & vérifications** :
+  - `packages/core/test/orderbook-ocr.test.ts` (`21/21` : cas réel `want = Chaos Orb`, `have = Blacksmith's Whetstone`, `qty = 23`, `qtySide: 'have'`, `reorientOrderbook`, non-régression `Omen of Refreshment <-> Exalted Orb` `7:1` / `10:2` / `17:2`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` et `cargo check` OK (0 warning) ; `npm test` `42/43` (`376/377` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` reste).
+
+### Simplification visuelle `OFFRES LIVE` & validation réelle `Valider à ce prix` (Terminée)
+- **Bouton `Valider à ce prix` par carte** (`OrderbookCard.tsx`, `App.tsx`, `user-settings.ts`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Visible uniquement lorsque `optimizerContext` est actif (mis en avant sur la carte `Conseillé`, discret sur les deux autres, masqué hors Optimiseur).
+  - Enregistre l'exécution réelle complète (`actualSoldQty`, `actualReceivedQty`, `receivedCurrency`, `paidCurrency`, `goldSpent`, `selectedTier: 'direct' | 'short' | 'long'`, `timestamp`, `done: true`) dans `settings.actualProceedsOverrides` (persisté dans `user-settings.json` via `extra`) puis revient immédiatement sur l'Optimiseur.
+- **Réoptimisation propre après trades réels** (`packages/core/src/stash/currency-optimizer.ts`, `stash/index.ts`, `core/src/index.ts`, `CurrencyOptimizerTab.tsx`, `StashWealthPanel.tsx`) :
+  - **Bloc 1** : état compact validé (`Fait · 15 -> 1 chaos`, reliquat `9 laissés`, bouton `Annuler`), recalcul du balayage d'Exalts et du **Cash mobilisable** du Bloc 2 à partir des vraies quantités reçues (y compris surplus `+1 chaos` sur une offre long terme).
+  - **Bloc 2** : déduction des achats validés (`completedOrders`, `spentOnValidatedBuysExalted`, exclusion des items déjà achetés lors de la réallocation du cash résiduel).
+  - **Garde-fou nouveau scan Stash** : compare `lastScannedAt` au `latestValidatedTradeTimestamp` et affiche `Nouveau scan détecté — effacer les trades validés` avec bouton `Effacer les trades`.
+- **Passe de simplification visuelle `OFFRES LIVE`** (`OrderbookCard.tsx`, `styles.css`, `en.ts`, `fr.ts`) :
+  - Bandeau Optimiseur condensé sur **1 seule ligne** (`< Optimiseur | Vendre 24 -> Chaos | Reçu [2] OK`).
+  - Suppression de l'alerte jaune `Écart 1h GGG...` (remplacée par `1h : X%` discret avec info-bulle) et de la ligne `Murs détectés : ...` sous les tableaux.
+  - 3 cartes épurées (sans sous-titres redondants) : ratio en vedette, couple `Je veux / J'ai`, économie compacte (`éco. 6 u · -20%`), Gold propre (`320g` / `320g*` info-bulle non remboursable), file condensée (`après 241 u · mur 850 u`).
+  - Champs `JE VEUX` / `J'AI` élargis (plus de troncature sur `Blacksmith's Whetstone`), nom d'item retiré de la ligne quantité, et tableaux courts `DISPO` / `EN ATTENTE` (`AVAILABLE` / `COMPETING`) limités à **5 lignes** visibles par colonne.
+- **Tests & vérifications** :
+  - `packages/core/test/stash/currency-optimizer.test.ts` (`12/12` : validation Direct `15 -> 1 chaos` avec `9` laissés, validation Long terme `26 -> 3 chaos` réallouant `+1 chaos`, validation Bloc 2 déduisant le cash dépensé).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` et `cargo check` OK (0 warning) ; `npm test` `42/43` (`377/378` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` reste).
+
+### Optimisation `Offre long terme` au plus près du mur & critère `CONSEILLÉ` (`OFFRES LIVE`) (Terminée)
+- **Solveur minimal devant un mur** (`packages/core/src/pricing/orderbook-ocr.ts`) :
+  - Ajout de `preferMinCost` sur `findIntegerOrderInBandForHave` et `findIntegerOrderInBand` (activé pour `Offre long terme`) : en `qtySide: 'have'`, maximise `wantQty` dans le budget `qty` tout en choisissant le **`haveQty` minimal** strictement au-dessus du mur (ex. `2 : 21` / `1 : 10.5`, `3 laissés` au lieu de `2 : 24` / `1 : 12` pour `qty = 24` ; `3 : 31`, `4 laissés` pour `qty = 35`).
+  - En `qtySide: 'want'`, choisit le plus petit `haveQty` strictement au-dessus du mur pour `wantQty` (et garde `Omen of Refreshment <-> Exalted Orb` `7:1` / `17:2` intact).
+- **Critère `CONSEILLÉ` & bandeau d'écart** (`packages/core/src/pricing/orderbook-ocr.ts`, `apps/overlay/src/components/OrderbookCard.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - `pickRecommendedStrategy` retire le badge `CONSEILLÉ` d'`Offre court terme` lorsque l'économie réelle est marginale (`< 6 %`), ou lorsqu'elle force à dépasser `qty` (`< 10 %` d'économie) face à une `Offre long terme` offrant `>= +10 %` d'économie supplémentaire derrière une petite file (`< 10 %` du stock du gros mur) ; dans ce cas, `CONSEILLÉ` est attribué à **`Offre long terme`** (`verdictTone: 'long'`).
+  - Nouvelles métadonnées `wallSpreadPct`, `longTermQueueAheadStock`, `recommendedStrategy` et clés i18n EN/FR (`obc.gapWallBadge`, `obc.verdictLong`, `obc.verdictLongQueue`, `obc.verdictInstantMarginal`), sans emoji ni `~`, style `.obc-spread-long`.
+  - Bandeau mis à jour : `Écart 7.1% (mur 28.6%) · Long terme conseillé · File 65 u avant 1:10`.
+  - Sur `Offre court terme` (et `long` si dépassement en `qtySide: 'have'`), la note indique explicitement le dépassement : **`+3 au-dessus de 24`** (`+3 above 24`).
+- **Tests & vérifications** :
+  - `packages/core/test/orderbook-ocr.test.ts` (`22/22`) : reproduction exacte de `Chaos Orb <-> Blacksmith's Whetstone` (`DISPO 1:14 (173)`, `EN ATTENTE 1:13 (65)` & `1:10 (3330)`, `qty = 24`, `qtySide: 'have'`), vérification de `qty = 35` (`3 : 31`, `4 laissés`) et non-régression `Omen of Refreshment <-> Exalted Orb` (`7:1` / `17:2`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` et `cargo check --manifest-path apps/overlay/src-tauri/Cargo.toml` OK (0 warning) ; `npm test` `42/43` (`378/379` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Minimisation `Offre court terme`, garde-fou `Offre long terme`, OCR `DISPO` & polish Optimiseur (Terminée)
+- **Minimisation `have` sur `Offre court terme` & coût exact `Achat direct`** (`packages/core/src/pricing/orderbook-ocr.ts`) :
+  - `preferMinCost` activé sur `Offre court terme` en `qtySide: 'have'` : sur `Chaos Orb <-> Glassblower's Bauble` (`DISPO 1:9.50`, `COMPETING 1:4.99`, `qty = 8`), propose **`1 : 5` (`Je veux: 1, J'ai: 5`, `3 laissés`, `-47.4%`)** au lieu de `1 : 8`.
+  - Coût `Achat direct` en `qtySide: 'have'` calculé sur les paliers exacts (`simulateInstantFill(available, instantWant)`) afin d'éviter le lissage artificiel du slippage (ex. `20` pour `4 Chaos` sur `1:5 (4)` + `1:9 (72)`, `5 laissés`, au lieu de `22`).
+- **Garde-fou budget / gain & détection de mur `Offre long terme`** (`packages/core/src/pricing/orderbook-ocr.ts`) :
+  - `findLongTermAnchor` ne saute plus un premier palier déjà quasi aussi massif que le mur candidat (`shortAnchorSharePct >= 25% && shortAnchor.stock >= anchor.stock * 0.65`, ex. `1:4.99 (544 u)` devant `1:4.70 (611 u)`).
+  - En `qtySide: 'have'`, `Offre long terme` est désactivée sobrement (`Hors budget · min. 4 : 19` ou `Écart trop faible vs 1 : 5`, sans bouton `Valider à ce prix`) dès que `have > max(qty * 1.5, qty + 4)` avec gain relatif faible (`< 8%`) ou dépassement `> 2x`.
+- **Préservation OCR/parseur `DISPO` & opérateurs `<`/`>`** (`apps/overlay/src-tauri/src/well_of_souls.rs`, `packages/core/src/pricing/orderbook-ocr.ts`, `apps/overlay/src/components/OrderbookCard.tsx`) :
+  - `find_orderbook_pass2_crop` élargit `pad_left` (`16px -> 36px`, borné contre `I WANT`) et `useful_bottom` (`0.30 -> 0.34`), `merge_ocr_region_lines` préserve les lignes numériques P1 absentes de P2 et les opérateurs `<`/`>` perdus en P2.
+  - `parseOrderbookRatio` normalise `≤`/`≥`/`⟨`/`⟩`/`〈`/`〉` et les opérateurs collés ; `draftOrderbookSection` resserre `groupColumnSegments` (`12px -> 10px`) ; `DepthColumn` affiche **`6`** lignes par colonne (5 paliers + ligne de queue `<`/`>`).
+- **Micro-polish Optimiseur** (`apps/overlay/src/components/CurrencyOptimizerTab.tsx`, `styles.css`) :
+  - Regroupement de `Réinitialiser réserves` et `Réinitialiser reçus` dans `.opt-reset-group` aligné à droite sans casser la ligne de contrôles.
+  - Ajout du séparateur `·` sur le résumé validé (`Fait · 24 -> 2 chaos · 6 laissés`).
+- **Tests & vérifications** :
+  - `packages/core/test/orderbook-ocr.test.ts` (`23/23`) : repro `Chaos Orb <-> Glassblower's Bauble` (`image_d21205.jpg`, `1:5` `3 laissés`, blocage `4:19` même si `1:4.99` est petit, préservation complète des 6 lignes `DISPO` et 6 lignes `EN ATTENTE` avec `<` / `>`, non-régression `Omen of Refreshment <-> Exalted Orb` `7:1` / `17:2` et `Chaos <-> Blacksmith's Whetstone` `2:21`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay`, `cargo test --lib` (`41/41`) et `cargo check` OK (0 warning) ; `npm test` `42/43` (`379/380` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Correctif orientation par section & garde-fou carnet croisé (`1.45 : 1` -> `1 : 1.45`) (Terminée)
+- **Cause racine prouvée sur `Omen of Sinistral Exaltation <-> Chaos Orb`** :
+  - Quand une paire traverse `1 : 1` (`DISPO` en `1 : X` avec `1 : 2`, `1 : 2.13`, `1 : 2.15`, `< 1 : 2.15` vs `EN ATTENTE` en `X : 1` avec `1.11 : 1..> 1.25 : 1`), `inferMajorityOrientation` agrégeait les 2 sections ensemble ; les 5 lignes `X : 1` de `COMPETING` l'emportaient sur les 4 lignes `1 : X` de `AVAILABLE` et retournaient une ligne tronquée `1.45 :` en **`1.45 : 1` (`0.69 < 1.0`)**, croisant le carnet et réduisant `spreadPct` à **`0.0%`**.
+- **Correctifs** (`packages/core/src/pricing/orderbook-ocr.ts`) :
+  - Inférence de l'orientation **par section** (`availOrientation` / `compOrientation`, avec repli global uniquement si une section n'a aucune ligne complète directionnelle).
+  - Auto-réparation des carnets croisés dans `rejectCrossSideTopOutliers` (`flipOrderbookEntryRatio`) : si `bestAsk.havePerWant < bestBid.havePerWant`, teste d'abord le retournement de ratio sur la 1re ligne de `DISPO` / `EN ATTENTE` dès qu'il restaure la monotonie et un carnet non croisé (`1.0 <= 1.45 <= 2.0` -> `1 : 1.45`), sinon écarte la ligne croisée aberrante.
+- **Tests & vérifications** :
+  - `packages/core/test/orderbook-ocr.test.ts` (`24/24`) : test dédié `Omen of Sinistral Exaltation <-> Chaos Orb` (`1.45 :` -> `1 : 1.45` `31.0%`, `1.45 : 1` complet auto-réparé en `1 : 1.45`, et carnet sans `1:1.45` `1:2` vs `1:1` -> **`50.0%`**, `Offre court terme` `2 : 3` / `1 : 1.5` `-25%` `CONSEILLÉ`).
+  - `npm run build:core`, `npm run typecheck`, `npm run build:overlay` et `cargo check` OK (0 warning) ; `npm test` `42/43` (`380/381` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Règle « petit pool » Bloc 2 & budget `maxBudgetQty` dans `OFFRES LIVE` (Terminée)
+- **Concentration petit budget `Chaos`** (`packages/core/src/stash/currency-optimizer.ts`, `CurrencyOptimizerTab.tsx`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Lorsque `remainingCashChaos <= 6` ou qu'un partage en 2 lignes laisserait `< 3 chaos` par ligne, `buildGrowthOrders` concentre tout le budget `Chaos` disponible sur **1 seule cible prioritaire** (`isSmallPoolFocused: true`, `smallPoolCandidate: true`, note `Budget réduit · concentré sur la meilleure cible` / `Small budget · focused on top pick`).
+  - Dès `>= 8 chaos` (ou `>= 3 chaos` par ligne), la diversification normale (2–3 familles distinctes, max 50 %) est conservée.
+  - Toggle discret **`Diversifier`** (`Diversify`, `forceDiversify`) dans l'en-tête du Bloc 2 pour forcer manuellement le partage sur 2 cibles.
+- **Budget total restant `maxBudgetQty` transmis à `OFFRES LIVE`** (`CurrencyOptimizerTab.tsx`, `OrderbookCard.tsx`, `packages/core/src/pricing/orderbook-ocr.ts`) :
+  - Extension d'`optimizerContext` (Bloc 2) et d'`AnalyzeLiveOrderbookOptions` / `BuildOrderbookStrategiesOptions` avec `maxBudgetQty`.
+  - En `block === 2` et `qtySide === 'have'`, `Offre court terme` et `Offre long terme` acceptent un couple entier dans `(qty, maxBudgetQty]` sans pénalité hors budget, avec la note explicite **`+X pris sur le reste Bloc 2 (have/maxBudgetQty)`** (`+X from Block 2 pool (have/maxBudgetQty)`), tout en gardant `+X au-dessus du budget` au-delà de `maxBudgetQty`.
+  - Au clic sur `Valider à ce prix`, `actualSoldQty` (`3` ou `4` Chaos) est déduit proprement du cash restant du Bloc 2.
+- **Tests & vérifications** :
+  - `packages/core/test/stash/currency-optimizer.test.ts` (`13/13`) : concentration sur 1 cible à `4 chaos`, `forceDiversify: true` à `4 chaos`, déduction d'un achat `3 chaos` (reste `1 chaos` + clôture de la ligne), diversification normale à `12 chaos`.
+  - `packages/core/test/orderbook-ocr.test.ts` (`24/24`) : `Omen of Sinistral Exaltation <-> Chaos Orb` avec `qty = 2`, `maxBudgetQty = 4` (`2 : 3` `+1 pris sur le reste Bloc 2 (3/4)`, `3 : 4` `+2 pris sur le reste Bloc 2 (4/4)`, et dépassement à `maxBudgetQty = 3` `+1 au-dessus du budget`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` et `cargo check` OK (0 warning) ; `currency-optimizer.test.ts` + `orderbook-ocr.test.ts` **`37/37`**, suite globale **`42/43`** (seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Ergonomie navigation header, `Terminer` Optimiseur, `Alt+W` & `Réglages` 3 onglets (Terminée)
+- **Bouton `Terminer` dans l'Optimiseur & micro-finitions** (`CurrencyOptimizerTab.tsx`, `StashWealthPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Dès qu'au moins un trade (`Bloc 1` ou `Bloc 2`) est `done: true`, affiche **`Terminer`** (`Finish`) — action principale quand tous les trades planifiés sont clôturés, discrète sinon.
+  - Purge les overrides `done: true` (en conservant les réserves et préférences), bascule sur `Inventaire` et affiche le bandeau fermable `Session d'optimisation terminée · Cliquez sur Scanner pour actualiser votre coffre` sans requête Trade2 automatique.
+  - Ajoute l'unité payée dans le résumé validé du Bloc 2 (`Fait · 4 chaos -> 3 Omen of Sinistral Exaltation`) et fixe la hauteur/non-retour à la ligne des boutons `Réinitialiser réserves` / `Réinitialiser reçus`.
+- **Header en vrais onglets idempotents + `Alt+W` dans `Raccourcis`** (`Icons.tsx`, `HeaderBar.tsx`, `HomeReadyCard.tsx`, `App.tsx`, `styles.css`) :
+  - Ajout de l'onglet explicite **`Raccourcis`** (`KeyboardIcon`), soulignement doré actif (`.icon-btn-tab-active`), reclic sans effet sur l'onglet déjà actif (plus de retour involontaire vers l'accueil).
+  - État `shortcutsForced` conservant le dernier scan en mémoire avec bouton `Retour au dernier scan` ; `Alt+W` (masquer si déjà sur `stash`, sinon ouvrir) et `Alt+E` préservés.
+  - Ajout de la ligne dynamique `settings.stashHotkey` (**`Alt + W`**) dans `HomeReadyCard` et suppression du sous-titre `vX.Y.Z` figé en mode `Raccourcis`.
+- **`Réglages` agrandi et découpé en 3 onglets** (`App.tsx`, `SettingsDrawer.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`) :
+  - Redimensionnement automatique vers `780 x 700` (borné à 90 % de l'écran) lorsque `settingsOpen` est actif, puis retour à la taille compacte.
+  - 3 onglets clairs (`Général` | `Prix & Jeu` | `Stash & Avancé`) avec barre `Annuler` / `Enregistrer` fixe en bas.
+  - `STASH SCANNER (12X12)` renommé en **`PATRIMOINE STASH`**, `Seuil bas prix / trash (ex)` déplacé dans `Options avancées` (car toujours utilisé pour `.stash-row-low` dans `StashWealthPanel`).
+- **Vérifications** : `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` (`2.38s`) et `cargo check` (`0.61s`, 0 warning) OK ; `npm test` `42/43` (`381/382` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Onglet `Récents`, réorganisation du header, `Aide / Raccourcis` & isolation `CAPTURE IMPOSSIBLE` (Terminée)
+- **Header réorganisé** (`HeaderBar.tsx`, `Icons.tsx`, `styles.css`) :
+  - Groupe principal (gauche) : **`Récents`** (`ClockIcon`) · **`Patrimoine`** (`StashIcon`) · **`Exchange`** (`BalanceIcon`).
+  - Séparateur vertical (`.header-actions-sep`), puis groupe outils (droite) : **`Épingle`** · **`Aide / Raccourcis`** (`HelpCircleIcon`, juste à côté de `Réglages`) · **`Réglages`** · **`Fermer`**.
+  - `HomeReadyCard` épuré (suppression des deux boutons redondants `Ouvrir Currency Exchange` et `Paramètres`).
+  - Option `Police d'affichage` retirée de `SettingsDrawer` (100 % **Fontin** conservé avec rétrocompatibilité config).
+- **Onglet `Récents` (`RecentScansCard.tsx`, `item-history.ts`, `App.tsx`)** :
+  - Capacité de l'historique portée à **`15`** entrées (`MAX_ITEM_HISTORY = 15`), ajout de `scannedAt`, déduplication/remontée en tête conservée, clic pour rouvrir la fiche `Price-check`, bouton `Effacer`, état vide sobre sans grille de raccourcis.
+- **Isolation & épuration `CAPTURE IMPOSSIBLE`** (`App.tsx`) :
+  - Bandeau `errorBanner` strictement limité à la vue `Price-check` / `Récents` (masqué dans `Patrimoine`, `Exchange`, `Aide / Raccourcis` et `Réglages`).
+  - Suppression de la barre de recherche currency intégrée et du dump `Détails OCR` dans la boîte rouge `CAPTURE IMPOSSIBLE`.
+- **Vérifications** : `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` (`2.39s`) et `cargo check` (`0.64s`, 0 warning) OK ; `npm test` `42/43` (`381/382` tests passés, dont `history-and-converter.test.ts` `6/6` et `i18n.test.ts` `7/7`, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Stock persistant après trades / `Terminer`, wording Bloc 2 & transitions de fenêtre (Terminée)
+- **Mise à jour immédiate et durable du stock** (`packages/core/src/stash/apply-confirmed-trades.ts`, `stash-scanner-service.ts`, `StashWealthPanel.tsx`, `user-settings.ts`, `App.tsx`) :
+  - Fonctions pures `extractConfirmedTradeDeltas`, `applyConfirmedTradesToSummary` et `applyConfirmedTradesToEntries` (exportées via `packages/core/src/index.ts`, sans jamais descendre sous `0` ni produire de `NaN`, recalcul des totaux par onglet et globaux `totalExalted` / `totalDivine`).
+  - Live dès qu'un trade est `done: true` : `actualProceedsOverrides` persisté localement ; **`Inventaire`** affiche `effectiveSummary` ajusté tandis que **`Optimiseur`** continue de lire `baseSummary` + `doneTrades` (zéro double-soustraction, `Annuler` fonctionnel).
+  - Clic sur **`Terminer`** : sauvegarde définitive de l'état ajusté via `commitConfirmedTrades` (groupes, `lastSnapshot`, `priceCache`), horodatage `stashLocalAdjustedAt` avec badge discret `Ajusté après trades · Scanner pour resynchroniser` côté `Inventaire`, purge des trades clôturés de `actualProceedsOverrides`.
+  - Nouveau scan complet `Scanner` (`subscribeFullScanComplete`) : remplace le stock sauvegardé, efface `stashLocalAdjustedAt` et vide les overrides antérieurs au scan.
+- **Wording Bloc 2 & micro-espacement** (`currency-optimizer.ts`, `CurrencyOptimizerTab.tsx`, `en.ts`, `fr.ts`, `styles.css`) :
+  - Sous-titre épuré : FR `Aucun achat de Divine supplémentaire. Investissements long terme conseillés.` / EN `No additional Divine purchase. Long-term picks recommended.`
+  - Concentration petit budget déplacée dans un tag séparé `Focus : 1 cible` / `Focus: 1 pick` (détail au survol via `title`).
+  - Espacement `gap` net entre `Diversifier` et `Cash mobilisable`, et contrôles `opt-controls` plus compacts.
+- **Transitions fluides grande <-> petite fenêtre** (`App.tsx`, `styles.css`) :
+  - Fade/scale CSS WebView (`opacity` + `scale(0.975 -> 1)`, `cubic-bezier(0.22, 1, 0.36, 1)`) : rétrécissement `85ms` out -> `set_size` -> `140ms` in (avec `pendingShrinkRef` pour éviter tout redimensionnement prématuré pendant le fade-out et cleanup des timers au démontage), agrandissement `set_size` -> `155ms` in, respect de `@media (prefers-reduced-motion: reduce)`.
+- **Tests & vérifications** : nouveau fichier `packages/core/test/stash/apply-confirmed-trades.test.ts` (`4/4` OK : vente `24` Whetstone -> `2` Chaos, achat `2` Omen absent -> créé, vente totale -> retiré sans négatif/`NaN`, absence de double-soustraction / idempotence) ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay` (`2.77s`) et `cargo check` (`6.35s`, 0 warning) OK ; `npm test` `43/44` (`385/386` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Correctif saut de fenêtre `Alt+E` (hide/show + `pinned` / `user_anchor`) (Terminée)
+- **Cause exacte identifiée** dans `apps/overlay/src-tauri/src/lib.rs` (avant correctif) :
+  - `lib.rs:1556-1575` : masquait inconditionnellement la fenêtre principale (`win32::hide_window_raw(hwnd)` + `w.hide()`) à chaque `Alt+E` dès que `overlay_is_active` était vrai, même pour un simple price-check texte `Ctrl+Alt+C`, suivi d'une pause `45 ms` et d'un `flush_dwm_twice()`.
+  - `lib.rs:1933` → `show_overlay_near` (`lib.rs:250-259`) : appelait inconditionnellement `win32::compute_overlay_position(cursor_x, cursor_y, ...)` + `window.set_position(...)`, ignorant totalement `is_pinned`, `was_visible_before_capture` et la position courante de la fenêtre.
+- **Correctifs appliqués** (`apps/overlay/src-tauri/src/win32.rs`, `apps/overlay/src-tauri/src/lib.rs`) :
+  1. **Zéro `hide()` sur `Alt+E` standard** : seule la fenêtre secondaire `inspector` est fermée ; le price-check texte met à jour l'overlay sur place. Un masquage temporaire OCR (`hide_for_ocr_if_overlapping`) n'est déclenché que si la zone de capture chevauche réellement le rectangle de la fenêtre (`win32::rects_overlap`), en mémorisant `was_visible_before_capture` et `anchor_before_capture`.
+  2. **Source de vérité `is_pinned` + `user_anchor` verrouillée** : ajout de `user_anchor` et `suppress_anchor_until` dans `OverlayState`, `set_main_position_guarded` pour tous les `set_position` programmatiques, garde dans `WindowEvent::Moved` (ignore les moves programmatiques, `is_capturing`, ou fenêtre masquée) et dans `WindowEvent::Focused(false)` (ignore pendant `is_capturing`), snapshot immédiat de la position sur `set_pinned(true)`, garde `is_pinned` dans `position_overlay_for_orderbook`, et politique pure `win32::resolve_overlay_show_position` (jamais de placement curseur si `was_visible_before_capture || is_pinned`, clamp uniquement dans la `work_area` de l'écran de l'ancre).
+  3. **Log compact & tests de régression** : log `[Alt+E] was_visible_before_capture=... did_hide_for_ocr=... is_pinned=... old_pos=... new_pos=... reason=...` à chaque `Alt+E` ; nouveaux tests Rust `resolve_overlay_show_position_keeps_anchor_when_pinned_or_visible` (dont le scénario exact `(1018, 260)` + curseur `(420, 480)`) et `rects_overlap_detects_intersection_and_ignores_minimized`.
+- **Vérifications** : `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay`, `cargo check` (0 warning) et `cargo test` (`43/43` tests unitaires + `1/1` test de régression OCR) OK ; `npm test` `43/44` (`385/386` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Animation géométrique `width`/`height`, tailles par sous-onglet & nettoyage `< Retour à` (Terminée)
+- **Animation géométrique fluide dans la fenêtre transparente** (`apps/overlay/src/App.tsx`, `apps/overlay/src/styles.css`) :
+  - Remplacement du fade `opacity: 0.15` post-switch par une interpolation `width` / `height` de `.overlay-card` (`transform-origin: top left`, `overflow: hidden`, `160ms cubic-bezier(0.22, 1, 0.36, 1)`) avec léger fondu de contenu (`.overlay-body-fade-in`, `0.72 -> 1`).
+  - Agrandissement (`max(old, new)`) immédiat de la fenêtre OS avant interpolation ; rétrécissement différé (`pendingShrinkRef`) après la transition CSS (`175ms`, annulable en cas de changement rapide ou d'`Alt+E`).
+  - Zéro blink d'opacité lors d'un `Alt+E` successif déjà en mode `pricecheck` (`viewChanged === false`). Respect de `@media (prefers-reduced-motion: reduce)`.
+  - `user_anchor`, `is_pinned` et `set_main_position_guarded` restent strictement inchangés.
+- **Tailles adaptées par vue et sous-onglet (`Inventaire` vs `Optimiseur`)** (`apps/overlay/src/App.tsx`) :
+  - Largeurs dédiées bornées à `90 %` de l'écran : compact (`600 px`), **`Patrimoine -> Inventaire`** (`620 px`), **`Patrimoine -> Optimiseur`** (`820 px`), `Currency Exchange` (`680 px`), `Réglages` (`780 px`).
+  - Hauteur dynamique plafonnée à `min(820, 90% availHeight)` avec plancher réduit (`minDrawerHeight` : `280 px` pour `Optimiseur` et `340 px` pour `Inventaire` au lieu de `620 px` fixe), resserrant proprement l'Optimiseur quand il n'y a plus de trades ouverts.
+- **Nettoyage du sous-titre `< Retour à ...` obsolète** (`apps/overlay/src/App.tsx`, `apps/overlay/src/components/HeaderBar.tsx`) :
+  - `stashBackLabel={undefined}` sur `PATRIMOINE STASH` (affiche désormais le sous-titre propre `Alt+W`).
+  - `exchangeBackLabel` restreint aux seuls contextes actifs (`exchangeBackTarget === 'optimizer'` ou `'card'`) et réinitialisé à `'none'` lors de la navigation via les onglets du header (`Récents`, `Patrimoine`, `Exchange`, `Aide`, `Réglages`) ou `Alt+W`.
+- **Micro-polish header compact** (`apps/overlay/src/components/HeaderBar.tsx`, `apps/overlay/src/styles.css`) :
+  - `min-width: 0` sur `.header-title-row` et `.item-title`, espacements légèrement resserrés sur `.overlay-header`, et tooltip `title` corrigé pour afficher le titre propre sur `PATRIMOINE STASH` / `RÉCENTS` ou le nom complet d'item tronqué.
+- **Vérifications** : `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay`, `cargo check` (0 warning) et `cargo test` (`43/43` tests unitaires + `1/1` test de régression OCR) OK ; `npm test` `43/44` (`385/386` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Garde anti-course double `Alt+E` & plafond hauteur `Patrimoine Stash` (Terminée)
+- **Causes exactes identifiées sur deux `Alt+E` consécutifs** :
+  - **Côté Rust (`lib.rs`, `win32.rs`)** : absence de `scan_seq` monotone et d'état logique `is_hidden_for_ocr` / `pending_restore_anchor` distinct de `window.is_visible()`. Si un 1er `Alt+E` masquait temporairement la fenêtre via `hide_for_ocr_if_overlapping`, un 2e `Alt+E` pouvait lire `is_visible() == false` comme une fermeture utilisateur et replacer la fenêtre vers le curseur quand `is_pinned == false`.
+  - **Côté React (`App.tsx`, `styles.css`)** : `resizeOverlayHeight` était invoqué sans déduplication entière (`lastSentResizeRef`) à chaque callback `ResizeObserver`, et les timers de `set_size` différé n'étaient pas annulés sur `force-view-pricecheck` / `item-captured`. De plus, `.stash-rows-list` utilisait `max-height: calc(90vh - 14rem)`, créant un couplage avec la hauteur de fenêtre et risquant de rogner la dernière ligne contre le footer.
+- **Correctifs appliqués** :
+  1. **Garde anti-course Rust** (`lib.rs`, `win32.rs`) : ajout de `scan_seq: AtomicU64`, `is_hidden_for_ocr: AtomicBool` et `pending_restore_anchor: Mutex<Option<(i32, i32)>>` dans `OverlayState` (et `scan_seq` dans `ItemCapturedEvent`), vérifications `scan_seq` avant émission/`show`, conservation de l'ancre dans `hide_for_ocr_if_overlapping` et `capture_with_overlay_hidden`, purge sur `show` et fermeture volontaire (`hide_overlay_internal` / `Alt+W`), politique `resolve_overlay_show_position` verrouillée quand `was_visible_before_capture || is_hidden_for_ocr || is_pinned`. Log `[Alt+E]` enrichi (`seq`, `was_visible_before_capture`, `is_hidden_for_ocr`, `did_hide_for_ocr`, `is_pinned`, `old_pos`, `new_pos`, `old_size`, `new_size`, `reason`).
+  2. **Stabilité frontend** (`App.tsx`, `tauri-win32.ts`) : filtrage `lastScanSeqRef` sur `item-captured`, annulation immédiate de toute animation/`set_size` différé via `cancelPendingResizeAnimation()` sur `item-captured` et `force-view-pricecheck`, déduplication entière `lastSentResizeRef` avant d'appeler `resizeOverlayHeight`, zéro transition sur `Alt+E` successif en `pricecheck`, et aucun `key` ne remonte `.overlay-shell`.
+  3. **Hauteur `Patrimoine Stash` & bas de liste** (`App.tsx`, `styles.css`, `StashWealthPanel.tsx`) : plafond `Inventaire` abaissé à `min(620, 65% availHeight)` et `Optimiseur` à `min(700, 78% availHeight)` (resserrement automatique conservé), `.stash-wealth-panel` en `flex: 1 1 auto; min-height: 0`, `.stash-rows-list` en `flex: 1 1 auto; min-height: 0; max-height: 360px; overflow-y: auto; padding-bottom: 0.35rem`, et formatage des milliers sur les totaux Exalts (`2 605 ex` via `formatGroupedInt`).
+- **Tests & vérifications** : nouveau test Rust `consecutive_alt_e_during_ocr_hide_preserves_anchor_when_unpinned` ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay`, `cargo check` (0 warning) et `cargo test` (`44/44` tests unitaires + `1/1` test de régression OCR) OK ; `npm test` `43/44` (`385/386` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
