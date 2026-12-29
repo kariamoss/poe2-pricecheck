@@ -2,6 +2,25 @@
 
 Toutes les nouveautés, améliorations et corrections notables de **PoE2 Pricecheck**, rédigées pour les joueurs.
 
+## v1.11.0
+
+### Nouveautés
+- **Estimation des *Runeshape Combinations* (`Alt + E`)** : lecture automatique des combinaisons affichées à gauche de l'écran, valorisation immédiate des devises, objets et gemmes non taillées au niveau exact, mise en évidence de la meilleure récompense, fusion des pages successives au défilement et bouton discret **Estimer** pour les récompenses rares. Les scans restent consultables dans l'onglet **Récents**.
+- **Comparatif des meilleures devises (`Divine`, `Chaos`, `Exalt`)** : classement automatique de la devise la plus rentable selon la quantité choisie (sur la fiche devise, en badge rapide dans **Offres Live** et en tableau comparatif cliquable en tête de **Routes**), en tenant compte du taux net, des frais en or et de l'arrondi entier réel.
+- **Plages `min-max` dans *The Well of Souls*** : affichage inline des fourchettes de jet sur les choix de joyaux et d'équipement (ex. `6(6-9)%`), avec mise en valeur discrète des jets maximums et minimums.
+
+### Améliorations
+- **Offres Live intégrées dans *Currency Exchange*** : **Offres Live** devient le premier onglet de la vue d'échange (**Offres Live**, **Routes**, **Marché**, **Achat / Vente**), avec une barre unique partagée et la saisie directe de la quantité dans les cases **Je veux** et **J'ai** (bascule automatique vers le côté actif sans clic supplémentaire).
+- **Mémoire des carnets scannés par paire** : changer d'onglet ou de devise conserve chaque carnet **Offres Live** déjà scanné avec son horodatage, et un bouton en un clic permet de revenir instantanément au dernier carnet consulté.
+- **Routes bidirectionnelles et plus justes** : calcul complet dans les deux sens (vente d'un stock ou achat d'une quantité voulue), garde-fou contre les trajets à deux étapes imposant un surplus excessif, comparaison équitable à quantité réellement vendue égale et reliquat cohérent partout.
+- **Affichage plus épuré** : fiche devise allégée (tendance en pastille compacte, quantité et conversion réunies sur une seule ligne, séparateurs de milliers partout), panneau *The Well of Souls* simplifié (casse harmonisée, pastilles redondantes retirées) et disparition des `~` superflus devant les montants.
+- **Taux GGG reconnus pour les objets Abyss** : les *Preserved Cranium*, os, mâchoires, côtes, clavicules et invitations de Kulemak bénéficient désormais des vrais taux d'échange horaires et de leurs écarts face au marché.
+
+### Corrections
+- **Lecture des Offres Live plus fiable** : meilleure détection des offres partielles, des stocks absents (**No Stock** affiché clairement avec possibilité de placer une offre court ou long terme) et des paliers au stock illisible (conservés en achat direct au lieu d'être ignorés), sans jamais rogner les noms de devises sur les bords.
+- **Arrondis et gains plus honnêtes** : suppression des ratios trompeurs en achat direct ou en ordre prêt à saisir, alignement du reliquat laissé dans le coffre, affichage du gain réel reçu sur **Offres Live** (`+1 chaos` plutôt qu'une fausse économie) et séparation nette entre écart de taux et coût en or.
+- **Mise en page corrigée** : le badge **Meilleure** ne chevauche plus la colonne **Ordre réel** dans le tableau comparatif de **Routes**, et le double bouton retour en haut de *Currency Exchange* est retiré.
+
 ## v1.10.0
 
 ### Nouveautés
