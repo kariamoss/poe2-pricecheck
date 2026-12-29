@@ -8,10 +8,13 @@ import {
   buildStaticMetadataPathMap,
   computeCurrencyYield,
   computeDelta7dVsDivine,
+  evaluateLivePairCurrencyChoice,
   formatExchangeRatio,
+  getExchangePairStats,
   matchCurrencyFromOcrLines,
   matchCurrencyFromOcrText,
   matchParsedItemToExchange,
+  normalizeExchangeItemId,
   parseGggExchangeDigest,
   parsePoE2Item,
   parsePoeNinjaExchangeCatalog,
@@ -451,7 +454,7 @@ describe('currency-advisor: spread Direct vs Limit Order', () => {
     });
     expect(advice?.spreadAdvice.mode).toBe('limit');
     expect(advice?.spreadAdvice.liquidity).toBe('medium');
-    expect(advice?.spreadAdvice.label).toContain('Ordre limite conseillé');
+    expect(advice?.spreadAdvice.label).toContain('Ordre limite');
     expect(advice?.spreadAdvice.suggestedLimitRatio).toBeGreaterThan(9.4);
   });
 
@@ -474,7 +477,7 @@ describe('currency-advisor: spread Direct vs Limit Order', () => {
     });
     expect(advice?.spreadAdvice.mode).toBe('wide_spread');
     expect(advice?.spreadAdvice.liquidity).toBe('low');
-    expect(advice?.spreadAdvice.label).toContain('Spread large');
+    expect(advice?.spreadAdvice.label).toContain('Écart 40% · Ordre limite conseillé');
     expect(advice?.spreadAdvice.warning).toContain('1/10');
   });
 });
@@ -1033,5 +1036,620 @@ describe('currency-advisor: PoE2 readable ratios, 29x Transmute realism & OCR ma
     })!;
     expect(divSolo.relativeTrend.delta7dVsBenchmark).toBeUndefined();
     expect(divSolo.reserveVerdict.explanation).toBe('Référence liquide : +12.4% vs Exalt (7j)');
+  });
+});
+
+describe('currency-advisor: quantity-aware best currency election', () => {
+  const craniumRates = makeRates({
+    ratesInExalted: {
+      exalted: 1,
+      chaos: 18.067,
+      divine: 369.36,
+      'preserved-cranium': 97.2,
+    },
+    divineInExalted: 369.36,
+    chaosInExalted: 18.067,
+    divineInChaos: 369.36 / 18.067,
+    exchangeCatalog: {
+      'preserved-cranium': {
+        id: 'preserved-cranium',
+        name: 'Preserved Cranium',
+        category: 'Abyss',
+        primaryValue: 97.2 / 369.36,
+        valueInExalted: 97.2,
+        volumePrimaryValue: 40,
+      },
+      divine: {
+        id: 'divine',
+        name: 'Divine Orb',
+        category: 'Currency',
+        primaryValue: 1,
+        valueInExalted: 369.36,
+      },
+    },
+  });
+
+  it('elects Chaos over Exalt on Preserved Cranium x1 in poe.ninja fallback and excludes Divine (Min. 4 u)', () => {
+    const item = makeItem('Preserved Cranium', '1/10', 'Stackable Currency');
+    const advice = analyzeCurrencyItem(item, craniumRates, { locale: 'fr' })!;
+
+    expect(advice.hasRealMarketComparison).toBe(false);
+    expect(advice.bestCurrency).toBe('chaos');
+    expect(advice.estimatedReceiveInteger).toBe(5);
+    expect(advice.reasonShort).toBe('Moins de Gold');
+    expect(advice.goldSavedVsNext).toBe(97 * 120 - 5 * 160);
+    expect(advice.roundingNote).toContain('5 sur 5.4 chaos');
+    expect(advice.roundingNote).not.toContain('~');
+
+    const divRow = advice.comparisons.find((c) => c.currency === 'divine')!;
+    expect(divRow.stackReachable).toBe(false);
+    expect(divRow.minUnitsForOne).toBe(4);
+    expect(divRow.isBest).toBe(false);
+
+    const chaosRow = advice.comparisons.find((c) => c.currency === 'chaos')!;
+    expect(chaosRow.isBest).toBe(true);
+    expect(chaosRow.estimatedGoldForStack).toBe(800);
+
+    const exRow = advice.comparisons.find((c) => c.currency === 'exalted')!;
+    expect(exRow.isBest).toBe(false);
+    expect(exRow.estimatedGoldForStack).toBe(11_640);
+  });
+
+  it('reevaluates live when qty rises to 4 so Divine becomes eligible and enters ranking', () => {
+    const item = makeItem('Preserved Cranium', '1/10', 'Stackable Currency');
+    const adviceX1 = analyzeCurrencyItem(item, craniumRates, { locale: 'fr' })!;
+    const yieldX4 = computeCurrencyYield(adviceX1, 4, 'fr');
+
+    expect(yieldX4.ranking.mode).toBe('gold-fallback');
+    const divX4 = yieldX4.ranking.comparisons.find((c) => c.currency === 'divine')!;
+    expect(divX4.stackReachable).toBe(true);
+    expect(divX4.wholeQuoteUnitsForStack).toBe(1);
+    expect(divX4.estimatedGoldForStack).toBe(800);
+
+    // Divine (800g) beats Chaos (21 * 160 = 3360g) and Exalt (388 * 120 = 46560g) on Gold fee
+    expect(yieldX4.bestCurrency).toBe('divine');
+    expect(yieldX4.recommendedCurrency).toBe('divine');
+    expect(yieldX4.estimatedReceiveInteger).toBe(1);
+    expect(yieldX4.goldSavedVsNext).toBe(21 * 160 - 800);
+    expect(yieldX4.ranking.nextBestPair?.currency).toBe('chaos');
+    expect(yieldX4.roundingNote).toContain('1 sur 1.05 div');
+
+    // Also matches direct analyzeCurrencyItem with stackSizeOverride: 4
+    const adviceX4 = analyzeCurrencyItem(item, craniumRates, {
+      stackSizeOverride: 4,
+      locale: 'fr',
+    })!;
+    expect(adviceX4.bestCurrency).toBe('divine');
+    expect(adviceX4.estimatedReceiveInteger).toBe(1);
+  });
+
+  it('preserves GGG 1h net-of-Gold ranking on Divine Orb (Chaos beats Exalt) with no tildes', () => {
+    const divRates = makeRates({
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 10,
+        divine: 200,
+      },
+      divineInExalted: 200,
+      chaosInExalted: 10,
+      divineInChaos: 20,
+      exchangeCatalog: {
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 200,
+          volumePrimaryValue: 500,
+        },
+      },
+    });
+    const gggSnap: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'divine|exalted': {
+          baseId: 'divine',
+          quoteId: 'exalted',
+          baseVolume: 100,
+          quoteVolume: 20_400,
+          lowestRatio: 202,
+          highestRatio: 206,
+        },
+        'divine|chaos': {
+          baseId: 'divine',
+          quoteId: 'chaos',
+          baseVolume: 100,
+          quoteVolume: 2_000,
+          lowestRatio: 19.8,
+          highestRatio: 20.2,
+        },
+      },
+    };
+    const advice = analyzeCurrencyItem(makeItem('Divine Orb', '1/10'), divRates, {
+      exchangeSnapshot: gggSnap,
+      locale: 'fr',
+    })!;
+
+    // Exalt nominal +2% (204 vs 200) is eaten by Gold (24,480g ~ 12.24 ex vs 3,200g ~ 1.60 ex)
+    expect(advice.hasRealMarketComparison).toBe(true);
+    expect(advice.bestNominalCurrency).toBe('exalted');
+    expect(advice.bestCurrency).toBe('chaos');
+    expect(advice.reasonShort).toBe('Meilleur net après Gold');
+    expect(advice.goldInefficiencyWarning).toBe(true);
+    expect(advice.goldWarningMessage).not.toContain('~');
+    expect(advice.spreadAdvice.label).not.toContain('~');
+    expect(advice.accumulateMessage ?? '').not.toContain('~');
+  });
+
+  it('matches AbyssalBenchTicketJewel (live & legacy cached) to preserved-cranium and exposes rateDiffPct across all 3 pivots including Divine Min. 4 u', () => {
+    // 1. Fresh digest parsing normalizes Metadata/Items/.../AbyssalBenchTicketJewel -> preserved-cranium
+    expect(normalizeExchangeItemId('Metadata/Items/Currency/AbyssalBenchTicketJewel')).toBe(
+      'preserved-cranium',
+    );
+    expect(normalizeExchangeItemId('abyssalbenchticketjewellery')).toBe('preserved-collarbone');
+    expect(normalizeExchangeItemId('abyssalbenchticketarmour')).toBe('preserved-rib');
+    expect(normalizeExchangeItemId('abyssalbenchticketweaponhigh')).toBe('ancient-jawbone');
+    expect(normalizeExchangeItemId('abysspinnaclekey')).toBe('kulemaks-invitation');
+
+    const parsed = parseGggExchangeDigest(
+      {
+        next_change_id: 1798498800,
+        markets: [
+          {
+            league: 'Conquerors of Wraeclast',
+            market_pair: [
+              'Metadata/Items/Currency/AbyssalBenchTicketJewel',
+              'Metadata/Items/Currency/CurrencyAddModToRare',
+            ],
+            volume_traded: {
+              'Metadata/Items/Currency/AbyssalBenchTicketJewel': 713,
+              'Metadata/Items/Currency/CurrencyAddModToRare': 55070,
+            },
+            lowest_ratio: {
+              'Metadata/Items/Currency/AbyssalBenchTicketJewel': 1,
+              'Metadata/Items/Currency/CurrencyAddModToRare': 75,
+            },
+            highest_ratio: {
+              'Metadata/Items/Currency/AbyssalBenchTicketJewel': 1,
+              'Metadata/Items/Currency/CurrencyAddModToRare': 80,
+            },
+          },
+        ],
+      },
+      'Conquerors of Wraeclast',
+    )!;
+    expect(parsed.pairs['preserved-cranium|exalted']).toBeDefined();
+    expect(parsed.pairs['preserved-cranium|exalted']!.vwapRatio).toBeCloseTo(55070 / 713, 2);
+
+    // 2. Legacy disk-cached snapshot keyed by raw `abyssalbenchticketjewel|*` still resolves immediately
+    const legacySnap: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'cache',
+      pairs: {
+        'abyssalbenchticketjewel|exalted': {
+          baseId: 'abyssalbenchticketjewel',
+          quoteId: 'exalted',
+          baseVolume: 713,
+          quoteVolume: 55070,
+          lowestRatio: 72,
+          highestRatio: 82,
+          vwapRatio: 77.237,
+        },
+        'abyssalbenchticketjewel|chaos': {
+          baseId: 'abyssalbenchticketjewel',
+          quoteId: 'chaos',
+          baseVolume: 2400,
+          quoteVolume: 13391,
+          lowestRatio: 5.3,
+          highestRatio: 5.9,
+          vwapRatio: 5.58,
+        },
+        'abyssalbenchticketjewel|divine': {
+          baseId: 'abyssalbenchticketjewel',
+          quoteId: 'divine',
+          baseVolume: 808,
+          quoteVolume: 266,
+          lowestRatio: 0.25,
+          highestRatio: 0.5,
+          vwapRatio: 0.3292,
+        },
+      },
+    };
+    expect(getExchangePairStats(legacySnap, 'preserved-cranium', 'chaos')?.vwapRatio).toBeCloseTo(
+      5.58,
+      2,
+    );
+
+    const liveCraniumRates = makeRates({
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 18.12,
+        divine: 367.5,
+        'preserved-cranium': 100.62,
+      },
+      divineInExalted: 367.5,
+      chaosInExalted: 18.12,
+      divineInChaos: 367.5 / 18.12,
+      exchangeCatalog: {
+        'preserved-cranium': {
+          id: 'preserved-cranium',
+          name: 'Preserved Cranium',
+          category: 'Abyss',
+          primaryValue: 100.62 / 367.5,
+          valueInExalted: 100.62,
+          volumePrimaryValue: 877,
+        },
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 367.5,
+        },
+      },
+    });
+
+    const advice = analyzeCurrencyItem(
+      makeItem('Preserved Cranium', '2/10', 'Stackable Currency'),
+      liveCraniumRates,
+      { exchangeSnapshot: legacySnap, locale: 'fr' },
+    )!;
+    const yieldX2 = computeCurrencyYield(advice, 2, 'fr');
+
+    expect(advice.sources.gggCdn).toBe(true);
+    expect(advice.hasRealMarketComparison).toBe(true);
+    expect(advice.chaosInExalted).toBeCloseTo(18.12, 2);
+    expect(advice.divineInExalted).toBeCloseTo(367.5, 2);
+    expect(yieldX2.bestCurrency).toBe('chaos');
+
+    const chaosRow = yieldX2.ranking.comparisons.find((c) => c.currency === 'chaos')!;
+    const exRow = yieldX2.ranking.comparisons.find((c) => c.currency === 'exalted')!;
+    const divRow = yieldX2.ranking.comparisons.find((c) => c.currency === 'divine')!;
+
+    expect(chaosRow.unitExEquivalent).toBeCloseTo(5.58 * 18.12, 1);
+    expect(chaosRow.rateDiffPct).toBe(0);
+    expect(chaosRow.receiveQtyForStack).toBe(11);
+    expect(chaosRow.receiveExForStack).toBeCloseTo(11 * 18.12, 1);
+    expect(chaosRow.goldCost).toBe(11 * 160);
+    expect(chaosRow.goldDiffVsBest).toBe(0);
+
+    expect(exRow.unitExEquivalent).toBeCloseTo(77.237, 1);
+    expect(exRow.rateDiffPct).toBeLessThan(-20);
+    expect(exRow.goldDiffVsBest).toBeGreaterThan(10_000);
+
+    // Divine is below Min. 4 u for qty=2, yet still exposes its positive rateDiffPct & unreachableUpside
+    expect(divRow.stackReachable).toBe(false);
+    expect(divRow.minUnitsForOne).toBe(4);
+    expect(divRow.unitExEquivalent).toBeCloseTo(0.3292 * 367.5, 1);
+    expect(divRow.rateDiffPct).toBeGreaterThan(15);
+
+    expect(yieldX2.ranking.rateDiffVsNextPct).toBeGreaterThan(25);
+    expect(yieldX2.ranking.unreachableUpside).toEqual({
+      currency: 'divine',
+      minUnitsForOne: 4,
+      rateDiffPct: divRow.rateDiffPct,
+    });
+
+    // Better real rate wins even when the worse rate costs less Gold (Exalt +25% vs Chaos)
+    const highExRates = makeRates({
+      ratesInExalted: { exalted: 1, chaos: 10, divine: 200, 'preserved-cranium': 100 },
+      divineInExalted: 200,
+      chaosInExalted: 10,
+      divineInChaos: 20,
+      exchangeCatalog: {
+        'preserved-cranium': {
+          id: 'preserved-cranium',
+          name: 'Preserved Cranium',
+          category: 'Abyss',
+          primaryValue: 0.5,
+          valueInExalted: 100,
+          volumePrimaryValue: 300,
+        },
+      },
+    });
+    const exWinsSnap: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'preserved-cranium|exalted': {
+          baseId: 'preserved-cranium',
+          quoteId: 'exalted',
+          baseVolume: 100,
+          quoteVolume: 12_500,
+          lowestRatio: 122,
+          highestRatio: 128,
+          vwapRatio: 125,
+        },
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 100,
+          quoteVolume: 1_000,
+          lowestRatio: 9.8,
+          highestRatio: 10.2,
+          vwapRatio: 10,
+        },
+      },
+    };
+    const exWinsAdvice = analyzeCurrencyItem(
+      makeItem('Preserved Cranium', '2/10', 'Stackable Currency'),
+      highExRates,
+      { exchangeSnapshot: exWinsSnap, locale: 'fr' },
+    )!;
+    expect(exWinsAdvice.bestCurrency).toBe('exalted');
+  });
+
+  it('keeps rateDiffPct at 0 (separate from Gold delta) in poe.ninja fallback and guards against severe rounding loss', () => {
+    const item = makeItem('Preserved Cranium', '2/10', 'Stackable Currency');
+    const advice = analyzeCurrencyItem(item, craniumRates, { locale: 'fr' })!;
+    const yieldX2 = computeCurrencyYield(advice, 2, 'fr');
+
+    expect(yieldX2.ranking.mode).toBe('gold-fallback');
+    expect(yieldX2.ranking.rateDiffVsNextPct).toBe(0);
+    expect(yieldX2.ranking.unreachableUpside).toBeNull();
+
+    const chaosRow = yieldX2.ranking.comparisons.find((c) => c.currency === 'chaos')!;
+    const exRow = yieldX2.ranking.comparisons.find((c) => c.currency === 'exalted')!;
+    expect(chaosRow.rateDiffPct).toBe(0);
+    expect(exRow.rateDiffPct).toBe(0);
+    expect(exRow.goldDiffVsBest).toBeGreaterThan(20_000);
+
+    // Severe rounding loss guard: if Divine would floor 1.9 div -> 1 div (losing 47% value),
+    // never elect Divine just to save Gold!
+    const severeRoundRates = makeRates({
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 20,
+        divine: 200,
+        'preserved-cranium': 190,
+      },
+      divineInExalted: 200,
+      chaosInExalted: 20,
+      divineInChaos: 10,
+      exchangeCatalog: {
+        'preserved-cranium': {
+          id: 'preserved-cranium',
+          name: 'Preserved Cranium',
+          category: 'Abyss',
+          primaryValue: 190 / 200,
+          valueInExalted: 190,
+          volumePrimaryValue: 100,
+        },
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 200,
+        },
+      },
+    });
+    const roundAdvice = analyzeCurrencyItem(
+      makeItem('Preserved Cranium', '2/10', 'Stackable Currency'),
+      severeRoundRates,
+      { locale: 'fr' },
+    )!;
+    // At qty=2 (380 ex): Divine floors 1.9 -> 1 div (200 ex, -47.4%!) while Chaos gets 19 chaos (380 ex)
+    expect(roundAdvice.bestCurrency).not.toBe('divine');
+    expect(roundAdvice.bestCurrency).toBe('chaos');
+  });
+
+  it('never rounds 3.04 : 1 div down to 3 : 1 div beside Min. 4 u and keeps FR/EN spread labels concise', () => {
+    expect(formatExchangeRatio(1 / 3.04, 'divine')).toBe('3.04 : 1 div');
+    expect(formatExchangeRatio(1 / 3.003, 'divine')).toBe('3.1 : 1 div');
+    expect(formatExchangeRatio(1 / 3.0, 'divine')).toBe('3 : 1 div');
+    expect(formatExchangeRatio(0.3292, 'divine')).toBe('3.04 : 1 div');
+
+    const craniumRates = makeRates({
+      ratesInExalted: { exalted: 1, chaos: 18.12, divine: 367.5, 'preserved-cranium': 100 },
+      divineInExalted: 367.5,
+      chaosInExalted: 18.12,
+      divineInChaos: 367.5 / 18.12,
+      exchangeCatalog: {
+        'preserved-cranium': {
+          id: 'preserved-cranium',
+          name: 'Preserved Cranium',
+          category: 'Abyss',
+          primaryValue: 100 / 367.5,
+          valueInExalted: 100,
+          volumePrimaryValue: 500,
+        },
+      },
+    });
+    const wideSnap: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 300,
+          quoteVolume: 1650,
+          lowestRatio: 4.6,
+          highestRatio: 6.4,
+          vwapRatio: 5.5,
+        },
+        'preserved-cranium|divine': {
+          baseId: 'preserved-cranium',
+          quoteId: 'divine',
+          baseVolume: 100,
+          quoteVolume: 33,
+          lowestRatio: 0.3,
+          highestRatio: 0.35,
+          vwapRatio: 1 / 3.04,
+        },
+      },
+    };
+    const frAdvice = analyzeCurrencyItem(
+      makeItem('Preserved Cranium', '2/10', 'Stackable Currency'),
+      craniumRates,
+      { exchangeSnapshot: wideSnap, locale: 'fr' },
+    )!;
+    const enAdvice = analyzeCurrencyItem(
+      makeItem('Preserved Cranium', '2/10', 'Stackable Currency'),
+      craniumRates,
+      { exchangeSnapshot: wideSnap, locale: 'en' },
+    )!;
+
+    const divFr = frAdvice.comparisons.find((c) => c.currency === 'divine')!;
+    expect(divFr.minUnitsForOne).toBe(4);
+    expect(divFr.formattedRatio).toBe('3.04 : 1 div');
+    expect(divFr.formattedRatio).not.toBe('3 : 1 div');
+
+    expect(frAdvice.spreadAdvice.liquidityLabel).toBe('Haute');
+    expect(frAdvice.spreadAdvice.label).toBe('Écart 33% · Ordre limite conseillé');
+    expect(enAdvice.spreadAdvice.liquidityLabel).toBe('High');
+    expect(enAdvice.spreadAdvice.label).toBe('33% spread · Limit order advised');
+  });
+
+  it('evaluates live pair currency choice in sell and buy directions and skips pivot<->pivot', () => {
+    const rates = makeRates({
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 18,
+        divine: 360,
+        'preserved-cranium': 100,
+        'omen-of-refreshment': 3,
+      },
+      divineInExalted: 360,
+      chaosInExalted: 18,
+      divineInChaos: 20,
+      exchangeCatalog: {
+        'preserved-cranium': {
+          id: 'preserved-cranium',
+          name: 'Preserved Cranium',
+          category: 'Abyss',
+          primaryValue: 100 / 360,
+          valueInExalted: 100,
+          volumePrimaryValue: 500,
+        },
+        'omen-of-refreshment': {
+          id: 'omen-of-refreshment',
+          name: 'Omen of Refreshment',
+          category: 'Ritual',
+          primaryValue: 3 / 360,
+          valueInExalted: 3,
+          volumePrimaryValue: 200,
+        },
+      },
+    });
+    const gggSnap: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'preserved-cranium|exalted': {
+          baseId: 'preserved-cranium',
+          quoteId: 'exalted',
+          baseVolume: 500,
+          quoteVolume: 40_000,
+          lowestRatio: 75,
+          highestRatio: 85,
+          vwapRatio: 80,
+        },
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 500,
+          quoteVolume: 2_800,
+          lowestRatio: 5.3,
+          highestRatio: 5.9,
+          vwapRatio: 5.6, // 100.8 ex/u
+        },
+        'preserved-cranium|divine': {
+          baseId: 'preserved-cranium',
+          quoteId: 'divine',
+          baseVolume: 500,
+          quoteVolume: 165,
+          lowestRatio: 0.3,
+          highestRatio: 0.36,
+          vwapRatio: 0.33, // 118.8 ex/u (Min. 4 u)
+        },
+        'omen-of-refreshment|chaos': {
+          baseId: 'omen-of-refreshment',
+          quoteId: 'chaos',
+          baseVolume: 1_000,
+          quoteVolume: 180,
+          lowestRatio: 0.16,
+          highestRatio: 0.2,
+          vwapRatio: 0.18, // 3.24 ex/u (expensive to buy)
+        },
+        'omen-of-refreshment|exalted': {
+          baseId: 'omen-of-refreshment',
+          quoteId: 'exalted',
+          baseVolume: 1_000,
+          quoteVolume: 2_700,
+          lowestRatio: 2.5,
+          highestRatio: 2.9,
+          vwapRatio: 2.7, // 2.70 ex/u (cheaper to buy!)
+        },
+      },
+    };
+
+    // 1. Pivot <-> Pivot returns null
+    expect(
+      evaluateLivePairCurrencyChoice({
+        wantName: 'Divine Orb',
+        haveName: 'Chaos Orb',
+        qty: 1,
+        qtySide: 'want',
+        rates,
+        exchangeSnapshot: gggSnap,
+      }),
+    ).toBeNull();
+
+    // 2. SELL direction: selling 2 Preserved Cranium for Exalt -> Chaos is meaningfully better + Divine upside at x4
+    const sellEval = evaluateLivePairCurrencyChoice({
+      wantName: 'Exalted Orb',
+      haveName: 'Preserved Cranium',
+      qty: 2,
+      qtySide: 'have',
+      rates,
+      exchangeSnapshot: gggSnap,
+      locale: 'fr',
+    })!;
+    expect(sellEval.direction).toBe('sell');
+    expect(sellEval.currentCurrency).toBe('exalted');
+    expect(sellEval.bestCurrency).toBe('chaos');
+    expect(sellEval.isCurrentBest).toBe(false);
+    expect(sellEval.isMeaningfullyBetter).toBe(true);
+    expect(sellEval.diffPct).toBeGreaterThan(20);
+    expect(sellEval.unreachableUpside?.currency).toBe('divine');
+    expect(sellEval.unreachableUpside?.minUnitsForOne).toBe(4);
+
+    // 3. BUY direction: buying 10 Omen of Refreshment with Chaos -> Exalt is meaningfully cheaper (negative diffPct)
+    const buyEval = evaluateLivePairCurrencyChoice({
+      wantName: 'Omen of Refreshment',
+      haveName: 'Chaos Orb',
+      qty: 10,
+      qtySide: 'want',
+      rates,
+      exchangeSnapshot: gggSnap,
+      locale: 'fr',
+    })!;
+    expect(buyEval.direction).toBe('buy');
+    expect(buyEval.currentCurrency).toBe('chaos');
+    expect(buyEval.bestCurrency).toBe('exalted');
+    expect(buyEval.isCurrentBest).toBe(false);
+    expect(buyEval.isMeaningfullyBetter).toBe(true);
+    expect(buyEval.diffPct).toBeLessThan(-10);
+
+    // 4. BUY direction when already using best currency (Exalt)
+    const buyBest = evaluateLivePairCurrencyChoice({
+      wantName: 'Omen of Refreshment',
+      haveName: 'Exalted Orb',
+      qty: 10,
+      qtySide: 'want',
+      rates,
+      exchangeSnapshot: gggSnap,
+      locale: 'fr',
+    })!;
+    expect(buyBest.isCurrentBest).toBe(true);
+    expect(buyBest.bestCurrency).toBe('exalted');
   });
 });

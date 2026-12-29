@@ -19,6 +19,8 @@ export interface OrderbookEntry {
   /** Inverse ratio: how many `I WANT` units per 1 `I HAVE` unit */
   wantPerHave: number;
   stock: number;
+  /** True when OCR read a valid ratio but missed the aligned `Stock` integer. */
+  stockUnknown?: boolean;
   isTailBucket: boolean;
   tailOperator?: '<' | '>';
   rawRatio: string;
@@ -37,6 +39,8 @@ export interface ParsedOrderbookCurrency {
 export interface ParsedExchangeOrderbook {
   available: OrderbookEntry[];
   competing: OrderbookEntry[];
+  /** True when PoE2 explicitly displayed `No Stock` / `There are no available trades for these two items`. */
+  noAvailableStock?: boolean;
   wantCurrency?: ParsedOrderbookCurrency;
   haveCurrency?: ParsedOrderbookCurrency;
   panelBounds: {
@@ -91,6 +95,10 @@ export interface OrderbookStrategy {
   formattedRatio: string;
   savingsHave: number;
   savingsPct: number;
+  /** Extra whole `want` units received vs Instant Fill when `haveQty` is identical (`qtySide === 'have'`) */
+  gainWantQty?: number;
+  /** Percentage gain on received `want` units vs Instant Fill when `haveQty` is identical */
+  gainWantPct?: number;
   estimatedGold: number;
   goldNote: string;
   isRecommended: boolean;
@@ -137,6 +145,8 @@ export interface LiveOrderbookAnalysis {
   wantQty: number;
   qty: number;
   qtySide: OrderbookQtySide;
+  /** True when the game explicitly showed `No Stock` / no sellers available. */
+  noAvailableStock?: boolean;
   bestAsk?: OrderbookEntry;
   bestBid?: OrderbookEntry;
   /** First serious non-dust COMPETING level after skipping leading dust */
@@ -233,20 +243,81 @@ function isCompetingTradesHeader(raw: string): boolean {
   );
 }
 
+function editDistanceLe(a: string, b: string, maxDist: number): boolean {
+  if (Math.abs(a.length - b.length) > maxDist) return false;
+  if (a === b) return true;
+  const dp: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0]!;
+    dp[0] = i;
+    let rowMin = dp[0]!;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j]!;
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
+      prev = tmp;
+      if (dp[j]! < rowMin) rowMin = dp[j]!;
+    }
+    if (rowMin > maxDist) return false;
+  }
+  return dp[b.length]! <= maxDist;
+}
+
+function isMarketRatioHeader(raw: string): boolean {
+  const norm = normalizeHeaderToken(raw);
+  const compact = norm.replace(/ /g, '');
+  return compact.includes('MARKETRATIO') || (norm.includes('MARKET') && norm.includes('RAT'));
+}
+
+function isNoStockBanner(raw: string): boolean {
+  const norm = normalizeHeaderToken(raw);
+  const compact = norm.replace(/ /g, '');
+  return (
+    compact === 'NOSTOCK' ||
+    compact.includes('NOSTOCK') ||
+    compact.includes('NOSPOCK') ||
+    compact.includes('NOAVAILABLETRADE') ||
+    compact.includes('NOAVAILABLEOFFER') ||
+    compact.includes('FORTHESETWOITEM') ||
+    compact.includes('THESETWOITEM') ||
+    compact.includes('AVAILABLETRADESFORTHESE') ||
+    (norm.includes('NO') && (norm.includes('STOCK') || norm.includes('SPOCK'))) ||
+    (norm.includes('AVAILABLE') && norm.includes('THESE') && norm.includes('ITEMS'))
+  );
+}
+
 function isRatioColumnHeader(raw: string): boolean {
   const norm = normalizeHeaderToken(raw);
-  return norm === 'RATIO' || norm === 'RATLO' || norm === 'RATQ' || norm.startsWith('RATIO ');
+  const first = norm.split(' ')[0] ?? '';
+  return (
+    norm === 'RATIO' ||
+    norm === 'RATLO' ||
+    norm === 'RATQ' ||
+    norm.startsWith('RATIO ') ||
+    /^R[A4]T[IL1][O0Q]$/.test(first) ||
+    (first.length >= 4 && first.length <= 6 && editDistanceLe(first, 'RATIO', 1))
+  );
 }
 
 function isStockColumnHeader(raw: string): boolean {
   const norm = normalizeHeaderToken(raw);
-  return norm === 'STOCK' || norm === 'STQCK' || norm === 'STOCX' || norm.endsWith(' STOCK');
+  const parts = norm.split(' ');
+  const last = parts[parts.length - 1] ?? '';
+  return (
+    norm === 'STOCK' ||
+    norm === 'STQCK' ||
+    norm === 'STOCX' ||
+    norm === 'SPOCK' ||
+    norm.endsWith(' STOCK') ||
+    /^S[TP][O0C][CG][KX]$/.test(last) ||
+    (last.length >= 4 && last.length <= 6 && editDistanceLe(last, 'STOCK', 2) && !last.includes('STAK'))
+  );
 }
 
 function isColumnHeaderLine(raw: string): boolean {
   const norm = normalizeHeaderToken(raw);
   if (norm === 'RATIO STOCK' || norm === 'STOCK RATIO') return true;
-  return isRatioColumnHeader(raw) || isStockColumnHeader(raw);
+  return isRatioColumnHeader(raw) || isStockColumnHeader(raw) || isNoStockBanner(raw);
 }
 
 function sanitizeRatioNumber(raw: string): number {
@@ -264,8 +335,11 @@ function sanitizeRatioNumber(raw: string): number {
 export type RatioOrientation = 'want-gt-1' | 'have-gt-1';
 
 /**
- * Deduplicate strongly overlapping OCR segments on the same line (`|x1-x2| <= 12`, `|y1-y2| <= 8`),
- * keeping the longest/most complete segment so a stray stub (e.g. `Black`) never pollutes `Blacksmith's`.
+ * Deduplicate strongly overlapping OCR segments on the same line using 2D bounding-box overlap:
+ * - Same anchor (`|x1-x2| <= 12`, `|y1-y2| <= 8`), OR
+ * - Shorter segment contained in / strongly overlapping a longer segment on the same horizontal line
+ *   (`overlapX / minWidth >= 0.5 && overlapY / minHeight >= 0.45`), preventing Pass-1/Pass-2 stubs
+ *   like `670` inside `> 1 : 670` or `Exall` on top of `Exalted Orb` from polluting parsing or Stock.
  */
 function deduplicateOverlappingSegments(rawLines: readonly OcrLineRect[]): OcrLineRect[] {
   const valid = rawLines.filter((l) => l.text.trim().length > 0);
@@ -277,9 +351,38 @@ function deduplicateOverlappingSegments(rawLines: readonly OcrLineRect[]): OcrLi
   );
 
   for (const seg of sorted) {
-    const isDuplicate = kept.some(
-      (k) => Math.abs(k.x - seg.x) <= 12 && Math.abs(k.y - seg.y) <= 8,
-    );
+    const sx1 = seg.x;
+    const sy1 = seg.y;
+    const sx2 = seg.x + Math.max(1, seg.width);
+    const sy2 = seg.y + Math.max(1, seg.height);
+    const sw = sx2 - sx1;
+    const sh = sy2 - sy1;
+
+    const isDuplicate = kept.some((k) => {
+      if (Math.abs(k.x - seg.x) <= 12 && Math.abs(k.y - seg.y) <= 8) {
+        return true;
+      }
+      const kx1 = k.x;
+      const ky1 = k.y;
+      const kx2 = k.x + Math.max(1, k.width);
+      const ky2 = k.y + Math.max(1, k.height);
+      const kw = kx2 - kx1;
+      const kh = ky2 - ky1;
+
+      const overlapX = Math.max(0, Math.min(sx2, kx2) - Math.max(sx1, kx1));
+      const overlapY = Math.max(0, Math.min(sy2, ky2) - Math.max(sy1, ky1));
+      const minW = Math.min(sw, kw);
+      const minH = Math.min(sh, kh);
+      if (overlapX / minW >= 0.5 && overlapY / minH >= 0.45) {
+        return true;
+      }
+      // Guard against right-aligned text stubs sharing start x or y band with `>`/`<` prefix
+      const sameBand = Math.abs((sy1 + sy2) * 0.5 - (ky1 + ky2) * 0.5) <= 8;
+      if (sameBand && sx1 >= kx1 - 4 && sx2 <= kx2 + 4 && k.text.includes(seg.text.trim())) {
+        return true;
+      }
+      return false;
+    });
     if (!isDuplicate) {
       kept.push(seg);
     }
@@ -619,11 +722,60 @@ function draftOrderbookSection(
   }
 
   const ratioRows = groupColumnSegments(ratioSegs, 10);
-  const stockRows = groupColumnSegments(stockSegs, 10)
-    .map((r) => ({ cy: r.cy, stock: parseOrderbookStock(r.text), used: false }))
-    .filter((r): r is { cy: number; stock: number; used: boolean } => r.stock !== null);
+  // Pre-group stock column segments into horizontal bands; if a band holds 2+ widely separated
+  // numeric tokens (e.g. OCR missed `:` so `681` landed right of `splitX` beside Stock `681`),
+  // keep them unmerged so we can reconstruct `1 : 681` + Stock `681` cleanly.
+  const rawStockBands = groupSegmentsByVerticalBand(stockSegs, 10);
+  const stockRows: Array<{ cy: number; stock: number; used: boolean }> = [];
+  const leakedRatioByBand: Array<{ cy: number; text: string; x: number }> = [];
 
-  for (const rRow of ratioRows) {
+  for (const band of rawStockBands) {
+    const cy = band.reduce((sum, s) => sum + (s.y + s.height * 0.5), 0) / band.length;
+    if (band.length >= 2) {
+      const first = band[0]!;
+      const last = band[band.length - 1]!;
+      const gap = last.x - (first.x + first.width);
+      // If there's a wide column gap (>= 18px) and the leftmost token matches a valid ratio component
+      // while the right side parses as a Stock integer, split them back into ratio part + Stock!
+      const leftRatioBand = band.slice(0, band.length - 1);
+      const leftGap = last.x - (leftRatioBand[leftRatioBand.length - 1]!.x + leftRatioBand[leftRatioBand.length - 1]!.width);
+      const leftText = leftRatioBand.map((s) => s.text.trim()).join(' ');
+      const rightStock = parseOrderbookStock(last.text);
+      const hasAlignedBareRatio = ratioRows.some(
+        (r) =>
+          Math.abs(r.cy - cy) <= 12 &&
+          !parseOrderbookRatio(r.text) &&
+          /^\d+(?:[.,]\d+)?\s*:?$/.test(r.text.trim()),
+      );
+      if (hasAlignedBareRatio && leftGap >= 16 && rightStock !== null && /^\d+(?:[.,]\d+)?$/.test(leftText)) {
+        leakedRatioByBand.push({ cy, text: leftText, x: first.x });
+        stockRows.push({ cy, stock: rightStock, used: false });
+        continue;
+      }
+      void gap;
+    }
+    const joined = band.map((s) => s.text.trim()).join(' ');
+    const parsedStock = parseOrderbookStock(joined);
+    if (parsedStock !== null) {
+      stockRows.push({ cy, stock: parsedStock, used: false });
+    }
+  }
+
+  // Merge any leaked ratio fragments (`681` that sat right of `splitX`) back into their aligned `ratioRows`
+  const mergedRatioRows = ratioRows.map((r) => {
+    const leakedIdx = leakedRatioByBand.findIndex((l) => Math.abs(l.cy - r.cy) <= 12);
+    if (leakedIdx >= 0) {
+      const [leaked] = leakedRatioByBand.splice(leakedIdx, 1);
+      const baseLeft = r.text.trim().replace(/\s*:\s*$/, '');
+      return {
+        ...r,
+        text: `${baseLeft} : ${leaked!.text}`,
+      };
+    }
+    return r;
+  });
+
+  for (const rRow of mergedRatioRows) {
     if (
       isAvailableTradesHeader(rRow.text) ||
       isCompetingTradesHeader(rRow.text) ||
@@ -659,6 +811,12 @@ function draftOrderbookSection(
         });
         continue;
       }
+      // Keep valid ratios even when OCR missed the aligned `Stock` integer (shown as `—` in UI)
+      complete.push({
+        cy: rRow.cy,
+        entry: { ...parsedRatio, stock: 0, stockUnknown: true },
+      });
+      continue;
     }
 
     // Fallback: fused Ratio + Stock inside the left column itself (e.g. "1.56 1 142")
@@ -898,7 +1056,32 @@ function sanitizeMonotonicOrderbook(
     }
   }
 
-  if (filtered.length <= 2) return filtered;
+  if (filtered.length === 2) {
+    // Reject truncated/gross outlier even in a 2-row section (e.g. COMPETING `6.60 : 1` -> `35 : 1`,
+    // where `35` is a fragmented `7.35` — > 3x jump in `havePerWant`).
+    const first = filtered[0]!;
+    const second = filtered[1]!;
+    const ratioGap =
+      first.havePerWant > 0 && second.havePerWant > 0
+        ? Math.max(first.havePerWant / second.havePerWant, second.havePerWant / first.havePerWant)
+        : 1;
+    if (ratioGap > 3.0) {
+      // For `COMPETING` (`desc`), a huge downward rate drop on row 2 is typically a truncated leading digit
+      // (e.g. `7.35 : 1` -> `35 : 1`), regardless of whether row 1 had its `Stock` read by OCR.
+      if (direction === 'desc' && second.havePerWant < first.havePerWant) {
+        return [first];
+      }
+      const firstIsStockKnown = !first.stockUnknown && first.stock > 0;
+      const secondIsStockKnown = !second.stockUnknown && second.stock > 0;
+      if (direction === 'asc' && first.havePerWant < second.havePerWant && !firstIsStockKnown && secondIsStockKnown) {
+        return [second];
+      }
+      return [first];
+    }
+    return filtered;
+  }
+
+  if (filtered.length < 2) return filtered;
 
   const out: OrderbookEntry[] = [];
   for (let i = 0; i < filtered.length; i++) {
@@ -1233,7 +1416,20 @@ export function parseExchangeOrderbookFromOcr(
     competing: OcrLineRect[];
     ratio: OcrLineRect[];
     stock: OcrLineRect[];
-  } = { available: [], competing: [], ratio: [], stock: [] };
+    marketRatio: OcrLineRect[];
+    wantHeader: OcrLineRect[];
+    haveHeader: OcrLineRect[];
+    noStock: OcrLineRect[];
+  } = {
+    available: [],
+    competing: [],
+    ratio: [],
+    stock: [],
+    marketRatio: [],
+    wantHeader: [],
+    haveHeader: [],
+    noStock: [],
+  };
 
   for (const band of preBands) {
     // Build contiguous spans inside the band (gap <= 32px)
@@ -1262,7 +1458,15 @@ export function parseExchangeOrderbookFromOcr(
 
     for (const sp of spans) {
       const norm = normalizeHeaderToken(sp.text);
-      if (isAvailableTradesHeader(sp.text)) {
+      if (isNoStockBanner(sp.text)) {
+        headerSegments.noStock.push(sp);
+      } else if (isMarketRatioHeader(sp.text)) {
+        headerSegments.marketRatio.push(sp);
+      } else if (isWantHeader(sp.text)) {
+        headerSegments.wantHeader.push(sp);
+      } else if (isHaveHeader(sp.text)) {
+        headerSegments.haveHeader.push(sp);
+      } else if (isAvailableTradesHeader(sp.text)) {
         headerSegments.available.push(sp);
       } else if (isCompetingTradesHeader(sp.text)) {
         headerSegments.competing.push(sp);
@@ -1410,11 +1614,29 @@ export function parseExchangeOrderbookFromOcr(
     availCy ?? Infinity,
     compCy ?? Infinity,
   );
-  // Currency boxes (`I WANT` / `I HAVE`) sit near the top of the capture around the `Market Ratio` bar.
-  const currencyZoneMaxY = Math.min(
-    payload.captureHeight > 0 ? payload.captureHeight : Infinity,
-    firstSectionCy + 140,
+  // Currency boxes (`I WANT` / `I HAVE`) sit on the horizontal band around `MARKET RATIO`
+  // or slightly above/beside the tooltip header — never depend on both headers being present.
+  const marketRatioHeader = headerSegments.marketRatio[0];
+  const anchorSideHeaderY = Math.min(
+    marketRatioHeader?.y ?? Infinity,
+    headerSegments.wantHeader[0]?.y ?? Infinity,
+    headerSegments.haveHeader[0]?.y ?? Infinity,
   );
+  const currencyZoneMinY = Number.isFinite(anchorSideHeaderY)
+    ? Math.max(0, anchorSideHeaderY - 20)
+    : 0;
+  const currencyZoneMaxY = Number.isFinite(anchorSideHeaderY)
+    ? Math.min(
+        payload.captureHeight > 0 ? payload.captureHeight : Infinity,
+        anchorSideHeaderY + 140,
+      )
+    : Math.min(
+        payload.captureHeight > 0 ? payload.captureHeight : Infinity,
+        firstSectionCy + 140,
+      );
+  const sideSplitX = marketRatioHeader
+    ? marketRatioHeader.x + marketRatioHeader.width * 0.5
+    : sectionCenterX;
 
   let panelBottom = headerMinY;
 
@@ -1423,16 +1645,34 @@ export function parseExchangeOrderbookFromOcr(
     const cy = seg.y + seg.height * 0.5;
 
     if (cx < panelLeft) {
-      if (cy <= currencyZoneMaxY) {
+      if (cy >= currencyZoneMinY && cy <= currencyZoneMaxY) {
         leftSideSegs.push(seg);
       }
       continue;
     }
     if (cx > panelRight) {
-      if (cy <= currencyZoneMaxY) {
+      if (cy >= currencyZoneMinY && cy <= currencyZoneMaxY) {
         rightSideSegs.push(seg);
       }
       continue;
+    }
+
+    // Also capture a currency name slightly protruding inside the outer edge of `panelLeft`/`panelRight`
+    // when it sits on the `MARKET RATIO` / `I WANT` / `I HAVE` horizontal band above the orderbook rows.
+    if (
+      cy >= currencyZoneMinY &&
+      cy <= Math.min(currencyZoneMaxY, firstSectionCy - 8) &&
+      !isNoStockBanner(seg.text) &&
+      !isMarketRatioHeader(seg.text) &&
+      !isColumnHeaderLine(seg.text) &&
+      !isWantHeader(seg.text) &&
+      !isHaveHeader(seg.text)
+    ) {
+      if (cx < sideSplitX) {
+        leftSideSegs.push(seg);
+      } else {
+        rightSideSegs.push(seg);
+      }
     }
 
     // Strictly inside the central tooltip panel
@@ -1499,7 +1739,16 @@ export function parseExchangeOrderbookFromOcr(
   );
   const { available, competing } = rejectCrossSideTopOutliers(cleanAvailRaw, cleanCompRaw);
 
-  if (available.length === 0 && competing.length === 0) {
+  const hasNoStockBanner = headerSegments.noStock.length > 0;
+  const hasAvailHeader = Boolean(headerSegments.available[0] || syntheticAvailHeader);
+  const hasCompHeader = Boolean(headerSegments.competing[0] || syntheticCompHeader);
+  // In PoE2, AVAILABLE TRADES always renders above COMPETING TRADES whenever any seller exists.
+  // So COMPETING with >= 1 valid level and zero AVAILABLE header/levels implies real `No Stock`.
+  const noAvailableStock =
+    available.length === 0 &&
+    (hasNoStockBanner || (hasCompHeader && !hasAvailHeader && competing.length >= 1));
+
+  if (available.length === 0 && competing.length === 0 && !hasNoStockBanner) {
     return null;
   }
 
@@ -1519,6 +1768,7 @@ export function parseExchangeOrderbookFromOcr(
   const result: ParsedExchangeOrderbook = {
     available,
     competing,
+    ...(noAvailableStock ? { noAvailableStock: true } : {}),
     panelBounds: {
       left: roundTo(panelLeft, 1),
       right: roundTo(panelRight, 1),
@@ -1661,10 +1911,15 @@ export function simulateInstantFill(
   let levelsConsumed = 0;
   let worstRatioUsed: string | undefined;
 
+  let usedUnknownStock = false;
   for (const level of available) {
     if (remaining <= 0) break;
-    if (level.isTailBucket || level.stock <= 0 || level.havePerWant <= 0) continue;
-    const take = Math.min(remaining, level.stock);
+    if (level.isTailBucket || level.havePerWant <= 0) continue;
+    const isUnknownStock = Boolean(level.stockUnknown);
+    if (!isUnknownStock && level.stock <= 0) continue;
+    // Never skip a valid best `AVAILABLE` price solely because OCR missed its `Stock` integer
+    const take = isUnknownStock ? remaining : Math.min(remaining, level.stock);
+    if (isUnknownStock) usedUnknownStock = true;
     totalHaveCost += take * level.havePerWant;
     filled += take;
     remaining -= take;
@@ -1688,6 +1943,10 @@ export function simulateInstantFill(
     warning = isFr
       ? `Slippage +${slippagePct.toFixed(1)}% (${levelsConsumed} paliers, jusqu'a ${worstRatioUsed ?? best.rawRatio}).`
       : `Slippage +${slippagePct.toFixed(1)}% (${levelsConsumed} levels, up to ${worstRatioUsed ?? best.rawRatio}).`;
+  } else if (usedUnknownStock) {
+    warning = isFr
+      ? 'Stock non lu sur le meilleur palier.'
+      : 'Unread stock on the best level.';
   }
 
   const out: InstantFillSimulation = {
@@ -2006,9 +2265,12 @@ function simulateInstantFillFromHave(
 
   for (const level of available) {
     if (remainingHave <= 0) break;
-    if (level.isTailBucket || level.stock <= 0 || level.havePerWant <= 0) continue;
-    const levelHaveCap = level.stock * level.havePerWant;
-    const spendHave = Math.min(remainingHave, levelHaveCap);
+    if (level.isTailBucket || level.havePerWant <= 0) continue;
+    const isUnknownStock = Boolean(level.stockUnknown);
+    if (!isUnknownStock && level.stock <= 0) continue;
+    const spendHave = isUnknownStock
+      ? remainingHave
+      : Math.min(remainingHave, level.stock * level.havePerWant);
     const takeWant = spendHave / level.havePerWant;
     totalHaveSpent += spendHave;
     filledWant += takeWant;
@@ -2293,6 +2555,8 @@ export function buildOrderbookStrategies(
     ? 'Gold non remboursé si annulé.'
     : 'Gold not refunded if cancelled.';
 
+  const noAvailableStock = Boolean(orderbook.noAvailableStock && orderbook.available.length === 0);
+
   // 1. Instant Buy strategy
   if (instantFill && bestAsk) {
     const effHavePerWant = instantFill.effectiveHavePerWant;
@@ -2337,10 +2601,12 @@ export function buildOrderbookStrategies(
       instantHave = Math.max(1, Math.ceil(instantFill.totalHaveCost - 1e-9));
       formattedRatio = formatOrderbookRatioPair(instantWant, instantHave);
 
-      // Avoid misleading integer rounding like `1 : 1` when `totalHaveCost < 1` (e.g. `wantQty = 1` on `1.56 : 1`)
+      // Avoid misleading integer rounding like `1 : 1` when `totalHaveCost < 1` (e.g. `wantQty = 1` on `5.56 : 1`).
+      // Always floor `instantWant` so the submitted ratio (`5 : 1`) is guaranteed executable vs `5.56 : 1`
+      // (never `6 : 1`, which demands more `I WANT` per `I HAVE` than the best available offer).
       if (instantFill.totalHaveCost < 1 && effWantPerHave > 0) {
         instantHave = 1;
-        instantWant = Math.max(1, Math.round(effWantPerHave));
+        instantWant = Math.max(1, Math.floor(instantHave * effWantPerHave + 1e-9));
         formattedRatio = formatOrderbookRatioPair(effWantPerHave, 1);
         isRoundedMinUnit = true;
         roundingNote = isFr
@@ -2393,21 +2659,58 @@ export function buildOrderbookStrategies(
       savingsHave: 0,
       savingsPct: 0,
       estimatedGold: 0,
-      goldNote: isFr ? 'Aucun ordre AVAILABLE visible.' : 'No visible AVAILABLE offers.',
+      goldNote: noAvailableStock
+        ? isFr
+          ? 'Aucun vendeur dispo (No Stock).'
+          : 'No sellers available (No Stock).'
+        : isFr
+          ? 'Aucun ordre AVAILABLE visible.'
+          : 'No visible AVAILABLE offers.',
       isRecommended: false,
       available: false,
-      unavailableReason: isFr ? 'Aucun palier AVAILABLE visible.' : 'No visible AVAILABLE levels.',
+      unavailableReason: noAvailableStock
+        ? isFr
+          ? 'Aucun vendeur dispo (No Stock).'
+          : 'No sellers available (No Stock).'
+        : isFr
+          ? 'Aucun palier AVAILABLE visible.'
+          : 'No visible AVAILABLE levels.',
     });
   }
 
   const refHavePerWant = instantFill?.effectiveHavePerWant ?? bestAsk?.havePerWant;
+  const instantStratRef = strategies.find((s) => s.kind === 'instant' && s.available);
 
   // 2. Short-term Order (strictly ahead of `shortTermAnchor`, skipping leading dust)
   let shortPair: { wantQty: number; haveQty: number } | null = null;
   let shortSavingsPctRaw = 0;
   let shortEffRate = 0;
 
-  if (bestAsk && shortAnchor && shortAnchor.havePerWant < bestAsk.havePerWant && refHavePerWant) {
+  if (noAvailableStock && shortAnchor && shortAnchor.havePerWant > 0) {
+    // No sellers available: place strictly ahead of the top competing bid (e.g. `1 : 732` ahead of `1 : 731`)
+    const w = isHaveSide ? Math.max(1, Math.floor(reqQty / (shortAnchor.havePerWant + 1))) : reqQty;
+    const h = Math.floor(w * shortAnchor.havePerWant + STRICT_RATE_EPS) + 1;
+    shortPair = { wantQty: w, haveQty: h };
+    shortEffRate = h / w;
+    strategies.push({
+      kind: 'short',
+      title: shortTitle,
+      subtitle: shortSubtitle,
+      wantQty: w,
+      haveQty: h,
+      effectiveHavePerWant: shortEffRate,
+      effectiveWantPerHave: 1 / shortEffRate,
+      formattedRatio: formatOrderbookRatioPair(w, h),
+      savingsHave: 0,
+      savingsPct: 0,
+      estimatedGold: estimateGoldCost(wantId, w, goldConfig),
+      goldNote: nonRefundableGold,
+      isRecommended: true,
+      available: true,
+      anchorRatio: shortAnchor.rawRatio,
+      ...(skippedDustStock > 0 ? { skippedDustStock } : {}),
+    });
+  } else if (bestAsk && shortAnchor && shortAnchor.havePerWant < bestAsk.havePerWant && refHavePerWant) {
     const targetShort = Math.min(
       bestAsk.havePerWant - STRICT_RATE_EPS,
       shortAnchor.havePerWant * 1.01,
@@ -2437,6 +2740,17 @@ export function buildOrderbookStrategies(
         available: true,
         anchorRatio: shortAnchor.rawRatio,
       };
+      if (
+        isHaveSide &&
+        instantStratRef &&
+        shortPair.haveQty === instantStratRef.haveQty &&
+        shortPair.wantQty > instantStratRef.wantQty &&
+        instantStratRef.wantQty > 0
+      ) {
+        const gainQty = shortPair.wantQty - instantStratRef.wantQty;
+        shortStrat.gainWantQty = gainQty;
+        shortStrat.gainWantPct = roundTo((gainQty / instantStratRef.wantQty) * 100, 1);
+      }
       if (!isHaveSide && shortPair.wantQty > reqQty) {
         shortStrat.isRoundedMinUnit = true;
         shortStrat.roundingNote = isFr
@@ -2517,7 +2831,36 @@ export function buildOrderbookStrategies(
 
   let longBuilt = false;
   let longSavingsPctRaw = 0;
-  if (longInfo && bestAsk && refHavePerWant && shortPair) {
+  if (noAvailableStock && longInfo && shortPair && shortAnchor) {
+    const w = isHaveSide ? Math.max(1, Math.floor(reqQty / (longInfo.anchor.havePerWant + 1))) : reqQty;
+    const h = Math.floor(w * longInfo.anchor.havePerWant + STRICT_RATE_EPS) + 1;
+    const longEffRate = h / w;
+    if (longEffRate < shortEffRate - STRICT_RATE_EPS) {
+      const refRate = shortEffRate;
+      const savingsHave = Math.max(0, w * refRate - h);
+      longSavingsPctRaw = w * refRate > 0 ? (savingsHave / (w * refRate)) * 100 : 0;
+      strategies.push({
+        kind: 'long',
+        title: longTitle,
+        subtitle: longSubtitle,
+        wantQty: w,
+        haveQty: h,
+        effectiveHavePerWant: longEffRate,
+        effectiveWantPerHave: 1 / longEffRate,
+        formattedRatio: formatOrderbookRatioPair(w, h),
+        savingsHave: roundTo(savingsHave, 2),
+        savingsPct: roundTo(longSavingsPctRaw, 1),
+        estimatedGold: estimateGoldCost(wantId, w, goldConfig),
+        goldNote: nonRefundableGold,
+        isRecommended: false,
+        available: true,
+        queueAheadStock: longInfo.queueAheadStock,
+        wallStock: longInfo.wallStock,
+        anchorRatio: longInfo.anchor.rawRatio,
+      });
+      longBuilt = true;
+    }
+  } else if (longInfo && bestAsk && refHavePerWant && shortPair) {
     const upperBound = Math.min(bestAsk.havePerWant, longInfo.prevEntry.havePerWant);
     const lowerBound = longInfo.anchor.havePerWant;
     if (upperBound > lowerBound + STRICT_RATE_EPS * 2) {
@@ -2574,6 +2917,17 @@ export function buildOrderbookStrategies(
             wallStock: longInfo.wallStock,
             anchorRatio: longInfo.anchor.rawRatio,
           };
+          if (
+            isHaveSide &&
+            instantStratRef &&
+            longPair.haveQty === instantStratRef.haveQty &&
+            longPair.wantQty > instantStratRef.wantQty &&
+            instantStratRef.wantQty > 0
+          ) {
+            const gainQty = longPair.wantQty - instantStratRef.wantQty;
+            longStrat.gainWantQty = gainQty;
+            longStrat.gainWantPct = roundTo((gainQty / instantStratRef.wantQty) * 100, 1);
+          }
           if (!isHaveSide && longPair.wantQty > reqQty) {
             longStrat.isRoundedMinUnit = true;
             longStrat.roundingNote = isFr
@@ -2784,7 +3138,13 @@ export function analyzeLiveOrderbook(
 
   let verdictLabel: string;
   let verdictTone: LiveOrderbookAnalysis['verdictTone'];
-  if (spreadPct === null) {
+  const isNoStock = Boolean(annotatedOrderbook.noAvailableStock && annotatedAvailable.length === 0);
+  if (isNoStock && annotatedCompeting.length > 0) {
+    verdictLabel = isFr
+      ? 'Aucun vendeur dispo (No Stock)'
+      : 'No sellers available (No Stock)';
+    verdictTone = 'limit';
+  } else if (spreadPct === null) {
     verdictLabel = isFr
       ? 'Offres partielles (une seule colonne lisible)'
       : 'Partial offers (only one column readable)';
@@ -2823,6 +3183,7 @@ export function analyzeLiveOrderbook(
     wantQty: instantFill && qtySide === 'have' ? Math.max(1, Math.floor(instantFill.filledWantQty + 1e-9)) : wantQty,
     qty,
     qtySide,
+    ...(isNoStock ? { noAvailableStock: true } : {}),
     spreadPct,
     walls,
     strategies,

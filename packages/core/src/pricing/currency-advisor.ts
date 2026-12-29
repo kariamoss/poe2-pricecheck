@@ -17,6 +17,7 @@ import {
   getExchangePairStats,
   inferExchangeCategoryFromItem,
   matchParsedItemToExchange,
+  resolveCanonicalExchangeId,
   type CurrencyExchangeSnapshot,
   type ExchangePairStats,
 } from './currency-exchange-client.js';
@@ -87,10 +88,23 @@ export interface CurrencyPairComparison {
   stackQuoteAmount: number;
   /** Whole exchangeable units of quote currency for the current stack (`Math.floor(stackQuoteAmount)`) */
   wholeQuoteUnitsForStack: number;
+  /** Whole exchangeable units received for the current stack (alias of `wholeQuoteUnitsForStack`) */
+  receiveQtyForStack: number;
+  /** Actual Exalted value received for the current stack after whole-unit rounding */
+  receiveExForStack: number;
   /** Gross value of 1 item converted back to Exalted Orbs */
   grossUnitExalted: number;
+  /** Normalized unit value in Exalted according to this pair's own rate */
+  unitExEquivalent: number;
+  /**
+   * Percentage difference of this pair's real rate vs the best eligible pair
+   * (also computed for unreachable liquid pairs such as Divine below Min. N u).
+   */
+  rateDiffPct: number;
   /** Estimated Gold fee for selling the whole exchangeable units of the current stack */
   estimatedGoldForStack: number;
+  /** Gold fee for the current stack (alias of `estimatedGoldForStack`) */
+  goldCost: number;
   /** Gold fee converted to Exalted-equivalent cost */
   goldCostExaltedForStack: number;
   /** Net value of the stack in Exalted after Gold fee */
@@ -176,6 +190,50 @@ export interface CurrencyReserveVerdict {
   tone: 'positive' | 'neutral' | 'warning' | 'negative';
 }
 
+export interface CurrencyPairEvaluationForQty extends CurrencyPairComparison {
+  /** Rounding loss in quote units from flooring `stackQuoteAmount` */
+  roundingLossUnits: number;
+  /** Rounding loss percentage (0-100) from flooring `stackQuoteAmount` */
+  roundingLossPct: number;
+  /** Extra Gold cost vs the winning pair (0 for best) */
+  goldDiffVsBest: number;
+  /** Gold multiplier vs the winning pair (1 for best) */
+  goldMultipleVsBest: number;
+  /** True when this pair is the winner for the evaluated quantity */
+  isBestForQty: boolean;
+}
+
+export interface UnreachableRateUpside {
+  currency: CoreCurrencyId;
+  minUnitsForOne: number;
+  rateDiffPct: number;
+}
+
+export interface CurrencyQtyRanking {
+  quantity: number;
+  mode: 'ggg-net' | 'gold-fallback';
+  /** Evaluated pairs sorted: eligible liquid first (winner first), then unreachable liquid, then illiquid */
+  comparisons: CurrencyPairEvaluationForQty[];
+  /** Explicit winning target currency for this quantity */
+  bestCurrency: CoreCurrencyId | null;
+  /** Winning pair details for this quantity */
+  bestPair: CurrencyPairEvaluationForQty | null;
+  /** Runner-up eligible pair when at least 2 pairs are eligible */
+  nextBestPair: CurrencyPairEvaluationForQty | null;
+  /** Percentage rate advantage of `bestPair` vs `nextBestPair` (0 when rates are equal) */
+  rateDiffVsNextPct: number;
+  /** Best unreachable liquid pair offering a significantly higher rate (>= +2%) once Min. N u is reached */
+  unreachableUpside: UnreachableRateUpside | null;
+  /** Short reason explaining why `bestCurrency` was chosen */
+  reasonShort: string | null;
+  /** Gold saved vs the runner-up eligible pair (0 if fewer than 2 eligible pairs) */
+  goldSavedVsNext: number;
+  /** Whole integer units received for `bestCurrency` */
+  estimatedReceiveInteger: number;
+  /** Optional note when integer flooring trims a noticeable fraction (>= 5%) */
+  roundingNote?: string;
+}
+
 export interface CurrencyAdvice {
   id: string;
   name: string;
@@ -185,6 +243,10 @@ export interface CurrencyAdvice {
   gemLevel?: number;
   unit: CurrencyUnitValues;
   stack: CurrencyUnitValues;
+  /** Reference Chaos Orb value in Exalted Orbs (`1 chaos = X ex`) */
+  chaosInExalted: number;
+  /** Reference Divine Orb value in Exalted Orbs (`1 div = X ex`) */
+  divineInExalted: number;
   volumePrimaryValue?: number;
   maxVolumeCurrency?: string;
   maxVolumeRate?: number;
@@ -193,10 +255,18 @@ export interface CurrencyAdvice {
   comparisons: CurrencyPairComparison[];
   /** True when >= 2 reachable liquid pairs come from real GGG CDN markets */
   hasRealMarketComparison: boolean;
-  /** Best liquid currency after Gold cost */
+  /** Best liquid currency for `stackSize` (GGG net after Gold, or lowest Gold fee in poe.ninja fallback) */
   bestCurrency: CoreCurrencyId | null;
   /** Best liquid currency by raw nominal price (before Gold) */
   bestNominalCurrency: CoreCurrencyId | null;
+  /** Short reason why `bestCurrency` won for `stackSize` */
+  reasonShort: string | null;
+  /** Gold saved vs the runner-up eligible currency for `stackSize` */
+  goldSavedVsNext: number;
+  /** Whole integer units received in `bestCurrency` for `stackSize` */
+  estimatedReceiveInteger: number;
+  /** Optional rounding note when integer flooring trims a noticeable fraction (>= 5%) */
+  roundingNote?: string;
   /** True when Gold fees flip the winner vs nominal price (real gain > 0.5%) */
   goldInefficiencyWarning: boolean;
   goldWarningMessage?: string;
@@ -241,6 +311,12 @@ export interface CurrencyYieldResult {
   recommendedCurrency: CoreCurrencyId | null;
   recommendedGold: number | null;
   accumulateWarning: boolean;
+  bestCurrency: CoreCurrencyId | null;
+  reasonShort: string | null;
+  goldSavedVsNext: number;
+  estimatedReceiveInteger: number;
+  roundingNote?: string;
+  ranking: CurrencyQtyRanking;
 }
 
 const CURRENCY_LABELS: Record<CoreCurrencyId, { shortLabel: 'ex' | 'chaos' | 'div'; displayName: string }> = {
@@ -292,6 +368,288 @@ function formatThousandsSpace(n: number): string {
     .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
+function formatFloatShort(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 100) return formatThousandsSpace(val);
+  if (val >= 10) return val.toFixed(1).replace(/\.0$/, '');
+  if (val >= 2) return val.toFixed(1).replace(/\.0$/, '');
+  return val.toFixed(2).replace(/\.?0+$/, '');
+}
+
+const WHOLE_EPS = 1e-9;
+
+function computeUnitNetExalted(
+  comp: Pick<CurrencyPairComparison, 'currency' | 'ratePerUnit' | 'grossUnitExalted'>,
+  goldConfig: GoldFeeConfig,
+): number {
+  return (
+    comp.grossUnitExalted -
+    ((comp.ratePerUnit * goldConfig[comp.currency]) / 1000) * goldConfig.goldValueInExaltedPer1000
+  );
+}
+
+/**
+ * Pure quantity-aware ranking across target pivot currencies (Exalt / Chaos / Divine).
+ * - Excludes illiquid pairs and pairs where `qty < minUnitsForOne`.
+ * - When >= 2 eligible pairs are backed by live GGG 1h markets, ranks by net Exalted yield after Gold
+ *   (breaking near-ties by lower total Gold fee, then lower integer-floor rounding loss).
+ * - In `poe.ninja` fallback mode (nominally equivalent rates), ranks by lowest total Gold fee for `qty`
+ *   (breaking ties by lower integer-floor rounding loss), and surfaces a rounding note when flooring
+ *   trims >= 5% of the received amount.
+ */
+export function rankCurrencyPairsForQuantity(
+  baseComparisons: readonly CurrencyPairComparison[],
+  rawQuantity: number,
+  goldConfig: GoldFeeConfig,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
+): CurrencyQtyRanking {
+  const isFr = locale === 'fr';
+  const quantity = Math.max(0, Math.floor(Number.isFinite(rawQuantity) ? rawQuantity : 0));
+
+  const evaluated: CurrencyPairEvaluationForQty[] = baseComparisons.map((base) => {
+    const stackQuoteAmount = base.ratePerUnit * quantity;
+    const stackReachable = quantity > 0 && stackQuoteAmount >= 1 - WHOLE_EPS;
+    const minUnitsForOne =
+      !stackReachable && base.ratePerUnit > 0 ? Math.ceil(1 / base.ratePerUnit - WHOLE_EPS) : undefined;
+    const wholeQuoteUnitsForStack = stackReachable
+      ? Math.max(1, Math.floor(stackQuoteAmount + WHOLE_EPS))
+      : 0;
+    const quoteInEx =
+      base.ratePerUnit > 0 ? base.grossUnitExalted / base.ratePerUnit : 0;
+    const receiveExForStack = stackReachable ? wholeQuoteUnitsForStack * quoteInEx : 0;
+    const estimatedGoldForStack = stackReachable
+      ? wholeQuoteUnitsForStack * goldConfig[base.currency]
+      : 0;
+    const goldCostExaltedForStack =
+      (estimatedGoldForStack / 1000) * goldConfig.goldValueInExaltedPer1000;
+    const netStackExalted = stackReachable
+      ? receiveExForStack - goldCostExaltedForStack
+      : 0;
+    const roundingLossUnits = stackReachable
+      ? Math.max(0, stackQuoteAmount - wholeQuoteUnitsForStack)
+      : 0;
+    const roundingLossPct =
+      stackReachable && stackQuoteAmount > 0
+        ? roundTo((roundingLossUnits / stackQuoteAmount) * 100, 1)
+        : 0;
+
+    const item: CurrencyPairEvaluationForQty = {
+      ...base,
+      stackReachable,
+      stackQuoteAmount,
+      wholeQuoteUnitsForStack,
+      receiveQtyForStack: wholeQuoteUnitsForStack,
+      receiveExForStack,
+      unitExEquivalent: base.grossUnitExalted,
+      rateDiffPct: 0,
+      estimatedGoldForStack,
+      goldCost: estimatedGoldForStack,
+      goldCostExaltedForStack,
+      netStackExalted,
+      deltaNominalPct: 0,
+      deltaNetPct: 0,
+      hasRealMarketDelta: false,
+      isBest: false,
+      isBestNominal: false,
+      isBestForQty: false,
+      roundingLossUnits,
+      roundingLossPct,
+      goldDiffVsBest: 0,
+      goldMultipleVsBest: 1,
+    };
+    if (minUnitsForOne !== undefined) {
+      item.minUnitsForOne = minUnitsForOne;
+    } else {
+      delete item.minUnitsForOne;
+    }
+    return item;
+  });
+
+  const eligible = evaluated.filter((c) => c.isLiquid && c.stackReachable);
+  const gggEligible = eligible.filter((c) => c.source === 'ggg-cdn');
+  const mode: CurrencyQtyRanking['mode'] =
+    gggEligible.length >= 2 ? 'ggg-net' : 'gold-fallback';
+
+  let bestNominalComp: CurrencyPairEvaluationForQty | undefined;
+  for (const c of eligible) {
+    if (!bestNominalComp || c.grossUnitExalted > bestNominalComp.grossUnitExalted) {
+      bestNominalComp = c;
+    }
+  }
+  if (bestNominalComp) {
+    bestNominalComp.isBestNominal = true;
+  }
+
+  const compareEligible = (a: CurrencyPairEvaluationForQty, b: CurrencyPairEvaluationForQty): number => {
+    if (mode === 'ggg-net') {
+      // Compare true per-unit net Exalted rate after Gold fees (integer batch ratios avoid losing
+      // fractional units in PoE2 Exchange), breaking near-ties by Gold cost then rounding loss.
+      const aUnitNet = computeUnitNetExalted(a, goldConfig);
+      const bUnitNet = computeUnitNetExalted(b, goldConfig);
+      const maxNet = Math.max(Math.abs(aUnitNet), Math.abs(bUnitNet), 1);
+      if (Math.abs(bUnitNet - aUnitNet) / maxNet > 0.0005) {
+        return bUnitNet - aUnitNet;
+      }
+      if (Math.abs(a.estimatedGoldForStack - b.estimatedGoldForStack) > 1e-6) {
+        return a.estimatedGoldForStack - b.estimatedGoldForStack;
+      }
+      return a.roundingLossPct - b.roundingLossPct;
+    }
+
+    // Fallback poe.ninja mode: all pairs share the same nominal Exalted rate per unit.
+    // Guard against integer-floor rounding wiping out >= 5% of stack value just to save Gold.
+    const stackGrossRef = Math.max(a.grossUnitExalted * quantity, b.grossUnitExalted * quantity, 1);
+    const netGapRatio = Math.abs(b.netStackExalted - a.netStackExalted) / stackGrossRef;
+    if (netGapRatio >= 0.05) {
+      return b.netStackExalted - a.netStackExalted;
+    }
+    if (Math.abs(a.estimatedGoldForStack - b.estimatedGoldForStack) > 1e-6) {
+      return a.estimatedGoldForStack - b.estimatedGoldForStack;
+    }
+    if (Math.abs(a.roundingLossPct - b.roundingLossPct) > 0.05) {
+      return a.roundingLossPct - b.roundingLossPct;
+    }
+    return b.netStackExalted - a.netStackExalted;
+  };
+
+  const rankedEligible = [...eligible].sort(compareEligible);
+  const bestPair = rankedEligible[0] ?? null;
+  const nextBestPair = rankedEligible[1] ?? null;
+
+  if (bestPair) {
+    bestPair.isBest = true;
+    bestPair.isBestForQty = true;
+  }
+
+  const bestGold = bestPair?.estimatedGoldForStack ?? 0;
+  for (const c of eligible) {
+    if (bestPair && c !== bestPair) {
+      c.goldDiffVsBest = Math.max(0, c.estimatedGoldForStack - bestGold);
+      c.goldMultipleVsBest =
+        bestGold > 0 ? roundTo(c.estimatedGoldForStack / bestGold, 1) : 1;
+    }
+  }
+
+  if (bestPair) {
+    const bestRateRef = bestPair.unitExEquivalent;
+    const bestNetUnit = computeUnitNetExalted(bestPair, goldConfig);
+    const nominalRef = bestNominalComp?.grossUnitExalted ?? bestRateRef;
+    for (const c of evaluated) {
+      // Compute rateDiffPct for EVERY liquid GGG pair (including unreachable pairs like Divine below Min. N u)
+      if (c.source === 'ggg-cdn' && bestRateRef > 0) {
+        c.rateDiffPct = roundTo(((c.unitExEquivalent - bestRateRef) / bestRateRef) * 100, 1);
+      } else {
+        c.rateDiffPct = 0;
+      }
+
+      if (mode === 'ggg-net') {
+        c.hasRealMarketDelta = c.source === 'ggg-cdn';
+        if (!c.isLiquid || !c.stackReachable) {
+          c.deltaNominalPct = 0;
+          c.deltaNetPct = 0;
+          continue;
+        }
+        const cUnitNet = computeUnitNetExalted(c, goldConfig);
+        c.deltaNominalPct =
+          nominalRef > 0 ? roundTo(((c.grossUnitExalted - nominalRef) / nominalRef) * 100, 1) : 0;
+        c.deltaNetPct =
+          bestNetUnit > 0 ? roundTo(((cUnitNet - bestNetUnit) / bestNetUnit) * 100, 1) : 0;
+      }
+    }
+  }
+
+  const rateDiffVsNextPct =
+    mode === 'ggg-net' && bestPair && nextBestPair && nextBestPair.unitExEquivalent > 0
+      ? roundTo(
+          ((bestPair.unitExEquivalent - nextBestPair.unitExEquivalent) /
+            nextBestPair.unitExEquivalent) *
+            100,
+          1,
+        )
+      : 0;
+
+  let unreachableUpside: UnreachableRateUpside | null = null;
+  if (bestPair) {
+    for (const c of evaluated) {
+      if (
+        c.isLiquid &&
+        !c.stackReachable &&
+        c.source === 'ggg-cdn' &&
+        c.minUnitsForOne !== undefined &&
+        c.rateDiffPct >= 2
+      ) {
+        if (!unreachableUpside || c.rateDiffPct > unreachableUpside.rateDiffPct) {
+          unreachableUpside = {
+            currency: c.currency,
+            minUnitsForOne: c.minUnitsForOne,
+            rateDiffPct: c.rateDiffPct,
+          };
+        }
+      }
+    }
+  }
+
+  // Sort final display list: eligible in ranked order, then unreachable liquid, then illiquid
+  const orderMap = new Map<CoreCurrencyId, number>();
+  rankedEligible.forEach((c, idx) => orderMap.set(c.currency, idx));
+
+  evaluated.sort((a, b) => {
+    if (a.isLiquid !== b.isLiquid) return a.isLiquid ? -1 : 1;
+    if (a.stackReachable !== b.stackReachable) return a.stackReachable ? -1 : 1;
+    if (a.isLiquid && a.stackReachable) {
+      return (orderMap.get(a.currency) ?? 99) - (orderMap.get(b.currency) ?? 99);
+    }
+    const aMin = a.minUnitsForOne ?? Number.POSITIVE_INFINITY;
+    const bMin = b.minUnitsForOne ?? Number.POSITIVE_INFINITY;
+    return aMin - bMin;
+  });
+
+  const goldSavedVsNext =
+    bestPair && nextBestPair
+      ? Math.max(0, Math.round(nextBestPair.estimatedGoldForStack - bestPair.estimatedGoldForStack))
+      : 0;
+  const estimatedReceiveInteger = bestPair ? bestPair.wholeQuoteUnitsForStack : 0;
+
+  let reasonShort: string | null = null;
+  if (bestPair) {
+    if (mode === 'ggg-net') {
+      reasonShort = isFr ? 'Meilleur net après Gold' : 'Best net after Gold';
+    } else if (nextBestPair && goldSavedVsNext > 0) {
+      reasonShort = isFr ? 'Moins de Gold' : 'Lowest Gold fee';
+    } else if (nextBestPair) {
+      reasonShort = isFr ? 'Moins de perte d’arrondi' : 'Least rounding loss';
+    } else {
+      reasonShort = isFr ? 'Seule devise atteignable' : 'Only reachable target';
+    }
+  }
+
+  let roundingNote: string | undefined;
+  if (bestPair && bestPair.roundingLossPct >= 5) {
+    const exactStr = formatFloatShort(bestPair.stackQuoteAmount);
+    roundingNote = isFr
+      ? `Arrondi entier : ${bestPair.wholeQuoteUnitsForStack} sur ${exactStr} ${bestPair.shortLabel} (-${bestPair.roundingLossPct.toFixed(1)}%)`
+      : `Whole-unit rounding: ${bestPair.wholeQuoteUnitsForStack} of ${exactStr} ${bestPair.shortLabel} (-${bestPair.roundingLossPct.toFixed(1)}%)`;
+  }
+
+  const result: CurrencyQtyRanking = {
+    quantity,
+    mode,
+    comparisons: evaluated,
+    bestCurrency: bestPair?.currency ?? null,
+    bestPair,
+    nextBestPair,
+    rateDiffVsNextPct,
+    unreachableUpside,
+    reasonShort,
+    goldSavedVsNext,
+    estimatedReceiveInteger,
+  };
+  if (roundingNote) {
+    result.roundingNote = roundingNote;
+  }
+  return result;
+}
+
 /**
  * Format an exchange rate into a readable PoE2 ratio:
  * - `rate >= 1`: `"150 ex / u"`, `"2.5 div / u"`
@@ -312,12 +670,27 @@ export function formatExchangeRatio(rate: number, quoteCurrency: CoreCurrencyId)
     return `${formatted} ${short} / u`;
   }
   const inv = 1 / rate;
-  const formattedInv =
-    inv >= 100
-      ? formatThousandsSpace(inv)
-      : inv >= 10
-        ? Math.round(inv).toString()
-        : inv.toFixed(1).replace(/\.0$/, '');
+  let formattedInv: string;
+  if (inv >= 100) {
+    formattedInv = formatThousandsSpace(inv);
+  } else if (inv >= 10) {
+    formattedInv = Math.round(inv).toString();
+  } else {
+    const ceilMin = Math.ceil(inv - WHOLE_EPS);
+    const floorMin = Math.floor(inv + WHOLE_EPS);
+    const oneDec = inv.toFixed(1);
+    // Never round down an integer-crossing ratio (e.g. 3.04 -> never "3 : 1 div" beside "Min. 4 u")
+    if (ceilMin > floorMin && Number.parseFloat(oneDec) <= floorMin) {
+      const twoDec = inv.toFixed(2);
+      if (Number.parseFloat(twoDec) > floorMin) {
+        formattedInv = twoDec.replace(/0$/, '');
+      } else {
+        formattedInv = (Math.ceil(inv * 10 - WHOLE_EPS) / 10).toFixed(1);
+      }
+    } else {
+      formattedInv = oneDec.replace(/\.0$/, '');
+    }
+  }
   return `${formattedInv} : 1 ${short}`;
 }
 
@@ -764,8 +1137,8 @@ function buildSpreadAdvice(
         suggestedLimitRatio,
         suggestedGainPct,
         label: isFr
-          ? `Ordre limite conseillé (~+${Math.round(suggestedGainPct)} %)`
-          : `Limit order advised (~+${Math.round(suggestedGainPct)}%)`,
+          ? `Écart ${Math.round(spread)}% · Ordre limite (+${Math.round(suggestedGainPct)}%)`
+          : `${Math.round(spread)}% spread · Limit order (+${Math.round(suggestedGainPct)}%)`,
       };
       if (lowLiqWarning) {
         advice.warning = lowLiqWarning;
@@ -785,8 +1158,8 @@ function buildSpreadAdvice(
       suggestedLimitRatio,
       suggestedGainPct,
       label: isFr
-        ? `Spread large (~${Math.round(spread)} %) — poser un ordre limite`
-        : `Wide gap (~${Math.round(spread)}%) — place a limit order`,
+        ? `Écart ${Math.round(spread)}% · Ordre limite conseillé`
+        : `${Math.round(spread)}% spread · Limit order advised`,
     };
     if (lowLiqWarning) {
       advice.warning = lowLiqWarning;
@@ -915,8 +1288,8 @@ export function analyzeCurrencyItem(
             ? `Paire GGG aberrante ignorée (${Math.round(deviationPct * 100)}% vs poe.ninja)`
             : `Outlier GGG pair ignored (${Math.round(deviationPct * 100)}% vs poe.ninja)`
           : isFr
-            ? `Volume horaire GGG trop faible (~${Math.round(hourlyValueEx)} ex/h)`
-            : `GGG hourly volume too low (~${Math.round(hourlyValueEx)} ex/h)`;
+            ? `Volume horaire GGG trop faible (${Math.round(hourlyValueEx)} ex/h)`
+            : `GGG hourly volume too low (${Math.round(hourlyValueEx)} ex/h)`;
       } else {
         source = 'ggg-cdn';
         lowestRatio = gggPair.lowestRatio;
@@ -967,8 +1340,13 @@ export function analyzeCurrencyItem(
       stackReachable,
       stackQuoteAmount,
       wholeQuoteUnitsForStack,
+      receiveQtyForStack: wholeQuoteUnitsForStack,
+      receiveExForStack: stackReachable ? wholeQuoteUnitsForStack * quoteInEx : 0,
       grossUnitExalted,
+      unitExEquivalent: grossUnitExalted,
+      rateDiffPct: 0,
       estimatedGoldForStack,
+      goldCost: estimatedGoldForStack,
       goldCostExaltedForStack,
       netStackExalted,
       deltaNominalPct: 0,
@@ -991,74 +1369,13 @@ export function analyzeCurrencyItem(
     comparisons.push(comp);
   }
 
-  // Only consider reachable liquid pairs for "Meilleure" & Gold comparison
-  const reachableLiquidPairs = comparisons.filter((c) => c.isLiquid && c.stackReachable);
-  const gggReachableLiquidPairs = reachableLiquidPairs.filter((c) => c.source === 'ggg-cdn');
-  const hasRealMarketComparison = gggReachableLiquidPairs.length >= 2;
-
-  let bestNominalComp: CurrencyPairComparison | undefined;
-  let bestNetComp: CurrencyPairComparison | undefined;
-
-  // Compare unit gross value across real GGG pairs (avoid rounding artifacts from integer floor on poe.ninja fallback)
-  for (const c of reachableLiquidPairs) {
-    if (!bestNominalComp || c.grossUnitExalted > bestNominalComp.grossUnitExalted) {
-      bestNominalComp = c;
-    }
-    // Use per-unit net value after Gold when comparing nominal vs net efficiency
-    const cUnitNet =
-      c.grossUnitExalted -
-      ((c.ratePerUnit * goldConfig[c.currency]) / 1000) * goldConfig.goldValueInExaltedPer1000;
-    const bestUnitNet = bestNetComp
-      ? bestNetComp.grossUnitExalted -
-        ((bestNetComp.ratePerUnit * goldConfig[bestNetComp.currency]) / 1000) *
-          goldConfig.goldValueInExaltedPer1000
-      : Number.NEGATIVE_INFINITY;
-    if (!bestNetComp || cUnitNet > bestUnitNet) {
-      bestNetComp = c;
-    }
-  }
-
-  if (bestNominalComp) bestNominalComp.isBestNominal = true;
-  if (bestNetComp) bestNetComp.isBest = true;
-
-  if (hasRealMarketComparison) {
-    const nominalRef = bestNominalComp?.grossUnitExalted ?? 0;
-    const bestNetUnit = bestNetComp
-      ? bestNetComp.grossUnitExalted -
-        ((bestNetComp.ratePerUnit * goldConfig[bestNetComp.currency]) / 1000) *
-          goldConfig.goldValueInExaltedPer1000
-      : 0;
-
-    for (const c of comparisons) {
-      c.hasRealMarketDelta = c.source === 'ggg-cdn';
-      if (!c.stackReachable || !c.isLiquid) {
-        c.deltaNominalPct = 0;
-        c.deltaNetPct = 0;
-        continue;
-      }
-      const cUnitNet =
-        c.grossUnitExalted -
-        ((c.ratePerUnit * goldConfig[c.currency]) / 1000) * goldConfig.goldValueInExaltedPer1000;
-      c.deltaNominalPct =
-        nominalRef > 0 ? roundTo(((c.grossUnitExalted - nominalRef) / nominalRef) * 100, 1) : 0;
-      c.deltaNetPct =
-        bestNetUnit > 0 ? roundTo(((cUnitNet - bestNetUnit) / bestNetUnit) * 100, 1) : 0;
-    }
-  } else {
-    // Pure poe.ninja fallback (or only 1 GGG pair): never invent fake %-deltas between cross-divided equivalents
-    for (const c of comparisons) {
-      c.hasRealMarketDelta = false;
-      c.deltaNominalPct = 0;
-      c.deltaNetPct = 0;
-    }
-  }
-
-  // Sort: reachable liquid pairs first, then unreachable liquid pairs, then illiquid pairs
-  comparisons.sort((a, b) => {
-    if (a.isLiquid !== b.isLiquid) return a.isLiquid ? -1 : 1;
-    if (a.stackReachable !== b.stackReachable) return a.stackReachable ? -1 : 1;
-    return b.netStackExalted - a.netStackExalted;
-  });
+  // Rank pairs for the initial `stackSize` using the shared pure helper
+  const initialRanking = rankCurrencyPairsForQuantity(comparisons, stackSize, goldConfig, locale);
+  const hasRealMarketComparison = initialRanking.mode === 'ggg-net';
+  const rankedComparisons: CurrencyPairComparison[] = initialRanking.comparisons;
+  const bestNominalComp = rankedComparisons.find((c) => c.isBestNominal);
+  const bestNetComp = initialRanking.bestPair ?? undefined;
+  const reachableLiquidPairs = rankedComparisons.filter((c) => c.isLiquid && c.stackReachable);
 
   // Detect Gold inefficiency ONLY when real GGG pairs show a genuine nominal gain (> 0.5%) wiped out by Gold
   let goldInefficiencyWarning = false;
@@ -1081,8 +1398,8 @@ export function analyzeCurrencyItem(
     if (nominalGainPct > 0.5) {
       goldInefficiencyWarning = true;
       goldWarningMessage = isFr
-        ? `Gain nominal +${nominalGainPct.toFixed(1)} % en ${bestNominalComp.displayName} absorbé par le Gold (~${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ~${Math.round(bestNetComp.estimatedGoldForStack)}g en ${bestNetComp.displayName}).`
-        : `Nominal gain +${nominalGainPct.toFixed(1)}% in ${bestNominalComp.displayName} eaten by Gold (~${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ~${Math.round(bestNetComp.estimatedGoldForStack)}g in ${bestNetComp.displayName}).`;
+        ? `Gain nominal +${nominalGainPct.toFixed(1)} % en ${bestNominalComp.displayName} absorbé par le Gold (${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ${Math.round(bestNetComp.estimatedGoldForStack)}g en ${bestNetComp.displayName}).`
+        : `Nominal gain +${nominalGainPct.toFixed(1)}% in ${bestNominalComp.displayName} eaten by Gold (${Math.round(bestNominalComp.estimatedGoldForStack)}g vs ${Math.round(bestNetComp.estimatedGoldForStack)}g in ${bestNetComp.displayName}).`;
     }
   }
 
@@ -1094,7 +1411,7 @@ export function analyzeCurrencyItem(
       ? bestNetComp.goldCostExaltedForStack / stack.exalted
       : 0;
   const belowMinEverywhere =
-    stack.exalted < 1 || (reachableLiquidPairs.length === 0 && comparisons.every((c) => !c.stackReachable));
+    stack.exalted < 1 || (reachableLiquidPairs.length === 0 && rankedComparisons.every((c) => !c.stackReachable));
   const smallStackHighGold =
     reachableLiquidPairs.length > 0 &&
     (stack.exalted < goldConfig.minRecommendedStackExalted ||
@@ -1106,13 +1423,13 @@ export function analyzeCurrencyItem(
         ? 'Accumuler avant de vendre : stack inférieur au minimum d’échange (1 unité cible).'
         : 'Accumulate before selling: stack is below the minimum trade (1 target unit).'
       : isFr
-        ? `Accumuler avant de vendre : valeur du stack faible face aux frais en Gold (~${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
-        : `Accumulate before selling: stack value is low relative to Gold fees (~${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
+        ? `Accumuler avant de vendre : valeur du stack faible face aux frais en Gold (${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
+        : `Accumulate before selling: stack value is low relative to Gold fees (${Math.round(bestNetComp?.estimatedGoldForStack ?? 0)}g).`
     : undefined;
 
   // Liquidity & Spread advice: always use the MOST LIQUID valid GGG pair (highest hourly value in Ex),
   // never a near-empty Divine pair.
-  const validGggPairs = comparisons.filter(
+  const validGggPairs = rankedComparisons.filter(
     (c) => c.source === 'ggg-cdn' && c.quoteVolume !== undefined && c.quoteVolume > 0,
   );
   validGggPairs.sort((a, b) => {
@@ -1194,10 +1511,15 @@ export function analyzeCurrencyItem(
     stackSize,
     unit,
     stack,
-    comparisons,
+    chaosInExalted: chaosInEx,
+    divineInExalted: divineInEx,
+    comparisons: rankedComparisons,
     hasRealMarketComparison,
-    bestCurrency: bestNetComp?.currency ?? null,
+    bestCurrency: initialRanking.bestCurrency,
     bestNominalCurrency: bestNominalComp?.currency ?? null,
+    reasonShort: initialRanking.reasonShort,
+    goldSavedVsNext: initialRanking.goldSavedVsNext,
+    estimatedReceiveInteger: initialRanking.estimatedReceiveInteger,
     goldInefficiencyWarning,
     accumulateWarning,
     spreadAdvice,
@@ -1205,7 +1527,7 @@ export function analyzeCurrencyItem(
     reserveVerdict,
     sources: {
       poeNinja: true,
-      gggCdn: comparisons.some((c) => c.source === 'ggg-cdn'),
+      gggCdn: rankedComparisons.some((c) => c.source === 'ggg-cdn'),
       ...(options.exchangeSnapshot ? { gggSource: options.exchangeSnapshot.source } : {}),
       ...(options.exchangeSnapshot?.digestId !== undefined
         ? { digestId: options.exchangeSnapshot.digestId }
@@ -1216,6 +1538,10 @@ export function analyzeCurrencyItem(
     },
     goldConfig,
   };
+
+  if (initialRanking.roundingNote) {
+    advice.roundingNote = initialRanking.roundingNote;
+  }
 
   if (matched.maxStackSize !== undefined) advice.maxStackSize = matched.maxStackSize;
   if (matched.gemLevel !== undefined) advice.gemLevel = matched.gemLevel;
@@ -1247,26 +1573,26 @@ export function analyzeCurrencyItem(
 export function computeCurrencyYield(
   advice: CurrencyAdvice,
   rawQuantity: number,
+  locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): CurrencyYieldResult {
   const quantity = Math.max(0, Math.floor(Number.isFinite(rawQuantity) ? rawQuantity : 0));
   const exalted = advice.unit.exalted * quantity;
   const chaos = advice.unit.chaos * quantity;
   const divine = advice.unit.divine * quantity;
 
+  const ranking = rankCurrencyPairsForQuantity(
+    advice.comparisons,
+    quantity,
+    advice.goldConfig,
+    locale,
+  );
+
   const estimatedGold: Partial<Record<CoreCurrencyId, number>> = {};
-  for (const comp of advice.comparisons) {
-    const quoteQty = comp.ratePerUnit * quantity;
-    if (quoteQty >= 1 - 1e-9) {
-      estimatedGold[comp.currency] = Math.floor(quoteQty) * advice.goldConfig[comp.currency];
-    } else if (quantity === 1 && comp.ratePerUnit > 0) {
-      // When user explicitly checks quantity = 1, show Gold for 1 target unit only if reachable via higher qty
-      estimatedGold[comp.currency] = 0;
-    } else {
-      estimatedGold[comp.currency] = 0;
-    }
+  for (const comp of ranking.comparisons) {
+    estimatedGold[comp.currency] = comp.estimatedGoldForStack;
   }
 
-  const recommendedCurrency = advice.bestCurrency;
+  const recommendedCurrency = ranking.bestCurrency;
   const recommendedGold =
     recommendedCurrency !== null ? (estimatedGold[recommendedCurrency] ?? null) : null;
   const goldCostEx =
@@ -1278,7 +1604,7 @@ export function computeCurrencyYield(
     (exalted < advice.goldConfig.minRecommendedStackExalted ||
       (exalted > 0 && goldCostEx / exalted >= advice.goldConfig.maxGoldToValueRatio));
 
-  return {
+  const result: CurrencyYieldResult = {
     quantity,
     exalted,
     chaos,
@@ -1287,5 +1613,341 @@ export function computeCurrencyYield(
     recommendedCurrency,
     recommendedGold,
     accumulateWarning,
+    bestCurrency: ranking.bestCurrency,
+    reasonShort: ranking.reasonShort,
+    goldSavedVsNext: ranking.goldSavedVsNext,
+    estimatedReceiveInteger: ranking.estimatedReceiveInteger,
+    ranking,
+  };
+  if (ranking.roundingNote) {
+    result.roundingNote = ranking.roundingNote;
+  }
+  return result;
+}
+
+export interface EvaluateLivePairCurrencyChoiceInput {
+  wantName: string;
+  haveName: string;
+  qty: number;
+  qtySide: 'want' | 'have';
+  rates: CurrencyRatesSnapshot;
+  exchangeSnapshot?: CurrencyExchangeSnapshot | undefined;
+  staticData?: TradeStaticCategory[] | undefined;
+  goldConfig?: AnalyzeCurrencyOptions['goldConfig'];
+  locale?: CoreLocale;
+}
+
+export interface LivePairCurrencyOption {
+  currency: CoreCurrencyId;
+  shortLabel: 'ex' | 'chaos' | 'div';
+  unitEx: number;
+  netUnitEx: number;
+  /** Whole currency units actually received/paid for the current stack */
+  quoteQtyInt: number;
+  /** Whole item units actually traded (`< itemQty` when rounding leaves leftover units) */
+  itemUsedQty: number;
+  /** Item units left unspent in stash after whole-unit rounding */
+  leftoverItemQty: number;
+  /** Total Exalted value of the whole integer order (`quoteQtyInt * quoteInEx`) */
+  totalExForUsed: number;
+  /** Effective Exalted value per actually-traded unit (`totalExForUsed / itemUsedQty`) */
+  effectiveUnitEx: number;
+  /** Real integer-order % difference vs `currentCurrency` */
+  directOrderDiffVsCurrentPct: number;
+  /** Human-readable rate string (`3.04 : 1 div`, `5.58 chaos / u`, `77.2 ex / u`) */
+  formattedOrderRate: string;
+  goldForStack: number;
+  stackReachable: boolean;
+  minUnitsForOne?: number;
+  /** Percentage vs `currentCurrency` at market rate (+18.0 = 18% better in sell, -12.0 = 12% cheaper in buy) */
+  diffVsCurrentPct: number;
+  source: 'ggg-cdn' | 'poe.ninja';
+}
+
+export interface LivePairCurrencyEvaluation {
+  direction: 'sell' | 'buy';
+  itemId: string;
+  itemName: string;
+  itemQty: number;
+  currentCurrency: CoreCurrencyId;
+  bestCurrency: CoreCurrencyId;
+  isCurrentBest: boolean;
+  /** True when `bestCurrency` beats `currentCurrency` by >= 3% net or >= 1,000 Gold at equal rate */
+  isMeaningfullyBetter: boolean;
+  /** Signed percentage advantage of `bestCurrency` vs `currentCurrency` at market rate (+18.0 sell, -12.0 buy) */
+  diffPct: number;
+  /** Signed percentage advantage on the real whole-unit order for `itemQty` */
+  directOrderDiffPct: number;
+  /** True when whole-unit rounding materially trims the market-rate edge (>= 5 points) */
+  roundingGapAlert: boolean;
+  /** Gold saved by using `bestCurrency` vs `currentCurrency` at equal rate */
+  goldSavedVsCurrent: number;
+  mode: 'ggg-net' | 'gold-fallback';
+  options: LivePairCurrencyOption[];
+  unreachableUpside: UnreachableRateUpside | null;
+}
+
+const PIVOT_CURRENCY_SET = new Set<string>(EXCHANGE_PIVOT_CURRENCIES);
+
+function resolvePivotId(name: string): CoreCurrencyId | null {
+  const canonical = resolveCanonicalExchangeId(name);
+  if (PIVOT_CURRENCY_SET.has(canonical)) {
+    return canonical as CoreCurrencyId;
+  }
+  const lower = name.trim().toLowerCase();
+  if (lower === 'exalt' || lower === 'exalts' || lower === 'exalted orb') return 'exalted';
+  if (lower === 'chaos' || lower === 'chaos orb') return 'chaos';
+  if (lower === 'div' || lower === 'divine' || lower === 'divines' || lower === 'divine orb') {
+    return 'divine';
+  }
+  return null;
+}
+
+/**
+ * Pure directional evaluator for a live Currency Exchange pair (`I WANT <-> I HAVE`).
+ * Returns `null` if both sides are pivot currencies (`Divine <-> Chaos`), neither side is a pivot,
+ * or the non-pivot item has no known valuation in `rates`.
+ *
+ * - `direction === 'sell'` (`haveName` = item, `wantName` = pivot): higher net Exalted proceeds wins.
+ * - `direction === 'buy'` (`wantName` = item, `haveName` = pivot): lower net Exalted cost per item wins.
+ */
+export function evaluateLivePairCurrencyChoice(
+  input: EvaluateLivePairCurrencyChoiceInput,
+): LivePairCurrencyEvaluation | null {
+  const wantPivot = resolvePivotId(input.wantName);
+  const havePivot = resolvePivotId(input.haveName);
+
+  // Skip pivot <-> pivot pairs and non-pivot <-> non-pivot pairs
+  if ((wantPivot !== null) === (havePivot !== null)) {
+    return null;
+  }
+
+  const direction: 'sell' | 'buy' = wantPivot !== null ? 'sell' : 'buy';
+  const currentCurrency: CoreCurrencyId = (wantPivot ?? havePivot)!;
+  const rawItemName = (direction === 'sell' ? input.haveName : input.wantName).trim();
+  if (!rawItemName) {
+    return null;
+  }
+
+  const itemId = resolveCanonicalExchangeId(rawItemName);
+  const catalogEntry =
+    input.rates.exchangeCatalog?.[itemId] ??
+    Object.values(input.rates.exchangeCatalog ?? {}).find(
+      (e) => e.name.trim().toLowerCase() === rawItemName.toLowerCase(),
+    );
+  const resolvedId = catalogEntry?.id ?? itemId;
+  const resolvedName = catalogEntry?.name ?? rawItemName;
+  const unitExalted =
+    catalogEntry?.valueInExalted ?? input.rates.ratesInExalted[resolvedId];
+  if (typeof unitExalted !== 'number' || !Number.isFinite(unitExalted) || unitExalted <= 0) {
+    return null;
+  }
+
+  const chaosInEx = input.rates.chaosInExalted > 0 ? input.rates.chaosInExalted : 6;
+  const divineInEx = input.rates.divineInExalted > 0 ? input.rates.divineInExalted : 150;
+  const goldConfig = mergeGoldConfig(input.goldConfig);
+  const quoteExOf = (c: CoreCurrencyId): number =>
+    c === 'exalted' ? 1 : c === 'chaos' ? chaosInEx : divineInEx;
+
+  const currentQuoteEx = quoteExOf(currentCurrency);
+  const rawQty = Math.max(1, Number.isFinite(input.qty) ? Math.floor(input.qty) : 1);
+  const itemSideActive =
+    (direction === 'sell' && input.qtySide === 'have') ||
+    (direction === 'buy' && input.qtySide === 'want');
+  const itemQty = itemSideActive
+    ? rawQty
+    : Math.max(1, Math.round((rawQty * currentQuoteEx) / unitExalted));
+
+  const options: LivePairCurrencyOption[] = [];
+  for (const quoteId of EXCHANGE_PIVOT_CURRENCIES) {
+    const quoteInEx = quoteExOf(quoteId);
+    const meta = CURRENCY_LABELS[quoteId];
+    const gggPair = getExchangePairStats(input.exchangeSnapshot, resolvedId, quoteId);
+
+    let ratePerUnit = unitExalted / quoteInEx;
+    let source: 'ggg-cdn' | 'poe.ninja' = 'poe.ninja';
+
+    if (gggPair && gggPair.lowestRatio > 0 && gggPair.highestRatio > 0) {
+      const midRatio = (gggPair.lowestRatio + gggPair.highestRatio) / 2;
+      const candidateRate =
+        gggPair.vwapRatio !== undefined && Number.isFinite(gggPair.vwapRatio) && gggPair.vwapRatio > 0
+          ? gggPair.vwapRatio
+          : midRatio;
+      const impliedUnitEx = candidateRate * quoteInEx;
+      const hourlyValueEx = gggPair.quoteVolume * quoteInEx;
+      const deviationPct = Math.abs(impliedUnitEx - unitExalted) / unitExalted;
+      const isOutlier = deviationPct > 0.45;
+      const isTooThin = gggPair.baseVolume <= 0 || gggPair.quoteVolume < 2 || hourlyValueEx < 10;
+      if (!isOutlier && !isTooThin) {
+        ratePerUnit = candidateRate;
+        source = 'ggg-cdn';
+      }
+    }
+
+    const unitEx = ratePerUnit * quoteInEx;
+    const stackQuoteAmount = ratePerUnit * itemQty;
+    const stackReachable = direction === 'buy' ? true : stackQuoteAmount >= 1 - WHOLE_EPS;
+    const minUnitsForOne =
+      !stackReachable && ratePerUnit > 0 ? Math.ceil(1 / ratePerUnit - WHOLE_EPS) : undefined;
+
+    let quoteQtyInt = 0;
+    let itemUsedQty = itemQty;
+    let leftoverItemQty = 0;
+    if (direction === 'buy') {
+      quoteQtyInt = Math.max(1, Math.ceil(stackQuoteAmount - WHOLE_EPS));
+      itemUsedQty = itemQty;
+      leftoverItemQty = 0;
+    } else if (stackReachable) {
+      if (ratePerUnit < 1) {
+        let w = Math.max(1, Math.floor(stackQuoteAmount + WHOLE_EPS));
+        let h = Math.max(1, Math.ceil(w / ratePerUnit - WHOLE_EPS));
+        if (h > itemQty && w > 1) {
+          w -= 1;
+          h = Math.max(1, Math.ceil(w / ratePerUnit - WHOLE_EPS));
+        } else if (h > itemQty) {
+          h = itemQty;
+        }
+        quoteQtyInt = w;
+        itemUsedQty = h;
+        leftoverItemQty = Math.max(0, itemQty - h);
+      } else {
+        quoteQtyInt = Math.max(1, Math.floor(stackQuoteAmount + WHOLE_EPS));
+        itemUsedQty = itemQty;
+        leftoverItemQty = 0;
+      }
+    }
+
+    const totalExForUsed = stackReachable ? quoteQtyInt * quoteInEx : 0;
+    const effectiveUnitEx =
+      stackReachable && itemUsedQty > 0 ? totalExForUsed / itemUsedQty : unitEx;
+    const goldForStack = stackReachable ? quoteQtyInt * goldConfig[quoteId] : 0;
+    const unitGoldCostEx = ((ratePerUnit * goldConfig[quoteId]) / 1000) * goldConfig.goldValueInExaltedPer1000;
+    const netUnitEx = direction === 'sell' ? unitEx - unitGoldCostEx : unitEx + unitGoldCostEx;
+
+    const opt: LivePairCurrencyOption = {
+      currency: quoteId,
+      shortLabel: meta.shortLabel,
+      unitEx,
+      netUnitEx,
+      quoteQtyInt,
+      itemUsedQty,
+      leftoverItemQty,
+      totalExForUsed,
+      effectiveUnitEx,
+      directOrderDiffVsCurrentPct: 0,
+      formattedOrderRate: formatExchangeRatio(ratePerUnit, quoteId),
+      goldForStack,
+      stackReachable,
+      diffVsCurrentPct: 0,
+      source,
+    };
+    if (minUnitsForOne !== undefined) {
+      opt.minUnitsForOne = minUnitsForOne;
+    }
+    options.push(opt);
+  }
+
+  const eligible = options.filter((o) => o.stackReachable);
+  if (eligible.length === 0) {
+    return null;
+  }
+
+  const gggEligible = eligible.filter((o) => o.source === 'ggg-cdn');
+  const mode: LivePairCurrencyEvaluation['mode'] =
+    gggEligible.length >= 2 ? 'ggg-net' : 'gold-fallback';
+
+  const currentOpt = options.find((o) => o.currency === currentCurrency) ?? eligible[0]!;
+  for (const o of options) {
+    if (currentOpt.netUnitEx > 0) {
+      o.diffVsCurrentPct = roundTo(
+        ((o.netUnitEx - currentOpt.netUnitEx) / currentOpt.netUnitEx) * 100,
+        1,
+      );
+    }
+    if (currentOpt.effectiveUnitEx > 0 && o.stackReachable) {
+      o.directOrderDiffVsCurrentPct = roundTo(
+        ((o.effectiveUnitEx - currentOpt.effectiveUnitEx) / currentOpt.effectiveUnitEx) * 100,
+        1,
+      );
+    }
+  }
+
+  const ranked = [...eligible].sort((a, b) => {
+    if (mode === 'ggg-net') {
+      const maxNet = Math.max(Math.abs(a.netUnitEx), Math.abs(b.netUnitEx), 1);
+      if (Math.abs(a.netUnitEx - b.netUnitEx) / maxNet > 0.0005) {
+        return direction === 'sell' ? b.netUnitEx - a.netUnitEx : a.netUnitEx - b.netUnitEx;
+      }
+      return a.goldForStack - b.goldForStack;
+    }
+    return a.goldForStack - b.goldForStack;
+  });
+
+  const bestOpt = ranked[0]!;
+  const isCurrentBest = bestOpt.currency === currentCurrency;
+  const diffPct =
+    mode === 'ggg-net' && currentOpt.netUnitEx > 0
+      ? roundTo(((bestOpt.netUnitEx - currentOpt.netUnitEx) / currentOpt.netUnitEx) * 100, 1)
+      : 0;
+  const directOrderDiffPct =
+    mode === 'ggg-net' && currentOpt.effectiveUnitEx > 0
+      ? roundTo(((bestOpt.effectiveUnitEx - currentOpt.effectiveUnitEx) / currentOpt.effectiveUnitEx) * 100, 1)
+      : 0;
+  const roundingGapAlert =
+    !isCurrentBest &&
+    mode === 'ggg-net' &&
+    Math.abs(diffPct - directOrderDiffPct) >= 5;
+  const goldSavedVsCurrent =
+    currentOpt.stackReachable ? Math.max(0, Math.round(currentOpt.goldForStack - bestOpt.goldForStack)) : 0;
+
+  const isMeaningfullyBetter =
+    !isCurrentBest &&
+    (mode === 'ggg-net'
+      ? direction === 'sell'
+        ? diffPct >= 3
+        : diffPct <= -3
+      : goldSavedVsCurrent >= 1000);
+
+  let unreachableUpside: UnreachableRateUpside | null = null;
+  for (const o of options) {
+    if (o.stackReachable || o.source !== 'ggg-cdn' || o.minUnitsForOne === undefined) {
+      continue;
+    }
+    const advantagePct =
+      bestOpt.unitEx > 0
+        ? roundTo(
+            direction === 'sell'
+              ? ((o.unitEx - bestOpt.unitEx) / bestOpt.unitEx) * 100
+              : ((bestOpt.unitEx - o.unitEx) / bestOpt.unitEx) * 100,
+            1,
+          )
+        : 0;
+    if (advantagePct >= 2) {
+      if (!unreachableUpside || advantagePct > unreachableUpside.rateDiffPct) {
+        unreachableUpside = {
+          currency: o.currency,
+          minUnitsForOne: o.minUnitsForOne,
+          rateDiffPct: advantagePct,
+        };
+      }
+    }
+  }
+
+  return {
+    direction,
+    itemId: resolvedId,
+    itemName: resolvedName,
+    itemQty,
+    currentCurrency,
+    bestCurrency: bestOpt.currency,
+    isCurrentBest,
+    isMeaningfullyBetter,
+    diffPct,
+    directOrderDiffPct,
+    roundingGapAlert,
+    goldSavedVsCurrent,
+    mode,
+    options,
+    unreachableUpside,
   };
 }

@@ -1,15 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activateOppositeQtySide,
   buildCatalogIconSegmentMap,
+  buildReadyOrder,
   computeCleanExchangeOrder,
   computeDelta7dVsDivine,
+  computeWholeStepOrder,
+  evaluateLivePairCurrencyChoice,
   findBestExchangeRoutes,
   normalizeExchangeItemId,
+  normalizeOppositeQtyValue,
   parseGggExchangeDigest,
   rankSpreadOpportunities,
   rankStoreOfValue,
   resolveCanonicalExchangeId,
+  resolvePivotReferenceSide,
+  resolveSmartDefaultPairState,
   searchExchangeCatalog,
+  swapExchangePair,
   type CurrencyExchangeSnapshot,
   type CurrencyRatesSnapshot,
 } from '@poe2-pricecheck/core';
@@ -747,5 +755,566 @@ describe('currency-router: clean integer order, store-of-value & spread rankings
     expect(spreads[1]?.id).toBe('flesh-catalyst');
     expect(spreads[1]?.isLowballWick).toBe(true);
     expect(spreads[1]?.sortScore).toBeLessThan(spreads[1]!.spreadPct);
+  });
+});
+
+describe('currency-router: bidirectional routes (qtySide) & buildReadyOrder overpayment fix', () => {
+  function makePerfectExaltRates(): CurrencyRatesSnapshot {
+    return {
+      league: 'Conquerors of Wraeclast',
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 11.5,
+        divine: 301,
+        'perfect-exalted-orb': 747,
+      },
+      divineInExalted: 301,
+      chaosInExalted: 11.5,
+      divineInChaos: 301 / 11.5,
+      fetchedAt: 1_000_000,
+      source: 'poe.ninja',
+      exchangeCatalog: {
+        exalted: {
+          id: 'exalted',
+          name: 'Exalted Orb',
+          category: 'Currency',
+          primaryValue: 1 / 301,
+          valueInExalted: 1,
+          volumePrimaryValue: 5000,
+        },
+        chaos: {
+          id: 'chaos',
+          name: 'Chaos Orb',
+          category: 'Currency',
+          primaryValue: 11.5 / 301,
+          valueInExalted: 11.5,
+          volumePrimaryValue: 3000,
+        },
+        divine: {
+          id: 'divine',
+          name: 'Divine Orb',
+          category: 'Currency',
+          primaryValue: 1,
+          valueInExalted: 301,
+          volumePrimaryValue: 8000,
+        },
+        'perfect-exalted-orb': {
+          id: 'perfect-exalted-orb',
+          name: 'Perfect Exalted Orb',
+          category: 'Currency',
+          primaryValue: 747 / 301,
+          valueInExalted: 747,
+          volumePrimaryValue: 250,
+        },
+      },
+    };
+  }
+
+  it('computes all 3 routes in Exalted cost for Perfect Exalted Orb <-> Exalted Orb with qtySide: want, qty: 1', () => {
+    const rates = makePerfectExaltRates();
+    const routes = findBestExchangeRoutes(
+      'exalted',
+      'perfect-exalted-orb',
+      1,
+      rates,
+      undefined,
+      undefined,
+      'fr',
+      'want',
+    );
+
+    expect(routes.map((r) => r.id).sort()).toEqual(['direct', 'via-chaos', 'via-divine']);
+    for (const r of routes) {
+      expect(r.feasible).toBe(true);
+      expect(r.qtySide).toBe('want');
+      expect(r.estimatedHaveCost).toBeGreaterThanOrEqual(747);
+      expect(r.warningMessage ?? '').not.toContain('~');
+    }
+
+    const direct = routes.find((r) => r.id === 'direct')!;
+    const viaChaos = routes.find((r) => r.id === 'via-chaos')!;
+    const viaDivine = routes.find((r) => r.id === 'via-divine')!;
+    expect(direct.isBest).toBe(true);
+    expect(direct.estimatedHaveCost).toBe(747);
+    expect(viaChaos.steps).toHaveLength(2);
+    expect(viaChaos.steps[1]?.wantQty).toBeGreaterThanOrEqual(1);
+    expect(viaDivine.steps).toHaveLength(2);
+    expect(viaDivine.steps[0]?.wantQty).toBe(3); // ceil(747 / 301) = 3 div
+    expect(viaDivine.surplusWant).toBeGreaterThan(0);
+
+    const order = buildReadyOrder({
+      haveId: 'exalted',
+      wantId: 'perfect-exalted-orb',
+      qty: 1,
+      qtySide: 'want',
+      rates,
+    });
+    expect(order).not.toBeNull();
+    expect(order!.direct.wantQty).toBe(1);
+    expect(order!.direct.haveQty).toBe(747);
+    expect(order!.limit.wantQty).toBe(1);
+    expect(order!.limit.haveQty).toBe(702);
+    expect(order!.limit.haveQty).toBeLessThan(order!.direct.haveQty);
+    expect(order!.direct.belowOneUnitWarning).toBeUndefined();
+  });
+
+  it('picks the cheapest total-cost route in qtySide: want when live GGG rates favor Via Chaos', () => {
+    const rates = makePerfectExaltRates();
+    const ggg: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        // Direct: 1 Perfect Exalt = 780 ex
+        'perfect-exalted-orb|exalted': {
+          baseId: 'perfect-exalted-orb',
+          quoteId: 'exalted',
+          baseVolume: 100,
+          quoteVolume: 78_000,
+          lowestRatio: 750,
+          highestRatio: 810,
+          vwapRatio: 780,
+        },
+        // Chaos -> Exalt: 1 chaos = 12 ex
+        'chaos|exalted': {
+          baseId: 'chaos',
+          quoteId: 'exalted',
+          baseVolume: 50_000,
+          quoteVolume: 600_000,
+          lowestRatio: 11.5,
+          highestRatio: 12.5,
+          vwapRatio: 12,
+        },
+        // Perfect Exalt -> Chaos: 60 chaos (= 720 ex -> cheaper than 780 ex direct!)
+        'perfect-exalted-orb|chaos': {
+          baseId: 'perfect-exalted-orb',
+          quoteId: 'chaos',
+          baseVolume: 100,
+          quoteVolume: 6_000,
+          lowestRatio: 58,
+          highestRatio: 62,
+          vwapRatio: 60,
+        },
+      },
+    };
+
+    const routes = findBestExchangeRoutes(
+      'exalted',
+      'perfect-exalted-orb',
+      1,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      'want',
+    );
+    expect(routes[0]?.id).toBe('via-chaos');
+    expect(routes[0]?.isBest).toBe(true);
+    expect(routes[0]?.deltaPctVsDirect).toBeLessThan(0); // negative = cheaper!
+    expect(routes[0]?.estimatedHaveCost).toBe(720);
+  });
+
+  it('prevents 1:1000 overpayment in qtySide: have with qty: 1000 Exalt -> Perfect Exalted Orb', () => {
+    const rates = makePerfectExaltRates();
+    const order = buildReadyOrder({
+      haveId: 'exalted',
+      wantId: 'perfect-exalted-orb',
+      qty: 1000,
+      qtySide: 'have',
+      rates,
+    });
+
+    expect(order).not.toBeNull();
+    expect(order!.direct.wantQty).toBe(1);
+    expect(order!.direct.haveQty).toBe(747);
+    expect(order!.direct.haveQty).not.toBe(1000);
+    expect(order!.direct.leftoverHave).toBe(253);
+
+    expect(order!.limit.wantQty).toBe(1);
+    expect(order!.limit.haveQty).toBe(702);
+    expect(order!.limit.haveQty).toBeLessThan(order!.direct.haveQty);
+    expect(order!.limit.leftoverHave).toBe(298);
+    expect(order!.limit.gainPctVsDirect).toBeGreaterThan(0);
+  });
+
+  it('explicitly warns minimum required Exalts when qtySide: have and qty: 1 vs Perfect Exalted Orb', () => {
+    const rates = makePerfectExaltRates();
+    const order = buildReadyOrder({
+      haveId: 'exalted',
+      wantId: 'perfect-exalted-orb',
+      qty: 1,
+      qtySide: 'have',
+      rates,
+    });
+
+    expect(order).not.toBeNull();
+    expect(order!.direct.belowOneUnitWarning).toBe(true);
+    expect(order!.direct.requestedHaveAmount).toBe(1);
+    expect(order!.direct.wantQty).toBe(1);
+    expect(order!.direct.haveQty).toBe(747);
+    expect(order!.limit.belowOneUnitWarning).toBe(true);
+    expect(order!.limit.haveQty).toBe(702);
+    expect(order!.limit.haveQty).toBeLessThan(order!.direct.haveQty);
+  });
+
+  it('uses smart default qtySide/qty and resolves the right pivot reference side', () => {
+    const rates = makePerfectExaltRates();
+    expect(resolveSmartDefaultPairState('exalted', 'perfect-exalted-orb', rates)).toEqual({
+      qtySide: 'want',
+      qty: 1,
+    });
+    expect(resolveSmartDefaultPairState('divine', 'exalted', rates)).toEqual({
+      qtySide: 'have',
+      qty: 1,
+    });
+    // Buying an item with a pivot -> Devise chip replaces I HAVE side
+    expect(resolvePivotReferenceSide('exalted', 'perfect-exalted-orb')).toBe('have');
+    // Selling an item for a pivot -> Devise chip replaces I WANT side
+    expect(resolvePivotReferenceSide('perfect-exalted-orb', 'exalted')).toBe('want');
+  });
+
+  it('keeps Direct optimal over a huge-surplus Via Divine route (want: 2 Chaos, have: Preserved Cranium)', () => {
+    const rates: CurrencyRatesSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 15,
+        divine: 300,
+        'preserved-cranium': 82,
+      },
+      divineInExalted: 300,
+      chaosInExalted: 15,
+      divineInChaos: 20,
+      fetchedAt: 1_000_000,
+      source: 'poe.ninja',
+      exchangeCatalog: {
+        exalted: { id: 'exalted', name: 'Exalted Orb', category: 'Currency', primaryValue: 1 / 300, valueInExalted: 1, volumePrimaryValue: 5000 },
+        chaos: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', primaryValue: 15 / 300, valueInExalted: 15, volumePrimaryValue: 3000 },
+        divine: { id: 'divine', name: 'Divine Orb', category: 'Currency', primaryValue: 1, valueInExalted: 300, volumePrimaryValue: 8000 },
+        'preserved-cranium': { id: 'preserved-cranium', name: 'Preserved Cranium', category: 'Abyss', primaryValue: 82 / 300, valueInExalted: 82, volumePrimaryValue: 200 },
+      },
+    };
+    const ggg: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        // Direct: 1 Cranium -> 5.5 Chaos
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 300,
+          quoteVolume: 1650,
+          lowestRatio: 5,
+          highestRatio: 6,
+          vwapRatio: 5.5,
+        },
+        // Cranium -> Divine: ~0.31 div/u -> needs 4 Cranium for 1 div (1.24 div -> surplus)
+        'preserved-cranium|divine': {
+          baseId: 'preserved-cranium',
+          quoteId: 'divine',
+          baseVolume: 200,
+          quoteVolume: 62,
+          lowestRatio: 0.28,
+          highestRatio: 0.34,
+          vwapRatio: 0.31,
+        },
+        // Divine -> Chaos: 1 div -> 19.43 Chaos (rate advantage, huge surplus for want=2!)
+        'divine|chaos': {
+          baseId: 'divine',
+          quoteId: 'chaos',
+          baseVolume: 500,
+          quoteVolume: 9715,
+          lowestRatio: 18.5,
+          highestRatio: 20.5,
+          vwapRatio: 19.43,
+        },
+      },
+    };
+
+    const routes = findBestExchangeRoutes(
+      'preserved-cranium',
+      'chaos',
+      2,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      'want',
+    );
+    const direct = routes.find((r) => r.id === 'direct')!;
+    const viaDiv = routes.find((r) => r.id === 'via-divine')!;
+
+    expect(routes[0]?.id).toBe('direct');
+    expect(direct.isBest).toBe(true);
+    expect(direct.estimatedHaveCost).toBe(1);
+
+    expect(viaDiv.isBest).toBe(false);
+    expect(viaDiv.hasExcessSurplus).toBe(true);
+    expect(viaDiv.minViableHaveQty).toBe(4);
+    expect(viaDiv.surplusWant).toBeCloseTo(17.43, 1);
+  });
+
+  it('switches qtySide symmetrically without jumping volume (10 Cranium <-> 58 Chaos and 10 Chaos <-> 2 Cranium)', () => {
+    const rates: CurrencyRatesSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 15,
+        divine: 300,
+        'preserved-cranium': 82,
+      },
+      divineInExalted: 300,
+      chaosInExalted: 15,
+      divineInChaos: 20,
+      fetchedAt: 1_000_000,
+      source: 'poe.ninja',
+      exchangeCatalog: {
+        exalted: { id: 'exalted', name: 'Exalted Orb', category: 'Currency', primaryValue: 1 / 300, valueInExalted: 1, volumePrimaryValue: 5000 },
+        chaos: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', primaryValue: 15 / 300, valueInExalted: 15, volumePrimaryValue: 3000 },
+        divine: { id: 'divine', name: 'Divine Orb', category: 'Currency', primaryValue: 1, valueInExalted: 300, volumePrimaryValue: 8000 },
+        'preserved-cranium': { id: 'preserved-cranium', name: 'Preserved Cranium', category: 'Abyss', primaryValue: 82 / 300, valueInExalted: 82, volumePrimaryValue: 200 },
+      },
+    };
+    const ggg: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 300,
+          quoteVolume: 1650,
+          lowestRatio: 5,
+          highestRatio: 6,
+          vwapRatio: 5.5,
+        },
+        'preserved-cranium|divine': {
+          baseId: 'preserved-cranium',
+          quoteId: 'divine',
+          baseVolume: 200,
+          quoteVolume: 62,
+          lowestRatio: 0.28,
+          highestRatio: 0.34,
+          vwapRatio: 0.31,
+        },
+        'divine|chaos': {
+          baseId: 'divine',
+          quoteId: 'chaos',
+          baseVolume: 500,
+          quoteVolume: 9715,
+          lowestRatio: 18.5,
+          highestRatio: 20.5,
+          vwapRatio: 19.43,
+        },
+      },
+    };
+
+    // Case 1: preset 10 when J'ai is active (Preserved Cranium) -> Via Divine optimal (~58.3 Chaos)
+    const state10Have = { wantId: 'chaos', haveId: 'preserved-cranium', qty: 10, qtySide: 'have' as const };
+    const routes10 = findBestExchangeRoutes(
+      state10Have.haveId,
+      state10Have.wantId,
+      state10Have.qty,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      state10Have.qtySide,
+    );
+    expect(routes10[0]?.id).toBe('via-divine');
+    expect(routes10[0]?.estimatedWantAmount).toBeCloseTo(58.3, 1);
+
+    // Clicking Je veux displaying 58.3 MUST adopt 58 (NEVER 10) and keep Via Divine optimal!
+    const afterClickWant = activateOppositeQtySide(state10Have, 'want', '58.3');
+    expect(afterClickWant).toEqual({
+      wantId: 'chaos',
+      haveId: 'preserved-cranium',
+      qty: 58,
+      qtySide: 'want',
+    });
+    const routes58Want = findBestExchangeRoutes(
+      afterClickWant.haveId,
+      afterClickWant.wantId,
+      afterClickWant.qty,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      afterClickWant.qtySide,
+    );
+    expect(routes58Want[0]?.id).toBe('via-divine');
+
+    // Case 2: Je veux = 10 Chaos -> Direct optimal (2 Cranium)
+    const state10Want = { wantId: 'chaos', haveId: 'preserved-cranium', qty: 10, qtySide: 'want' as const };
+    const routes10Want = findBestExchangeRoutes(
+      state10Want.haveId,
+      state10Want.wantId,
+      state10Want.qty,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      state10Want.qtySide,
+    );
+    expect(routes10Want[0]?.id).toBe('direct');
+    expect(routes10Want[0]?.estimatedHaveCost).toBe(2);
+
+    // Clicking J'ai displaying 2 MUST adopt 2 (NEVER 10) and keep Direct optimal!
+    const afterClickHave = activateOppositeQtySide(state10Want, 'have', '2');
+    expect(afterClickHave).toEqual({
+      wantId: 'chaos',
+      haveId: 'preserved-cranium',
+      qty: 2,
+      qtySide: 'have',
+    });
+    const routes2Have = findBestExchangeRoutes(
+      afterClickHave.haveId,
+      afterClickHave.wantId,
+      afterClickHave.qty,
+      rates,
+      ggg,
+      undefined,
+      'fr',
+      afterClickHave.qtySide,
+    );
+    expect(routes2Have[0]?.id).toBe('direct');
+
+    // Case 3: Swap keeps qty=10 attached to Preserved Cranium on the Je veux side
+    expect(swapExchangePair(state10Have)).toEqual({
+      wantId: 'preserved-cranium',
+      haveId: 'chaos',
+      qty: 10,
+      qtySide: 'want',
+    });
+
+    // Small decimals (< 1) are preserved cleanly instead of jumping to 1
+    expect(normalizeOppositeQtyValue('0.35')).toBe(0.35);
+    expect(normalizeOppositeQtyValue(58.3)).toBe(58);
+  });
+
+  it('aligns 8 Preserved Cranium across Direct, Via Divine, Ready Order, and currency choice (1 left, no fake -13%)', () => {
+    // 1 div = 368 ex, 1 chaos = 18.14 ex (5.58 chaos/u = ~101.2 ex/u), Exalt 77.2 ex/u, Divine 3.04:1 (~121.1 ex/u)
+    const rates: CurrencyRatesSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      ratesInExalted: {
+        exalted: 1,
+        chaos: 18.14,
+        divine: 368,
+        'preserved-cranium': 101.2,
+      },
+      divineInExalted: 368,
+      chaosInExalted: 18.14,
+      divineInChaos: 368 / 18.14,
+      fetchedAt: 1_000_000,
+      source: 'poe.ninja',
+      exchangeCatalog: {
+        exalted: { id: 'exalted', name: 'Exalted Orb', category: 'Currency', primaryValue: 1 / 368, valueInExalted: 1, volumePrimaryValue: 5000 },
+        chaos: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', primaryValue: 18.14 / 368, valueInExalted: 18.14, volumePrimaryValue: 3000 },
+        divine: { id: 'divine', name: 'Divine Orb', category: 'Currency', primaryValue: 1, valueInExalted: 368, volumePrimaryValue: 8000 },
+        'preserved-cranium': { id: 'preserved-cranium', name: 'Preserved Cranium', category: 'Abyss', primaryValue: 101.2 / 368, valueInExalted: 101.2, volumePrimaryValue: 200 },
+      },
+    };
+    const ggg: CurrencyExchangeSnapshot = {
+      league: 'Conquerors of Wraeclast',
+      fetchedAt: 1_000_000,
+      source: 'ggg-cdn',
+      pairs: {
+        'preserved-cranium|chaos': {
+          baseId: 'preserved-cranium',
+          quoteId: 'chaos',
+          baseVolume: 300,
+          quoteVolume: 1674,
+          lowestRatio: 5.2,
+          highestRatio: 5.9,
+          vwapRatio: 5.58,
+        },
+        'preserved-cranium|exalted': {
+          baseId: 'preserved-cranium',
+          quoteId: 'exalted',
+          baseVolume: 200,
+          quoteVolume: 15_440,
+          lowestRatio: 72,
+          highestRatio: 82,
+          vwapRatio: 77.2,
+        },
+        'preserved-cranium|divine': {
+          baseId: 'preserved-cranium',
+          quoteId: 'divine',
+          baseVolume: 150,
+          quoteVolume: 50,
+          lowestRatio: 1 / 3.2,
+          highestRatio: 1 / 2.9,
+          vwapRatio: 1 / 3.04,
+        },
+        'divine|chaos': {
+          baseId: 'divine',
+          quoteId: 'chaos',
+          baseVolume: 400,
+          quoteVolume: 7780,
+          lowestRatio: 19,
+          highestRatio: 20,
+          vwapRatio: 19.45,
+        },
+      },
+    };
+
+    // 1. Canonical whole-step math: 8 Cranium at 1/3.04 div/u ALWAYS yields wantInt=2, haveUsed=7, leftover=1
+    const whole = computeWholeStepOrder(8, 1 / 3.04);
+    expect(whole).toEqual({ wantInt: 2, haveUsed: 7, leftoverHave: 1 });
+
+    // 2. Direct (Divine) and Via Divine (to Chaos) agree on haveUsed=7, leftover=1!
+    const divRoutes = findBestExchangeRoutes('preserved-cranium', 'divine', 8, rates, ggg, undefined, 'fr', 'have');
+    const divDirect = divRoutes.find((r) => r.id === 'direct')!;
+    expect(divDirect.wantInt).toBe(2);
+    expect(divDirect.haveUsed).toBe(7);
+    expect(divDirect.leftoverHave).toBe(1);
+
+    const chaosRoutes = findBestExchangeRoutes('preserved-cranium', 'chaos', 8, rates, ggg, undefined, 'fr', 'have');
+    const viaDiv = chaosRoutes.find((r) => r.id === 'via-divine')!;
+    expect(viaDiv.haveUsed).toBe(7);
+    expect(viaDiv.leftoverHave).toBe(1);
+    expect(viaDiv.steps[0]?.haveQty).toBe(7);
+    expect(viaDiv.steps[0]?.wantQty).toBe(2);
+    // Comparing at equal sold quantity (7 u): 2 * 19.45 = 38.9 vs 7 * 5.58 = 39.06 -> -0.4%, NEVER -13%!
+    expect(viaDiv.deltaPctVsDirect).toBeCloseTo(-0.4, 1);
+
+    // 3. buildReadyOrder matches identically (7 -> 2 div, 1 left)
+    const readyDiv = buildReadyOrder({
+      haveId: 'preserved-cranium',
+      wantId: 'divine',
+      qty: 8,
+      qtySide: 'have',
+      rates,
+      exchangeSnapshot: ggg,
+    });
+    expect(readyDiv?.direct.wantQty).toBe(2);
+    expect(readyDiv?.direct.haveQty).toBe(7);
+    expect(readyDiv?.direct.leftoverHave).toBe(1);
+
+    // 4. Unified currency choice evaluator shows both market-rate edge (+19%) and direct-order edge (+5%)
+    const choice = evaluateLivePairCurrencyChoice({
+      wantName: 'Chaos Orb',
+      haveName: 'Preserved Cranium',
+      qty: 8,
+      qtySide: 'have',
+      rates,
+      exchangeSnapshot: ggg,
+      locale: 'fr',
+    });
+    expect(choice).not.toBeNull();
+    expect(choice!.bestCurrency).toBe('divine');
+    expect(choice!.diffPct).toBeGreaterThan(15);
+    expect(choice!.directOrderDiffPct).toBeGreaterThan(0);
+    expect(choice!.directOrderDiffPct).toBeLessThan(10);
+    expect(choice!.roundingGapAlert).toBe(true);
+
+    const divOpt = choice!.options.find((o) => o.currency === 'divine')!;
+    expect(divOpt.quoteQtyInt).toBe(2);
+    expect(divOpt.itemUsedQty).toBe(7);
+    expect(divOpt.leftoverItemQty).toBe(1);
+    expect(divOpt.totalExForUsed).toBe(736);
+    expect(divOpt.effectiveUnitEx).toBeCloseTo(736 / 7, 1);
   });
 });

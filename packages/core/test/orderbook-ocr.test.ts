@@ -1413,4 +1413,329 @@ describe('orderbook-ocr parser & live analyzer', () => {
     expect(poolShortOver.isRoundedMinUnit).toBe(true);
     expect(poolShortOver.roundingNote).toBe('+1 au-dessus du budget');
   });
+
+  it('preserves AVAILABLE 5.88:1..5:1, keeps COMPETING 6.60:1 without stock, rejects truncated outlier 35:1, and floors Instant Buy to 5:1 on 5.56:1', () => {
+    const payload = {
+      captureWidth: 1669,
+      captureHeight: 1209,
+      cursorRelX: 820,
+      cursorRelY: 420,
+      lines: [
+        // Left side: I WANT
+        { text: 'I WANT', x: 180, y: 120, width: 100, height: 22 },
+        { text: 'Omen of Refreshment', x: 160, y: 160, width: 220, height: 26 },
+        // Right side: I HAVE
+        { text: 'I HAVE', x: 1180, y: 120, width: 100, height: 22 },
+        { text: 'Chaos Orb', x: 1170, y: 160, width: 140, height: 26 },
+        // Central tooltip: AVAILABLE TRADES
+        { text: 'AVAILABLE TRADES', x: 640, y: 260, width: 240, height: 24 },
+        { text: 'Ratio', x: 620, y: 294, width: 60, height: 18 },
+        { text: 'Stock', x: 820, y: 294, width: 60, height: 18 },
+        { text: '5.88 : 1', x: 615, y: 326, width: 85, height: 20 },
+        { text: '606', x: 830, y: 326, width: 45, height: 20 },
+        { text: '5.56 : 1', x: 615, y: 356, width: 85, height: 20 },
+        { text: '950', x: 830, y: 356, width: 45, height: 20 },
+        { text: '5.43 : 1', x: 615, y: 386, width: 85, height: 20 },
+        { text: '38', x: 840, y: 386, width: 35, height: 20 },
+        { text: '5 : 1', x: 630, y: 416, width: 65, height: 20 },
+        { text: '75', x: 840, y: 416, width: 35, height: 20 },
+        // Central tooltip: COMPETING TRADES (no Stock read for 6.60:1, truncated 7.35 -> 35:1)
+        { text: 'COMPETING TRADES', x: 640, y: 540, width: 240, height: 24 },
+        { text: 'Ratio', x: 620, y: 574, width: 60, height: 18 },
+        { text: 'Stock', x: 820, y: 574, width: 60, height: 18 },
+        { text: '6.60 : 1', x: 615, y: 608, width: 85, height: 20 },
+        { text: '35 : 1', x: 630, y: 638, width: 70, height: 20 },
+      ],
+    };
+
+    const catalog = [
+      { id: 'omen-of-refreshment', name: 'Omen of Refreshment', category: 'Ritual', valueInExalted: 3 },
+      { id: 'chaos', name: 'Chaos Orb', category: 'Currency', valueInExalted: 18 },
+    ];
+    const parsed = parseExchangeOrderbookFromOcr(payload, catalog)!;
+    expect(parsed).not.toBeNull();
+    expect(parsed.wantCurrency?.id).toBe('omen-of-refreshment');
+    expect(parsed.haveCurrency?.id).toBe('chaos');
+
+    // All 4 AVAILABLE rows preserved strictly monotonically
+    expect(parsed.available.map((e) => e.rawRatio)).toEqual([
+      '5.88 : 1',
+      '5.56 : 1',
+      '5.43 : 1',
+      '5 : 1',
+    ]);
+    expect(parsed.available.map((e) => e.stock)).toEqual([606, 950, 38, 75]);
+
+    // COMPETING keeps 6.60 : 1 with stockUnknown=true and drops truncated outlier 35 : 1
+    expect(parsed.competing).toHaveLength(1);
+    expect(parsed.competing[0]!.rawRatio).toBe('6.60 : 1');
+    expect(parsed.competing[0]!.stockUnknown).toBe(true);
+    expect(parsed.competing[0]!.stock).toBe(0);
+
+    // Direct Buy rounding invariant on 5.56 : 1 (wantQty=1): must propose 5 : 1, NEVER 6 : 1
+    const only556 = {
+      ...parsed,
+      available: [parsed.available[1]!],
+    };
+    const analysis = analyzeLiveOrderbook(only556, {
+      qty: 1,
+      qtySide: 'want',
+      locale: 'fr',
+    });
+    const instant = analysis.strategies.find((s) => s.kind === 'instant')!;
+    expect(instant.available).toBe(true);
+    expect(instant.haveQty).toBe(1);
+    expect(instant.wantQty).toBe(5);
+    expect(instant.wantQty / instant.haveQty).toBeLessThanOrEqual(5.56 + 1e-6);
+
+    // Short-term order and spread still work despite unknown Stock in COMPETING
+    expect(analysis.spreadPct).not.toBeNull();
+    expect(analysis.shortTermAnchor?.rawRatio).toBe('6.60 : 1');
+  });
+
+  it('reconstructs Perfect Exalted Orb <-> Exalted Orb No Stock dump (Spock, Exall, 1+681/680/670, duplicate 670 on >1:670)', () => {
+    const payload = {
+      captureWidth: 1669,
+      captureHeight: 1209,
+      cursorRelX: 820,
+      cursorRelY: 260,
+      lines: [
+        { text: 'MARKET RATIO', x: 780, y: 211, width: 120, height: 20 },
+        { text: 'I HAVE', x: 1135, y: 242, width: 70, height: 20 },
+        { text: 'Perfect Exalted Orb', x: 417, y: 298, width: 185, height: 24 },
+        { text: 'Exalted Orb', x: 1083, y: 298, width: 115, height: 24 },
+        { text: 'Exall', x: 1083, y: 302, width: 42, height: 18 },
+        { text: 'No Stock', x: 775, y: 255, width: 85, height: 20 },
+        { text: 'COMPETING TRADES', x: 730, y: 282, width: 180, height: 22 },
+        { text: 'Ratio', x: 745, y: 313, width: 55, height: 18 },
+        { text: 'Spock', x: 857, y: 313, width: 55, height: 18 },
+        { text: '1 : 731', x: 744, y: 344, width: 65, height: 18 },
+        { text: '731', x: 869, y: 344, width: 40, height: 18 },
+        { text: '1 : 730', x: 744, y: 374, width: 65, height: 18 },
+        { text: '730', x: 869, y: 374, width: 40, height: 18 },
+        // Missing `:` rows: `1` + `681` + `681`, `1` + `680` + `6120`, `1` + `670` + `670`
+        { text: '1', x: 744, y: 406, width: 14, height: 18 },
+        { text: '681', x: 776, y: 404, width: 35, height: 18 },
+        { text: '681', x: 869, y: 404, width: 40, height: 18 },
+        { text: '1', x: 744, y: 436, width: 14, height: 18 },
+        { text: '680', x: 776, y: 434, width: 35, height: 18 },
+        { text: '6 120', x: 859, y: 434, width: 50, height: 18 },
+        { text: '1', x: 744, y: 466, width: 14, height: 18 },
+        { text: '670', x: 776, y: 464, width: 35, height: 18 },
+        { text: '670', x: 869, y: 464, width: 40, height: 18 },
+        // Overlapping Pass-1/Pass-2 duplicate `670` inside `> 1 : 670` beside `20 264`
+        { text: '> 1 : 670', x: 729, y: 496, width: 84, height: 18 },
+        { text: '670', x: 777, y: 496, width: 35, height: 18 },
+        { text: '20 264', x: 853, y: 496, width: 58, height: 18 },
+      ],
+    };
+
+    const catalog = [
+      { id: 'perfect-exalted-orb', name: 'Perfect Exalted Orb', category: 'Currency', valueInExalted: 730 },
+      { id: 'exalted', name: 'Exalted Orb', category: 'Currency', valueInExalted: 1 },
+    ];
+    const parsed = parseExchangeOrderbookFromOcr(payload, catalog)!;
+    expect(parsed).not.toBeNull();
+    expect(parsed.wantCurrency?.name).toBe('Perfect Exalted Orb');
+    expect(parsed.haveCurrency?.name).toBe('Exalted Orb');
+    expect(parsed.noAvailableStock).toBe(true);
+    expect(parsed.available).toEqual([]);
+
+    expect(parsed.competing.map((e) => `${e.rawRatio} (${e.stock})`)).toEqual([
+      '1 : 731 (731)',
+      '1 : 730 (730)',
+      '1 : 681 (681)',
+      '1 : 680 (6120)',
+      '1 : 670 (670)',
+      '> 1 : 670 (20264)',
+    ]);
+    expect(parsed.competing.some((e) => e.stock === 67020264)).toBe(false);
+
+    const analysis = analyzeLiveOrderbook(parsed, { qty: 1, qtySide: 'want', locale: 'fr' });
+    expect(analysis.noAvailableStock).toBe(true);
+    expect(analysis.verdictLabel).toContain('No Stock');
+
+    const instant = analysis.strategies.find((s) => s.kind === 'instant')!;
+    expect(instant.available).toBe(false);
+
+    const short = analysis.strategies.find((s) => s.kind === 'short')!;
+    expect(short.available).toBe(true);
+    expect(short.wantQty).toBe(1);
+    expect(short.haveQty).toBe(732);
+    expect(short.formattedRatio).toBe('1 : 732');
+    expect(short.isRecommended).toBe(true);
+
+    const long = analysis.strategies.find((s) => s.kind === 'long')!;
+    expect(long.available).toBe(true);
+    expect(long.haveQty).toBe(681);
+    expect(long.wallStock).toBe(6120);
+  });
+
+  it('uses stockUnknown AVAILABLE 1:48 instead of jumping to 1:51 on Perfect Exalted Orb <-> Chaos Orb', () => {
+    const parsed = {
+      available: [
+        { wantUnit: 1, haveUnit: 48, havePerWant: 48, wantPerHave: 1 / 48, stock: 0, stockUnknown: true, isTailBucket: false, rawRatio: '1 : 48' },
+        { wantUnit: 1, haveUnit: 49, havePerWant: 49, wantPerHave: 1 / 49, stock: 0, stockUnknown: true, isTailBucket: false, rawRatio: '1 : 49' },
+        { wantUnit: 1, haveUnit: 51, havePerWant: 51, wantPerHave: 1 / 51, stock: 41, isTailBucket: false, rawRatio: '1 : 51' },
+      ],
+      competing: [
+        { wantUnit: 1, haveUnit: 46.5, havePerWant: 46.5, wantPerHave: 1 / 46.5, stock: 465, isTailBucket: false, rawRatio: '1 : 46.50' },
+      ],
+      wantCurrency: { id: 'perfect-exalted-orb', name: 'Perfect Exalted Orb', category: 'Currency', confidence: 1, matchedLine: 'Perfect Exalted Orb' },
+      haveCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      panelBounds: { left: 600, right: 900, top: 200, bottom: 600 },
+      ratioColumnSplitX: 780,
+      rawAvailableCount: 3,
+      rawCompetingCount: 1,
+    };
+
+    const analysis = analyzeLiveOrderbook(parsed, { qty: 1, qtySide: 'want', locale: 'fr' });
+    expect(analysis.spreadPct).toBeCloseTo(((48 - 46.5) / 48) * 100, 1);
+
+    const instant = analysis.strategies.find((s) => s.kind === 'instant')!;
+    expect(instant.available).toBe(true);
+    expect(instant.wantQty).toBe(1);
+    expect(instant.haveQty).toBe(48);
+    expect(instant.formattedRatio).toBe('1 : 48');
+    expect(instant.slippageWarning).toContain('Stock non lu');
+  });
+
+  it('handles Dump 1 (COMPETING overlapping MARKET RATIO, "s for these two item", Stockr, I : 695) and Dump 2 (COMPETING below No Stock, Spock, 1 • 697, 1:+696)', () => {
+    const catalog = [
+      { id: 'perfect-exalted-orb', name: 'Perfect Exalted Orb', category: 'Currency', valueInExalted: 695 },
+      { id: 'exalted', name: 'Exalted Orb', category: 'Currency', valueInExalted: 1 },
+    ];
+
+    // Dump 1: COMPETING TRADES at y=231 covers MARKET RATIO / No Stock, leaving only fragment `s for these two item`
+    const dump1 = {
+      captureWidth: 1669,
+      captureHeight: 1209,
+      cursorRelX: 830,
+      cursorRelY: 235,
+      lines: [
+        { text: 's for these two item', x: 1014, y: 224, width: 229, height: 20 },
+        { text: 'Perfect Exalted Orb', x: 417, y: 298, width: 191, height: 19 },
+        { text: 'Exalted Orb', x: 1083, y: 298, width: 113, height: 19 },
+        { text: 'COMPETING TRADES', x: 724, y: 231, width: 225, height: 18 },
+        { text: 'Ratio', x: 737, y: 263, width: 55, height: 18 },
+        { text: 'Stockr', x: 857, y: 262, width: 60, height: 18 },
+        { text: '1 : 696', x: 736, y: 294, width: 65, height: 18 },
+        { text: '2 088', x: 862, y: 294, width: 50, height: 18 },
+        { text: 'I : 695', x: 736, y: 324, width: 65, height: 18 },
+        { text: '695', x: 870, y: 324, width: 42, height: 18 },
+        { text: '1 : 690', x: 736, y: 354, width: 65, height: 18 },
+        { text: '1 380', x: 862, y: 354, width: 50, height: 18 },
+        { text: '1 : 680', x: 736, y: 384, width: 65, height: 18 },
+        { text: '4 080', x: 862, y: 384, width: 50, height: 18 },
+        { text: '1 : 670', x: 736, y: 414, width: 65, height: 18 },
+        { text: '670', x: 870, y: 414, width: 42, height: 18 },
+        { text: '> 1 : 670', x: 722, y: 444, width: 82, height: 18 },
+        { text: '19 880', x: 854, y: 444, width: 58, height: 18 },
+      ],
+    };
+
+    const parsed1 = parseExchangeOrderbookFromOcr(dump1, catalog)!;
+    expect(parsed1).not.toBeNull();
+    expect(parsed1.noAvailableStock).toBe(true);
+    expect(parsed1.wantCurrency?.name).toBe('Perfect Exalted Orb');
+    expect(parsed1.haveCurrency?.name).toBe('Exalted Orb');
+    expect(parsed1.competing.map((e) => `${e.rawRatio} (${e.stock})`)).toEqual([
+      '1 : 696 (2088)',
+      '1 : 695 (695)',
+      '1 : 690 (1380)',
+      '1 : 680 (4080)',
+      '1 : 670 (670)',
+      '> 1 : 670 (19880)',
+    ]);
+
+    const analysis1 = analyzeLiveOrderbook(parsed1, { qty: 1, qtySide: 'want', locale: 'fr' });
+    expect(analysis1.noAvailableStock).toBe(true);
+    const short1 = analysis1.strategies.find((s) => s.kind === 'short')!;
+    const long1 = analysis1.strategies.find((s) => s.kind === 'long')!;
+    expect(short1.available).toBe(true);
+    expect(short1.formattedRatio).toBe('1 : 697');
+    expect(long1.available).toBe(true);
+    expect(long1.formattedRatio).toBe('1 : 681');
+    expect(long1.wallStock).toBe(4080);
+
+    // Dump 2: COMPETING TRADES at y=281 under MARKET RATIO / No Stock, Spock, `1 • 697`, `1:` + `696`
+    const dump2 = {
+      captureWidth: 1669,
+      captureHeight: 1209,
+      cursorRelX: 830,
+      cursorRelY: 285,
+      lines: [
+        { text: 'MARKET RATIO', x: 780, y: 211, width: 120, height: 20 },
+        { text: 'No Stock', x: 775, y: 245, width: 85, height: 20 },
+        { text: 'I HAVE', x: 1135, y: 242, width: 70, height: 20 },
+        { text: 'Perfect Exalted Orb', x: 417, y: 298, width: 191, height: 19 },
+        { text: 'Exalted Orb', x: 1083, y: 298, width: 113, height: 19 },
+        { text: 'COMPETING TRADES', x: 724, y: 281, width: 225, height: 18 },
+        { text: 'Ratio', x: 737, y: 313, width: 55, height: 18 },
+        { text: 'Spock', x: 857, y: 312, width: 55, height: 18 },
+        { text: '1 • 697', x: 736, y: 344, width: 65, height: 18 },
+        { text: '697', x: 870, y: 344, width: 42, height: 18 },
+        { text: '1:', x: 736, y: 374, width: 18, height: 18 },
+        { text: '696', x: 760, y: 374, width: 38, height: 18 },
+        { text: '2 088', x: 862, y: 374, width: 50, height: 18 },
+        { text: '1 : 695', x: 736, y: 404, width: 65, height: 18 },
+        { text: '695', x: 870, y: 404, width: 42, height: 18 },
+        { text: '1 : 690', x: 736, y: 434, width: 65, height: 18 },
+        { text: '1 380', x: 862, y: 434, width: 50, height: 18 },
+        { text: '1 : 680', x: 736, y: 464, width: 65, height: 18 },
+        { text: '4 080', x: 862, y: 464, width: 50, height: 18 },
+        { text: '> 1 : 680', x: 722, y: 494, width: 82, height: 18 },
+        { text: '20 550', x: 854, y: 494, width: 58, height: 18 },
+      ],
+    };
+
+    const parsed2 = parseExchangeOrderbookFromOcr(dump2, catalog)!;
+    expect(parsed2).not.toBeNull();
+    expect(parsed2.noAvailableStock).toBe(true);
+    expect(parsed2.wantCurrency?.name).toBe('Perfect Exalted Orb');
+    expect(parsed2.haveCurrency?.name).toBe('Exalted Orb');
+    expect(parsed2.competing.map((e) => `${e.rawRatio} (${e.stock})`)).toEqual([
+      '1 : 697 (697)',
+      '1 : 696 (2088)',
+      '1 : 695 (695)',
+      '1 : 690 (1380)',
+      '1 : 680 (4080)',
+      '> 1 : 680 (20550)',
+    ]);
+  });
+
+  it('reports real received gain (+1 chaos, +9.1%) on Short-term when qtySide: have keeps haveQty identical (11:2 vs 12:2)', () => {
+    const parsed = {
+      available: [
+        { wantUnit: 5.5, haveUnit: 1, havePerWant: 1 / 5.5, wantPerHave: 5.5, stock: 50, isTailBucket: false, rawRatio: '5.50 : 1' },
+      ],
+      competing: [
+        { wantUnit: 6.2, haveUnit: 1, havePerWant: 1 / 6.2, wantPerHave: 6.2, stock: 80, isTailBucket: false, rawRatio: '6.20 : 1' },
+      ],
+      wantCurrency: { id: 'chaos', name: 'Chaos Orb', category: 'Currency', confidence: 1, matchedLine: 'Chaos Orb' },
+      haveCurrency: { id: 'preserved-cranium', name: 'Preserved Cranium', category: 'Abyss', confidence: 1, matchedLine: 'Preserved Cranium' },
+      panelBounds: { left: 600, right: 900, top: 200, bottom: 600 },
+      ratioColumnSplitX: 780,
+      rawAvailableCount: 1,
+      rawCompetingCount: 1,
+    };
+
+    const analysis = analyzeLiveOrderbook(parsed, {
+      qty: 2,
+      qtySide: 'have',
+      locale: 'fr',
+    });
+    const instant = analysis.strategies.find((s) => s.kind === 'instant')!;
+    const short = analysis.strategies.find((s) => s.kind === 'short')!;
+
+    expect(instant.available).toBe(true);
+    expect(instant.haveQty).toBe(2);
+    expect(instant.wantQty).toBe(11);
+
+    expect(short.available).toBe(true);
+    expect(short.haveQty).toBe(2);
+    expect(short.wantQty).toBe(12);
+    expect(short.gainWantQty).toBe(1);
+    expect(short.gainWantPct).toBeCloseTo(9.1, 1);
+  });
 });

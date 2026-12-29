@@ -322,9 +322,21 @@ pub fn compute_safe_ocr_scale(
     desired_scale.min(max_allowed).max(1.0)
 }
 
-/// Upscales a BGRA bitmap by `scale` (bilinear), converts to luminance, and applies an inverted
-/// black-on-white contrast stretch specifically tuned for PoE2's thin beige/gold Fontin glyphs
-/// on dark brown panels (`lum <= 80 -> 255 white`, `lum >= 145 -> 0 black`, linear ramp between).
+fn cubic_hermite_weight(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t + t2 - 0.5 * t3,
+        1.0 - 2.5 * t2 + 1.5 * t3,
+        0.5 * t + 2.0 * t2 - 1.5 * t3,
+        -0.5 * t2 + 0.5 * t3,
+    ]
+}
+
+/// Upscales a BGRA bitmap by `scale` using bicubic (Catmull-Rom) interpolation, converts to
+/// luminance, and applies an inverted black-on-white contrast stretch tuned for PoE2's thin
+/// beige/gold Fontin glyphs (`lum <= 60 -> 255 white`, `lum >= 135 -> 0 black`) so `:`, `.`,
+/// `<`, `>`, and dim `Stock` digits stay crisp and unbroken for Windows OCR.
 pub fn upscale_invert_bw_for_ocr(bitmap: &CapturedBitmap, scale: f32) -> CapturedBitmap {
     let sw = bitmap.width.max(1) as usize;
     let sh = bitmap.height.max(1) as usize;
@@ -346,36 +358,40 @@ pub fn upscale_invert_bw_for_ocr(bitmap: &CapturedBitmap, scale: f32) -> Capture
         lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
     }
 
-    const BLACK_THRESH: f32 = 80.0;
-    const WHITE_THRESH: f32 = 145.0;
+    const BLACK_THRESH: f32 = 60.0;
+    const WHITE_THRESH: f32 = 135.0;
     const SPAN: f32 = WHITE_THRESH - BLACK_THRESH;
 
     let dw = ((sw as f32) * s).round().max(1.0) as usize;
     let dh = ((sh as f32) * s).round().max(1.0) as usize;
     let mut out = vec![255u8; dw * dh * 4];
+    let sw_i = sw as isize;
+    let sh_i = sh as isize;
 
     for dy in 0..dh {
         let sy_f = (dy as f32 + 0.5) / s - 0.5;
-        let y0 = sy_f.floor().max(0.0) as usize;
-        let y1 = (y0 + 1).min(sh - 1);
-        let wy = (sy_f - y0 as f32).clamp(0.0, 1.0);
+        let iy = sy_f.floor() as isize;
+        let wy = (sy_f - iy as f32).clamp(0.0, 1.0);
+        let wy_k = cubic_hermite_weight(wy);
 
         for dx in 0..dw {
             let sx_f = (dx as f32 + 0.5) / s - 0.5;
-            let x0 = sx_f.floor().max(0.0) as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = (sx_f - x0 as f32).clamp(0.0, 1.0);
+            let ix = sx_f.floor() as isize;
+            let wx = (sx_f - ix as f32).clamp(0.0, 1.0);
+            let wx_k = cubic_hermite_weight(wx);
 
-            let p00 = lum[y0 * sw + x0];
-            let p10 = lum[y0 * sw + x1];
-            let p01 = lum[y1 * sw + x0];
-            let p11 = lum[y1 * sw + x1];
+            let mut val = 0.0f32;
+            for ky in 0..4isize {
+                let py = (iy + ky - 1).clamp(0, sh_i - 1) as usize;
+                let mut row_val = 0.0f32;
+                for kx in 0..4isize {
+                    let px = (ix + kx - 1).clamp(0, sw_i - 1) as usize;
+                    row_val += lum[py * sw + px] * wx_k[kx as usize];
+                }
+                val += row_val * wy_k[ky as usize];
+            }
 
-            let top = p00 + (p10 - p00) * wx;
-            let bot = p01 + (p11 - p01) * wx;
-            let val = top + (bot - top) * wy;
-
-            // Invert: dark background (<= 80) -> white (255), bright text (>= 145) -> black (0)
+            // Invert: dark background (<= 60) -> white (255), text (>= 135) -> black (0)
             let norm = ((val - BLACK_THRESH) / SPAN).clamp(0.0, 1.0);
             let v = ((1.0 - norm) * 255.0).round().clamp(0.0, 255.0) as u8;
 
@@ -619,10 +635,10 @@ pub fn find_orderbook_pass2_crop(
         }
     }
 
-    // Generous left pad (`36px`) so tail operators (`<` / `>`) sitting to the left of `Ratio`
-    // are never sliced off in Pass 2, while staying clamped inside `I WANT` / `I HAVE`.
-    let crop_left = (min_x - 36.0).floor() as i32;
-    let crop_right = (max_x + 20.0).ceil() as i32;
+    // Tight horizontal crop around section/column headers (`left - 25px`, `right + 45px`) so
+    // `I WANT` (`x < 640`) and `I HAVE` (`x > 1050`) boxes are NEVER overlapped or erased in Pass 2.
+    let crop_left = (min_x - 25.0).floor() as i32;
+    let crop_right = (max_x + 45.0).ceil() as i32;
 
     let mut crop_left = crop_left;
     let mut crop_right = crop_right;
@@ -647,16 +663,25 @@ pub fn find_orderbook_pass2_crop(
 
     let crop_top = (min_y - pad_y).floor() as i32;
 
-    // Limit height to the useful orderbook (avoid pulling 500px of empty parchment at the bottom)
+    // Scale useful bottom proportionally to the spacing between `AVAILABLE` and `COMPETING`
+    let mut avail_top: Option<f64> = None;
     let mut comp_top: Option<f64> = None;
     for h in &section_headers {
         let norm = normalize_ocr_header_token(&h.text);
+        if norm.contains("AVAIL") || norm.contains("ABLE") {
+            avail_top = Some(avail_top.map_or(h.y, |cur| cur.min(h.y)));
+        }
         if norm.contains("COMPET") {
             comp_top = Some(comp_top.map_or(h.y, |cur| cur.min(h.y)));
         }
     }
     let useful_bottom = if let Some(ct) = comp_top {
-        (ct + win_h.max(480) as f64 * 0.34).round() as i32
+        let section_span = avail_top
+            .map(|at| (ct - at).max(160.0) * 1.15)
+            .unwrap_or(260.0)
+            .max(260.0);
+        let floor_cap = win_h.max(480) as f64 * 0.34;
+        (ct + section_span.max(floor_cap)).round() as i32
     } else {
         (min_y + win_h.max(480) as f64 * 0.56).round() as i32
     };
@@ -762,10 +787,10 @@ pub fn find_orderbook_data_bands(
     bands
 }
 
-/// Replaces ONLY Pass 1 OCR segments strictly contained inside `crop` (`[x1..x2, y1..y2]`)
-/// with the higher-precision reprojected Pass 2 segments, ALWAYS preserving Pass 1 title/column
-/// headers (`AVAILABLE`, `COMPETING`, `Ratio`, `Stock`) if missing from Pass 2, and never touching
-/// `I WANT` / `I HAVE`.
+/// Replaces Pass 1 OCR segments whose **center** falls inside `crop` (or `>= 60%` of their area
+/// is contained inside `crop`) with the higher-precision reprojected Pass 2 segments. Never purges
+/// a neighboring `I WANT` / `I HAVE` currency label on a mere border overlap. Preserves Pass 1 title
+/// or column headers (`AVAILABLE`, `COMPETING`, `Ratio`, `Stock`) when missing from Pass 2.
 pub fn merge_ocr_region_lines(
     pass1: Vec<OcrLineRect>,
     pass2_reprojected: Vec<OcrLineRect>,
@@ -798,8 +823,15 @@ pub fn merge_ocr_region_lines(
             let sy1 = seg.y;
             let sx2 = seg.x + seg.width;
             let sy2 = seg.y + seg.height;
-            let strictly_inside = sx1 >= x1 && sx2 <= x2 && sy1 >= y1 && sy2 <= y2;
-            if !strictly_inside {
+            let cx = (sx1 + sx2) * 0.5;
+            let cy = (sy1 + sy2) * 0.5;
+            let center_inside = cx >= x1 && cx <= x2 && cy >= y1 && cy <= y2;
+            let inter_w = (sx2.min(x2) - sx1.max(x1)).max(0.0);
+            let inter_h = (sy2.min(y2) - sy1.max(y1)).max(0.0);
+            let seg_area = (seg.width.max(1.0)) * (seg.height.max(1.0));
+            let area_ratio = (inter_w * inter_h) / seg_area;
+            let dominated = center_inside || area_ratio >= 0.60;
+            if !dominated {
                 return true;
             }
             // Always preserve headers already recognized by Pass 1 if Pass 2 dropped them
@@ -812,7 +844,6 @@ pub fn merge_ocr_region_lines(
             if is_orderbook_col_header(&seg.text) && !p2_has_col {
                 return true;
             }
-            let cy = seg.y + seg.height * 0.5;
             let has_digit = seg.text.chars().any(|c| c.is_ascii_digit());
             if has_digit {
                 let p2_same_band: Vec<&OcrLineRect> = pass2_reprojected
@@ -822,13 +853,18 @@ pub fn merge_ocr_region_lines(
                         (p2_cy - cy).abs() <= 10.0
                     })
                     .collect();
-                // Keep Pass 1 row when Pass 2 dropped that horizontal band completely
+                // Keep Pass 1 row ONLY when Pass 2 dropped that entire horizontal band
                 if p2_same_band.is_empty() {
                     return true;
                 }
-                // Keep Pass 1 segment when it carries a tail operator (`<` / `>`) that Pass 2 lost
+                // Keep Pass 1 tail-operator segment ONLY if Pass 2 dropped the `<`/`>` on that X span
                 if has_tail_op(&seg.text) && !p2_same_band.iter().any(|p2| has_tail_op(&p2.text)) {
-                    return true;
+                    let overlaps_p2 = p2_same_band
+                        .iter()
+                        .any(|p2| sx2 > p2.x && sx1 < p2.x + p2.width);
+                    if !overlaps_p2 {
+                        return true;
+                    }
                 }
             }
             false
@@ -1809,6 +1845,14 @@ mod imp {
             .collect())
     }
 
+    pub fn ocr_max_image_dim() -> i32 {
+        OcrEngine::MaxImageDimension()
+            .map(|v| v as i32)
+            .unwrap_or(2400)
+            .min(2400)
+            .max(200)
+    }
+
     /// Two-pass OCR for Currency Exchange fallback:
     /// - Pass 1 (1x) scans the whole proportional capture quickly (preserving `I WANT`, `I HAVE`,
     ///   and light-beige `AVAILABLE TRADES` / `COMPETING TRADES` title banners).
@@ -1922,6 +1966,14 @@ mod imp {
         Err("OCR Windows non supporté hors Windows.".to_string())
     }
 
+    pub fn ocr_max_image_dim() -> i32 {
+        2400
+    }
+
+    pub fn ocr_max_image_dim() -> i32 {
+        2400
+    }
+
     pub fn ocr_orderbook_two_pass(
         _bitmap: &CapturedBitmap,
         _win_w: i32,
@@ -1933,7 +1985,7 @@ mod imp {
 
 pub use imp::{
     capture_screen_rect_bgra, ocr_bgra_bitmap, ocr_bgra_bitmap_lines, ocr_bgra_bitmap_rects,
-    ocr_bgra_bitmap_rects_with_gap, ocr_orderbook_two_pass,
+    ocr_bgra_bitmap_rects_with_gap, ocr_max_image_dim, ocr_orderbook_two_pass,
 };
 
 #[cfg(test)]
@@ -2514,5 +2566,71 @@ mod tests {
         let clamped_crop = find_orderbook_pass2_crop(&with_have, 1600, 1000, 2560, 1440)
             .expect("should detect clamped crop");
         assert!(clamped_crop.0 + clamped_crop.2 <= 898);
+    }
+
+    #[test]
+    fn pass2_crop_never_overlaps_perfect_exalted_or_exalted_orb_labels() {
+        let lines = vec![
+            OcrLineRect {
+                text: "MARKET RATIO".to_string(),
+                x: 780.0,
+                y: 211.0,
+                width: 120.0,
+                height: 20.0,
+            },
+            OcrLineRect {
+                text: "I HAVE".to_string(),
+                x: 1135.0,
+                y: 242.0,
+                width: 70.0,
+                height: 20.0,
+            },
+            OcrLineRect {
+                text: "COMPETING TRADES".to_string(),
+                x: 724.0,
+                y: 281.0,
+                width: 225.0,
+                height: 18.0,
+            },
+            OcrLineRect {
+                text: "Ratio".to_string(),
+                x: 737.0,
+                y: 313.0,
+                width: 55.0,
+                height: 18.0,
+            },
+            OcrLineRect {
+                text: "Stock".to_string(),
+                x: 857.0,
+                y: 312.0,
+                width: 55.0,
+                height: 18.0,
+            },
+            OcrLineRect {
+                text: "Perfect Exalted Orb".to_string(),
+                x: 417.0,
+                y: 298.0,
+                width: 191.0,
+                height: 19.0,
+            },
+            OcrLineRect {
+                text: "Exalted Orb".to_string(),
+                x: 1083.0,
+                y: 298.0,
+                width: 113.0,
+                height: 19.0,
+            },
+        ];
+
+        let crop = find_orderbook_pass2_crop(&lines, 1669, 1209, 2560, 1440)
+            .expect("should detect COMPETING TRADES crop");
+        let crop_r = crop.0 + crop.2;
+        assert!(crop.0 > 608, "crop left {} must stay right of Perfect Exalted Orb (608)", crop.0);
+        assert!(crop_r < 1083, "crop right {} must stay left of Exalted Orb (1083)", crop_r);
+
+        // Even with a border-grazing segment, merge keeps both side currency labels intact
+        let merged = merge_ocr_region_lines(lines, vec![], crop);
+        assert!(merged.iter().any(|s| s.text == "Perfect Exalted Orb"));
+        assert!(merged.iter().any(|s| s.text == "Exalted Orb"));
     }
 }

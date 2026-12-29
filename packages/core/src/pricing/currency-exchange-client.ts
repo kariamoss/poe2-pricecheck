@@ -68,7 +68,53 @@ const METADATA_ID_ALIASES: Record<string, string> = {
   'metadata/items/currency/architectsorb': 'architects-orb',
   'metadata/items/currency/kulemaksdominion': 'kulemaks-dominion',
   'metadata/items/mapfragments/kulemaksdominion': 'kulemaks-dominion',
+  // Verified Abyssal Well / Bone crafting currencies (GGG internal market IDs)
+  'metadata/items/currency/abyssalbenchticketweaponlow': 'gnawed-jawbone',
+  'metadata/items/currency/abyssalbenchticketweapon': 'preserved-jawbone',
+  'metadata/items/currency/abyssalbenchticketweaponhigh': 'ancient-jawbone',
+  'metadata/items/currency/abyssalbenchticketarmourlow': 'gnawed-rib',
+  'metadata/items/currency/abyssalbenchticketarmour': 'preserved-rib',
+  'metadata/items/currency/abyssalbenchticketarmourhigh': 'ancient-rib',
+  'metadata/items/currency/abyssalbenchticketjewellerylow': 'gnawed-collarbone',
+  'metadata/items/currency/abyssalbenchticketjewellery': 'preserved-collarbone',
+  'metadata/items/currency/abyssalbenchticketjewelleryhigh': 'ancient-collarbone',
+  'metadata/items/currency/abyssalbenchticketbreach': 'altered-collarbone',
+  'metadata/items/currency/abyssalbenchticketjewel': 'preserved-cranium',
+  'metadata/items/currency/abysspinnaclekey': 'kulemaks-invitation',
+  'metadata/items/mapfragments/abysspinnaclekey': 'kulemaks-invitation',
+  'metadata/items/currency/currencyhinekoraslock': 'hinekoras-lock',
+  'metadata/items/currency/currencyfracturerare': 'fracturing-orb',
 };
+
+/**
+ * Bare GGG internal segment aliases (used both when parsing digests with varying path prefixes
+ * and for reverse lookup against already-cached snapshots on disk).
+ */
+const INTERNAL_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
+  abyssalbenchticketweaponlow: 'gnawed-jawbone',
+  abyssalbenchticketweapon: 'preserved-jawbone',
+  abyssalbenchticketweaponhigh: 'ancient-jawbone',
+  abyssalbenchticketarmourlow: 'gnawed-rib',
+  abyssalbenchticketarmour: 'preserved-rib',
+  abyssalbenchticketarmourhigh: 'ancient-rib',
+  abyssalbenchticketjewellerylow: 'gnawed-collarbone',
+  abyssalbenchticketjewellery: 'preserved-collarbone',
+  abyssalbenchticketjewelleryhigh: 'ancient-collarbone',
+  abyssalbenchticketbreach: 'altered-collarbone',
+  abyssalbenchticketjewel: 'preserved-cranium',
+  abysspinnaclekey: 'kulemaks-invitation',
+  currencyhinekoraslock: 'hinekoras-lock',
+  currencyfracturerare: 'fracturing-orb',
+};
+
+const CANONICAL_TO_INTERNAL_SEGMENTS: Readonly<Record<string, readonly string[]>> = (() => {
+  const map: Record<string, string[]> = {};
+  for (const [internalSeg, canonicalId] of Object.entries(INTERNAL_SEGMENT_ALIASES)) {
+    const list = map[canonicalId] ?? (map[canonicalId] = []);
+    list.push(internalSeg);
+  }
+  return map;
+})();
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -303,9 +349,15 @@ export function normalizeExchangeItemId(
     }
   }
 
-  // Strip GGG metadata path prefix if present and match against poe.ninja icon basename / compact slug
+  // Strip GGG metadata path prefix if present and match against verified internal aliases,
+  // poe.ninja icon basename, or compact slug
   const lastSegment = lower.includes('/') ? lower.slice(lower.lastIndexOf('/') + 1) : lower;
   const compactSeg = lastSegment.replace(/['’`\-_\s]+/g, '').replace(/[^a-z0-9]/g, '');
+  const internalMapped =
+    INTERNAL_SEGMENT_ALIASES[lastSegment] ?? INTERNAL_SEGMENT_ALIASES[compactSeg];
+  if (internalMapped) {
+    return internalMapped;
+  }
   if (iconSegmentMap) {
     const iconMapped = iconSegmentMap[compactSeg];
     if (iconMapped) {
@@ -550,14 +602,29 @@ export function getExchangePairStats(
   if (!snapshot) {
     return undefined;
   }
-  const rawKey = buildExchangePairKey(itemId, quoteId);
+  const lowerId = itemId.trim().toLowerCase();
+  const rawKey = buildExchangePairKey(lowerId, quoteId);
   const direct = snapshot.pairs[rawKey];
   if (direct) {
     return direct;
   }
-  const canonical = resolveCanonicalExchangeId(itemId);
-  if (canonical && canonical !== itemId.trim().toLowerCase()) {
-    return snapshot.pairs[buildExchangePairKey(canonical, quoteId)];
+  const canonical = resolveCanonicalExchangeId(lowerId);
+  if (canonical && canonical !== lowerId) {
+    const canonicalDirect = snapshot.pairs[buildExchangePairKey(canonical, quoteId)];
+    if (canonicalDirect) {
+      return canonicalDirect;
+    }
+  }
+  // Reverse lookup for snapshots cached on disk before new internal aliases were added
+  const targetCanonical = canonical || lowerId;
+  const legacySegments = CANONICAL_TO_INTERNAL_SEGMENTS[targetCanonical];
+  if (legacySegments) {
+    for (const seg of legacySegments) {
+      const hit = snapshot.pairs[buildExchangePairKey(seg, quoteId)];
+      if (hit) {
+        return hit;
+      }
+    }
   }
   return undefined;
 }
