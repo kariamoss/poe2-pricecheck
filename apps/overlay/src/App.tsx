@@ -20,7 +20,10 @@ import {
   getExchangePairStats,
   isAbortError,
   isRecombinatorItemEligible,
+  mergeRuneshapeScans,
   parseRitualTributeFromClipboard,
+  parseRuneshapeLines,
+  priceRuneshapeEntries,
   reorientOrderbook,
   resolveExactBaseType,
   type ActualProceedsOverridesMap,
@@ -33,11 +36,16 @@ import {
   type ParsedExchangeOrderbook,
   type ParsedItem,
   type RecombinatorComboEvaluation,
+  type RuneshapeParsedLine,
+  type RuneshapePricedEntry,
+  type RuneshapeResolvedOverride,
+  type RuneshapeTradeStatus,
   type TradeAuthStatus,
   type TradeIndexedOption,
   type TradePriceOption,
   type TradeRarityOption,
   type TradeSearchStatus,
+  type UniquePricesSnapshot,
   type WellOfSoulsEvaluation,
   type WellOfSoulsOption,
 } from '@poe2-pricecheck/core';
@@ -59,6 +67,7 @@ import {
   positionOverlayForWell,
   resizeOverlayHeight,
   scanRitualTribute,
+  scanRuneshapeCombinations,
   scanWellOfSouls,
   setAutostartEnabled,
   setActiveView,
@@ -73,6 +82,7 @@ import {
   type ItemCapturedEvent,
   type Poe2LifecycleEvent,
   type RitualScanResult,
+  type RuneshapeScanEvent,
   type WellOfSoulsScanResult,
   type WindowRect,
 } from './adapters/tauri-win32.js';
@@ -91,7 +101,10 @@ import { RecentScansCard } from './components/RecentScansCard.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
-import { OrderbookCard } from './components/OrderbookCard.js';
+import {
+  RuneshapePanel,
+  type RuneshapeHistoryEntry,
+} from './components/RuneshapePanel.js';
 import {
   RecombinatorPanel,
   type RecombinatorItemSide,
@@ -150,6 +163,10 @@ import {
   type RitualUiState,
   type WellOfSoulsUiState,
 } from './utils/item-history.js';
+import {
+  storeLiveOrderbookInCache,
+  type LiveOrderbooksByPair,
+} from './utils/live-orderbook-cache.js';
 
 const BASE_OVERLAY_WIDTH = 600;
 const STASH_INVENTORY_WIDTH = 620;
@@ -283,6 +300,28 @@ export function App() {
   const [outcome, setOutcome] = useState<PricecheckOutcome | null>(null);
   const [wellOfSouls, setWellOfSouls] = useState<WellOfSoulsUiState | null>(null);
   const [ritualState, setRitualState] = useState<RitualUiState | null>(null);
+  const [runeshapeOpen, setRuneshapeOpen] = useState(false);
+  const [runeshapeLines, setRuneshapeLines] = useState<RuneshapeParsedLine[]>([]);
+  const [runeshapeScanning, setRuneshapeScanning] = useState(false);
+  const [runeshapeNotice, setRuneshapeNotice] = useState<string | null>(null);
+  const [runeshapeMergeInfo, setRuneshapeMergeInfo] = useState<{
+    addedCount: number;
+    overlapCount: number;
+  } | null>(null);
+  const [runeshapeOverrides, setRuneshapeOverrides] = useState<
+    Record<string, RuneshapeResolvedOverride>
+  >({});
+  const [runeshapeTradeStates, setRuneshapeTradeStates] = useState<
+    Record<string, { status: RuneshapeTradeStatus; error?: string; tradeUrl?: string }>
+  >({});
+  const [runeshapeHistory, setRuneshapeHistory] = useState<RuneshapeHistoryEntry[]>([]);
+  const [uniquePricesSnap, setUniquePricesSnap] = useState<UniquePricesSnapshot | null>(null);
+  const runeshapeLinesRef = useRef(runeshapeLines);
+  runeshapeLinesRef.current = runeshapeLines;
+  const runeshapeOpenRef = useRef(runeshapeOpen);
+  runeshapeOpenRef.current = runeshapeOpen;
+  const runeshapeOverridesRef = useRef(runeshapeOverrides);
+  runeshapeOverridesRef.current = runeshapeOverrides;
   const [lockedWellRect, setLockedWellRect] = useState<WindowRect | null>(null);
   const [errorBanner, setErrorBanner] = useState<{
     title: string;
@@ -363,12 +402,28 @@ export function App() {
   const [exchangeHaveId, setExchangeHaveId] = useState('divine');
   const [exchangeWantId, setExchangeWantId] = useState('exalted');
   const [exchangeAmount, setExchangeAmount] = useState(1);
+  const [exchangeQtySide, setExchangeQtySide] = useState<'have' | 'want'>('have');
+  const exchangePairRef = useRef({
+    haveId: 'divine',
+    wantId: 'exalted',
+    qty: 1,
+    qtySide: 'have' as 'have' | 'want',
+  });
+  useEffect(() => {
+    exchangePairRef.current = {
+      haveId: exchangeHaveId,
+      wantId: exchangeWantId,
+      qty: exchangeAmount,
+      qtySide: exchangeQtySide,
+    };
+  }, [exchangeAmount, exchangeHaveId, exchangeQtySide, exchangeWantId]);
   const [exchangeSnapshot, setExchangeSnapshot] = useState<CurrencyExchangeSnapshot | null>(() =>
     pricecheckService.getActiveExchangeSnapshot(),
   );
   const [liveOrderbook, setLiveOrderbook] = useState<ParsedExchangeOrderbook | null>(null);
   const [liveOrderbookOcrDebug, setLiveOrderbookOcrDebug] = useState<CursorOcrPayload | null>(null);
   const [liveOrderbookUpdatedAt, setLiveOrderbookUpdatedAt] = useState<number | null>(null);
+  const [liveOrderbooksByPair, setLiveOrderbooksByPair] = useState<LiveOrderbooksByPair>({});
   const [optimizerLiveContext, setOptimizerLiveContext] = useState<OptimizerLiveOffersContext | null>(null);
   const actualProceedsOverrides = useMemo<ActualProceedsOverridesMap>(
     () => settings.actualProceedsOverrides ?? {},
@@ -799,6 +854,7 @@ export function App() {
       setRecombinatorOpen(false);
       setWellOfSouls(null);
       setRitualState(null);
+      setRuneshapeOpen(false);
       setProvisionalEstimate(null);
       setSearchReadyInfo(null);
       setIsLoadingMore(false);
@@ -1701,6 +1757,7 @@ export function App() {
       setRecombinatorOpen(false);
       setWellOfSouls(null);
       setRitualState(null);
+      setRuneshapeOpen(false);
       setProvisionalEstimate(null);
       setSearchReadyInfo(null);
       setSearchPhase('idle');
@@ -2452,6 +2509,9 @@ export function App() {
     errorBanner,
     wellOfSouls,
     lockedWellRect,
+    runeshapeOpen,
+    runeshapeLines.length,
+    runeshapeScanning,
   ]);
 
   // Global keyboard shortcuts: Esc closes converter popover first (or overlay); Enter reruns search if dirty; Left/Right pages inspector
@@ -2571,6 +2631,7 @@ export function App() {
           setExchangeOpen(false);
           setSettingsOpen(false);
           setRecombinatorOpen(false);
+          setRuneshapeOpen(false);
           if (!settingsRef.current.hasCompletedOnboarding) {
             void pricecheckService.markOnboardingCompleted().then((saved) => {
               setSettings(saved);
@@ -2612,6 +2673,7 @@ export function App() {
                     const activeOptCtx = optimizerLiveContextRef.current;
                     const wasOrderbookOpen = Boolean(liveOrderbookRef.current);
                     let nextBook = parsedBook;
+                    const scannedAt = Date.now();
                     if (activeOptCtx && wasOrderbookOpen && parsedBook.wantCurrency && parsedBook.haveCurrency) {
                       const sWant = parsedBook.wantCurrency.id.trim().toLowerCase();
                       const sHave = parsedBook.haveCurrency.id.trim().toLowerCase();
@@ -2621,10 +2683,13 @@ export function App() {
                         // Reversed direction scanned at Ange -> auto-flip to preserve Optimizer orientation
                         nextBook = reorientOrderbook(parsedBook);
                       }
-                      setLiveOrderbookUpdatedAt(Date.now());
+                      setLiveOrderbookUpdatedAt(scannedAt);
                     } else if (!activeOptCtx) {
-                      setLiveOrderbookUpdatedAt(Date.now());
+                      setLiveOrderbookUpdatedAt(scannedAt);
                     }
+                    setLiveOrderbooksByPair((prev) =>
+                      storeLiveOrderbookInCache(prev, nextBook, scannedAt, payload.ocrCapture),
+                    );
                     const ask0 = nextBook.available[0];
                     const bid0 = nextBook.competing[0];
                     const liveSpread =
@@ -2634,9 +2699,12 @@ export function App() {
                     pricecheckService.recordLiveSpread(nextBook, liveSpread);
                     setLiveSpreadsVersion((v) => v + 1);
                     setConverterOpen(false);
-                    setExchangeOpen(false);
                     setSettingsOpen(false);
                     setRecombinatorOpen(false);
+                    setStashOpen(false);
+                    setRecentsOpen(false);
+                    setShortcutsForced(false);
+                    setRuneshapeOpen(false);
                     setInspectedGroupKey(null);
                     setInspectedPinned(false);
                     void hideInspectorWindow();
@@ -2652,6 +2720,33 @@ export function App() {
                     setFailedOcrDebug(null);
                     setShowFailedOcrDebug(false);
                     setIsPricing(false);
+                    // Sync shared pair state into unified Currency Exchange -> Live Book
+                    if (nextBook.wantCurrency && nextBook.haveCurrency) {
+                      const nw = nextBook.wantCurrency.id;
+                      const nh = nextBook.haveCurrency.id;
+                      if (activeOptCtx) {
+                        setExchangeWantId(activeOptCtx.wantId);
+                        setExchangeHaveId(activeOptCtx.haveId);
+                        setExchangeAmount(Math.max(1, Math.round(activeOptCtx.qty)));
+                        setExchangeQtySide(activeOptCtx.qtySide);
+                        setExchangeBackTarget('optimizer');
+                      } else {
+                        const prevPair = exchangePairRef.current;
+                        const samePair =
+                          prevPair.wantId.toLowerCase() === nw.toLowerCase() &&
+                          prevPair.haveId.toLowerCase() === nh.toLowerCase();
+                        setExchangeWantId(nw);
+                        setExchangeHaveId(nh);
+                        if (!samePair) {
+                          const bestAsk = nextBook.available[0];
+                          const defaultQty = bestAsk && bestAsk.wantUnit === 1 && bestAsk.stock >= 10 ? 10 : 1;
+                          setExchangeQtySide('want');
+                          setExchangeAmount(defaultQty);
+                        }
+                      }
+                    }
+                    setExchangeTab('live');
+                    setExchangeOpen(true);
                     const originX = payload.ocrCapture.captureOriginX;
                     const outer = nextBook.exchangeOuterBounds;
                     const avoidLeft =
@@ -2836,6 +2931,7 @@ export function App() {
           setExchangeHaveId('divine');
           setExchangeWantId('exalted');
           setExchangeAmount(1);
+          setExchangeQtySide('have');
           setExchangeOpen(true);
         });
         unlisteners.push(unlistenOpenExchange);
@@ -2868,6 +2964,7 @@ export function App() {
           setRecombinatorOpen(false);
           setExchangeOpen(false);
           setLiveOrderbook(null);
+          setRuneshapeOpen(false);
           setErrorBanner(null);
           setInspectedGroupKey(null);
           setInspectedPinned(false);
@@ -2879,6 +2976,78 @@ export function App() {
           setStashOpen(true);
         });
         unlisteners.push(unlistenOpenStash);
+
+        const unlistenRuneshape = await listen<RuneshapeScanEvent>('runeshape-scan', (event) => {
+          if (!active) return;
+          const payload = event.payload;
+          if (typeof payload.scanSeq === 'number') {
+            if (payload.scanSeq < lastScanSeqRef.current) {
+              return;
+            }
+            lastScanSeqRef.current = payload.scanSeq;
+          }
+          cancelPendingResizeAnimation();
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setRecentsOpen(false);
+          setShortcutsForced(false);
+          setStashOpen(false);
+          setExchangeOpen(false);
+          setSettingsOpen(false);
+          setRecombinatorOpen(false);
+          setConverterOpen(false);
+          setLiveOrderbook(null);
+          setErrorBanner(null);
+          setInspectedGroupKey(null);
+          setInspectedPinned(false);
+          void hideInspectorWindow();
+          lockWellAnchor(null);
+          setIsPricing(false);
+          setRuneshapeScanning(false);
+
+          const incoming = parseRuneshapeLines(payload.lines);
+          const prevLines = runeshapeLinesRef.current;
+          const shouldMerge = runeshapeOpenRef.current && prevLines.length > 0;
+          const merged = shouldMerge
+            ? mergeRuneshapeScans(prevLines, incoming)
+            : { lines: incoming, addedCount: incoming.length, overlapCount: 0 };
+
+          setRuneshapeLines(merged.lines);
+          setRuneshapeMergeInfo(
+            shouldMerge
+              ? { addedCount: merged.addedCount, overlapCount: merged.overlapCount }
+              : null,
+          );
+          setRuneshapeNotice(
+            merged.lines.length === 0 ? (payload.reason ?? null) : null,
+          );
+          setRuneshapeOpen(true);
+
+          const ratesNow = pricecheckService.getActiveRates();
+          if (ratesNow && merged.lines.length > 0) {
+            const priced = priceRuneshapeEntries(merged.lines, ratesNow, {
+              resolvedOverrides: runeshapeOverridesRef.current,
+            });
+            const best = priced.bestIndex !== null ? priced.entries[priced.bestIndex - 1] : undefined;
+            const histEntry: RuneshapeHistoryEntry = {
+              id: 'runeshape-latest',
+              scannedAt: Date.now(),
+              lines: merged.lines,
+              bestLabel: best ? `${best.qty}x ${best.itemName}` : '',
+              bestPrice: best ? best.displayPrice : '-',
+              ...(best?.iconId ? { bestIconId: best.iconId } : {}),
+            };
+            setRuneshapeHistory((prev) => [
+              histEntry,
+              ...prev.filter((e) => e.id !== histEntry.id),
+            ].slice(0, 5));
+          }
+        });
+        unlisteners.push(unlistenRuneshape);
       } catch {
         // Running in plain Vite browser preview without Tauri runtime
       }
@@ -2941,6 +3110,141 @@ export function App() {
     (cacheState.status === 'ready'
       ? cacheState.snapshot.rates
       : (pricecheckService.getActiveRates() ?? undefined));
+
+  useEffect(() => {
+    if (cacheState.status !== 'ready' || uniquePricesSnap) {
+      return;
+    }
+    let alive = true;
+    void pricecheckService
+      .getActiveUniquePrices()
+      .then((snap) => {
+        if (alive) setUniquePricesSnap(snap);
+      })
+      .catch(() => {
+        // Optional snapshot fallback
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cacheState.status, uniquePricesSnap]);
+
+  const runeshapeSummary = useMemo(() => {
+    if (!activeRatesForSearch) {
+      return {
+        entries: [],
+        bestIndex: null,
+        totalRows: 0,
+        unresolvedCount: 0,
+      };
+    }
+    return priceRuneshapeEntries(runeshapeLines, activeRatesForSearch, {
+      ...(activeStaticData ? { staticData: activeStaticData } : {}),
+      uniquePrices: uniquePricesSnap,
+      resolvedOverrides: runeshapeOverrides,
+      tradeStates: runeshapeTradeStates,
+    });
+  }, [
+    activeRatesForSearch,
+    activeStaticData,
+    runeshapeLines,
+    runeshapeOverrides,
+    runeshapeTradeStates,
+    uniquePricesSnap,
+  ]);
+
+  const handleScanNextRuneshape = useCallback(async () => {
+    setRuneshapeScanning(true);
+    setRuneshapeNotice(null);
+    try {
+      const scan = await scanRuneshapeCombinations();
+      if (typeof scan.scanSeq === 'number') {
+        if (scan.scanSeq < lastScanSeqRef.current) {
+          return;
+        }
+        lastScanSeqRef.current = scan.scanSeq;
+      }
+      if (!scan.detected) {
+        setRuneshapeNotice(scan.reason ?? t('runeshape.notDetected'));
+        return;
+      }
+      const incoming = parseRuneshapeLines(scan.lines);
+      const prevLines = runeshapeLinesRef.current;
+      const merged = mergeRuneshapeScans(prevLines, incoming);
+      setRuneshapeLines(merged.lines);
+      setRuneshapeMergeInfo({
+        addedCount: merged.addedCount,
+        overlapCount: merged.overlapCount,
+      });
+      if (incoming.length === 0) {
+        setRuneshapeNotice(scan.reason ?? t('runeshape.empty'));
+      }
+      const ratesNow = activeRatesForSearch ?? pricecheckService.getActiveRates();
+      if (ratesNow && merged.lines.length > 0) {
+        const priced = priceRuneshapeEntries(merged.lines, ratesNow, {
+          ...(activeStaticData ? { staticData: activeStaticData } : {}),
+          uniquePrices: uniquePricesSnap,
+          resolvedOverrides: runeshapeOverridesRef.current,
+        });
+        const best = priced.bestIndex !== null ? priced.entries[priced.bestIndex - 1] : undefined;
+        setRuneshapeHistory((prev) => [
+          {
+            id: 'runeshape-latest',
+            scannedAt: Date.now(),
+            lines: merged.lines,
+            bestLabel: best ? `${best.qty}x ${best.itemName}` : '',
+            bestPrice: best ? best.displayPrice : '-',
+            ...(best?.iconId ? { bestIconId: best.iconId } : {}),
+          },
+          ...prev.filter((e) => e.id !== 'runeshape-latest'),
+        ].slice(0, 5));
+      }
+    } catch (err) {
+      setRuneshapeNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRuneshapeScanning(false);
+    }
+  }, [activeRatesForSearch, activeStaticData, t, uniquePricesSnap]);
+
+  const handleClearRuneshape = useCallback(() => {
+    setRuneshapeLines([]);
+    setRuneshapeMergeInfo(null);
+    setRuneshapeNotice(null);
+    setRuneshapeTradeStates({});
+    setRuneshapeOverrides({});
+  }, []);
+
+  const handleEstimateRuneshapeEntry = useCallback(async (entry: RuneshapePricedEntry) => {
+    const key = entry.dedupeKey;
+    setRuneshapeTradeStates((prev) => ({
+      ...prev,
+      [key]: { status: 'loading' },
+    }));
+    const res = await pricecheckService.estimateRuneshapeEntryPrice(entry);
+    setRateLimit(res.rateLimit);
+    if (res.result.status === 'done' && res.result.unitExalted > 0) {
+      setRuneshapeOverrides((prev) => ({
+        ...prev,
+        [key]: res.result,
+      }));
+      setRuneshapeTradeStates((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'done',
+          ...(res.result.tradeUrl ? { tradeUrl: res.result.tradeUrl } : {}),
+        },
+      }));
+    } else {
+      setRuneshapeTradeStates((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'error',
+          ...(res.result.error ? { error: res.result.error } : {}),
+          ...(res.result.tradeUrl ? { tradeUrl: res.result.tradeUrl } : {}),
+        },
+      }));
+    }
+  }, []);
   const cardRaritySlug = outcome?.item ? outcome.item.rarity.toLowerCase() : 'normal';
 
   const prevHistoryEntry = historyIndex > 0 ? history[historyIndex - 1] : undefined;
@@ -3050,24 +3354,36 @@ export function App() {
     void setActiveView(activeViewKey);
   }, [activeViewKey]);
 
-  const orderbookOpen =
-    Boolean(liveOrderbook) && !exchangeOpen && !stashOpen && !shortcutsForced && !recentsOpen;
+  const orderbookOpen = false;
   const isHomeMode =
     !onboardingOpen &&
     !exchangeOpen &&
     !stashOpen &&
     !recentsOpen &&
-    (shortcutsForced || (!orderbookOpen && !isPricing && !outcome && !errorBanner));
-  const orderbookSubtitle = liveOrderbook
-    ? liveOrderbook.wantCurrency || liveOrderbook.haveCurrency
-      ? `${liveOrderbook.wantCurrency?.name ?? '?'} <-> ${liveOrderbook.haveCurrency?.name ?? '?'}`
-      : undefined
-    : undefined;
+    !runeshapeOpen &&
+    (shortcutsForced || (!isPricing && !outcome && !errorBanner));
+  const orderbookSubtitle = undefined;
   const frameRaritySlug =
-    exchangeOpen || stashOpen || orderbookOpen || isHomeMode || recentsOpen
+    exchangeOpen || stashOpen || runeshapeOpen || isHomeMode || recentsOpen
       ? 'currency'
       : cardRaritySlug;
-  const exchangeTabLabel = t('header.exchangeSubtitleDefault');
+  const exchangeTabLabel = (() => {
+    if (exchangeTab === 'live' || exchangeTab === 'router') {
+      const resolveLabel = (id: string): string => {
+        if (id === 'exalted') return 'EXALTED ORB';
+        if (id === 'chaos') return 'CHAOS ORB';
+        if (id === 'divine') return 'DIVINE ORB';
+        if (id === 'annul') return 'ORB OF ANNULMENT';
+        const catName = activeRatesForSearch?.exchangeCatalog?.[id]?.name;
+        if (catName) return catName.toUpperCase();
+        return id.toUpperCase();
+      };
+      if (exchangeWantId && exchangeHaveId) {
+        return `${resolveLabel(exchangeWantId)} <-> ${resolveLabel(exchangeHaveId)}`;
+      }
+    }
+    return t('header.exchangeSubtitleDefault');
+  })();
   const exchangeBackLabel =
     exchangeBackTarget === 'optimizer'
       ? t('opt.backShort')
@@ -3095,12 +3411,13 @@ export function App() {
             recentsOpen={recentsOpen}
             exchangeOpen={exchangeOpen}
             exchangeTabLabel={exchangeTabLabel}
-            exchangeBackLabel={exchangeBackLabel}
+            exchangeBackLabel={undefined}
             stashOpen={stashOpen}
             stashBackLabel={undefined}
             stashHotkey={settings.stashHotkey ?? 'Alt+W'}
             orderbookOpen={orderbookOpen}
             orderbookSubtitle={orderbookSubtitle}
+            runeshapeOpen={runeshapeOpen && !exchangeOpen && !stashOpen && !recentsOpen && !shortcutsForced}
             isHomeMode={isHomeMode}
             appVersion={appVersion}
             recombinatorOpen={recombinatorOpen}
@@ -3126,6 +3443,7 @@ export function App() {
               setRecombinatorOpen(false);
               setStashOpen(false);
               setExchangeOpen(false);
+              setRuneshapeOpen(false);
               setExchangeBackTarget('none');
               setShortcutsForced(false);
               setInspectedGroupKey(null);
@@ -3142,6 +3460,7 @@ export function App() {
               setRecombinatorOpen(false);
               setStashOpen(false);
               setExchangeOpen(false);
+              setRuneshapeOpen(false);
               setExchangeBackTarget('none');
               setRecentsOpen(false);
               setInspectedGroupKey(null);
@@ -3180,10 +3499,7 @@ export function App() {
               setInspectedPinned(false);
               void hideInspectorWindow();
               setExchangeBackTarget('none');
-              setLiveOrderbook(null);
-              setExchangeHaveId('divine');
-              setExchangeWantId('exalted');
-              setExchangeAmount(1);
+              setExchangeTab('router');
               setExchangeOpen(true);
             }}
             onToggleRecombinator={handleToggleRecombinator}
@@ -3242,7 +3558,7 @@ export function App() {
                 />
               )}
 
-              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !shortcutsForced && isPricing && !outcome && (
+              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !runeshapeOpen && !shortcutsForced && isPricing && !outcome && (
                 <div className="loading-panel">
                   <span className="loading-spinner" />
                   <span>{t('footer.analyzingTrade2')}</span>
@@ -3255,9 +3571,21 @@ export function App() {
                   activeIndex={historyIndex}
                   priceHotkey={settings.priceHotkey ?? 'Alt+E'}
                   staticData={activeStaticData}
+                  runeshapeEntries={runeshapeHistory}
+                  onSelectRuneshapeEntry={(rs) => {
+                    setRuneshapeLines(rs.lines);
+                    setRuneshapeMergeInfo(null);
+                    setRuneshapeNotice(null);
+                    setErrorBanner(null);
+                    setLiveOrderbook(null);
+                    setRecentsOpen(false);
+                    setShortcutsForced(false);
+                    setRuneshapeOpen(true);
+                  }}
                   onSelectEntry={(idx) => {
                     setErrorBanner(null);
                     setLiveOrderbook(null);
+                    setRuneshapeOpen(false);
                     setRecentsOpen(false);
                     setShortcutsForced(false);
                     if (idx !== historyIndex) {
@@ -3266,10 +3594,25 @@ export function App() {
                   }}
                   onClearHistory={() => {
                     setHistory([]);
+                    setRuneshapeHistory([]);
                     setHistoryIndex(0);
                     setOutcome(null);
                     setErrorBanner(null);
                   }}
+                />
+              )}
+
+              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !shortcutsForced && runeshapeOpen && (
+                <RuneshapePanel
+                  summary={runeshapeSummary}
+                  scanning={runeshapeScanning}
+                  notice={runeshapeNotice}
+                  lastMergeInfo={runeshapeMergeInfo}
+                  staticData={activeStaticData}
+                  onEstimateEntry={(entry) => void handleEstimateRuneshapeEntry(entry)}
+                  onOpenTrade={handleOpenTrade}
+                  onScanNext={() => void handleScanNextRuneshape()}
+                  onClear={handleClearRuneshape}
                 />
               )}
 
@@ -3282,22 +3625,129 @@ export function App() {
                 />
               )}
 
-              {!onboardingOpen && orderbookOpen && liveOrderbook && (
-                <OrderbookCard
-                  orderbook={liveOrderbook}
+              {!onboardingOpen && stashOpen && (
+                <StashWealthPanel
                   rates={activeRatesForSearch ?? null}
+                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
                   {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                  accountName={settings.stashAccountName}
+                  onlyUnpriced={settings.stashOnlyUnpriced ?? true}
+                  trashThresholdEx={settings.stashTrashThresholdEx ?? 5}
+                  subTab={stashSubTab}
+                  onSubTabChange={setStashSubTab}
+                  optimizerConfig={settings.optimizerConfig}
+                  actualProceedsOverrides={actualProceedsOverrides}
+                  localAdjustedAt={settings.stashLocalAdjustedAt}
+                  onUpdateActualProceeds={handleUpdateActualProceeds}
+                  onFinishOptimizerSession={handleFinishOptimizerSession}
+                  onUpdateOptimizerConfig={handleUpdateOptimizerConfig}
+                  onOpenLiveOffers={(ctx) => {
+                    const prevBook = liveOrderbookRef.current;
+                    const sameBookPair =
+                      prevBook?.wantCurrency &&
+                      prevBook?.haveCurrency &&
+                      ((prevBook.wantCurrency.id.toLowerCase() === ctx.wantId.toLowerCase() &&
+                        prevBook.haveCurrency.id.toLowerCase() === ctx.haveId.toLowerCase()) ||
+                        (prevBook.wantCurrency.id.toLowerCase() === ctx.haveId.toLowerCase() &&
+                          prevBook.haveCurrency.id.toLowerCase() === ctx.wantId.toLowerCase()));
+                    if (!sameBookPair) {
+                      setLiveOrderbook({
+                        wantCurrency: {
+                          id: ctx.wantId,
+                          name: ctx.wantName,
+                          category: ctx.wantCategory,
+                          confidence: 1,
+                          matchedLine: ctx.wantName,
+                        },
+                        haveCurrency: {
+                          id: ctx.haveId,
+                          name: ctx.haveName,
+                          category: ctx.haveCategory,
+                          confidence: 1,
+                          matchedLine: ctx.haveName,
+                        },
+                        available: [],
+                        competing: [],
+                        panelBounds: { left: 0, right: 0, top: 0, bottom: 0 },
+                        ratioColumnSplitX: 0,
+                        rawAvailableCount: 0,
+                        rawCompetingCount: 0,
+                      });
+                      setLiveOrderbookOcrDebug(null);
+                      setLiveOrderbookUpdatedAt(null);
+                    }
+                    setOptimizerLiveContext(ctx);
+                    setExchangeWantId(ctx.wantId);
+                    setExchangeHaveId(ctx.haveId);
+                    setExchangeAmount(Math.max(1, Math.round(ctx.qty)));
+                    setExchangeQtySide(ctx.qtySide);
+                    setExchangeBackTarget('optimizer');
+                    setExchangeTab('live');
+                    setStashSubTab('optimizer');
+                    setStashOpen(false);
+                    setExchangeOpen(true);
+                  }}
+                  onOpenSettings={() => {
+                    setSettingsOpenAdvanced(false);
+                    setFocusPoeSessId(false);
+                    setFocusUpdateSection(false);
+                    setSettingsOpen(true);
+                  }}
+                />
+              )}
+
+              {!onboardingOpen && exchangeOpen && (
+                <CurrencyExchangePanel
+                  rates={activeRatesForSearch ?? null}
+                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
+                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
+                  initialTab={exchangeTab}
+                  initialHaveId={exchangeHaveId}
+                  initialWantId={exchangeWantId}
+                  initialAmount={exchangeAmount}
+                  initialQtySide={exchangeQtySide}
+                  liveSpreads={freshLiveSpreads}
+                  liveOrderbook={liveOrderbook}
+                  liveOrderbooksByPair={liveOrderbooksByPair}
+                  liveOrderbookUpdatedAt={liveOrderbookUpdatedAt}
+                  liveOrderbookOcrDebug={liveOrderbookOcrDebug}
                   {...(liveOrderbookHourlySpreadPct !== undefined
-                    ? { hourlySpreadPct: liveOrderbookHourlySpreadPct }
+                    ? { liveOrderbookHourlySpreadPct }
                     : {})}
-                  ocrDebug={liveOrderbookOcrDebug}
                   optimizerContext={optimizerLiveContext}
-                  orderbookUpdatedAt={liveOrderbookUpdatedAt}
+                  cameFromCard={
+                    exchangeBackTarget !== 'none' &&
+                    !(exchangeTab === 'live' && Boolean(optimizerLiveContext))
+                  }
+                  backButtonLabel={exchangeBackLabel}
+                  onTabChange={setExchangeTab}
+                  onPairStateChange={(next) => {
+                    setExchangeWantId(next.wantId);
+                    setExchangeHaveId(next.haveId);
+                    setExchangeAmount(next.qty);
+                    setExchangeQtySide(next.qtySide);
+                  }}
+                  onChangeLiveOrderbookPair={(want, have) => {
+                    if (!liveOrderbook) return;
+                    const updated: ParsedExchangeOrderbook = { ...liveOrderbook };
+                    if (want) updated.wantCurrency = want;
+                    else delete updated.wantCurrency;
+                    if (have) updated.haveCurrency = have;
+                    else delete updated.haveCurrency;
+                    setLiveOrderbook(updated);
+                    const ask0 = updated.available[0];
+                    const bid0 = updated.competing[0];
+                    const sp =
+                      ask0 && bid0 && ask0.havePerWant > 0
+                        ? Math.max(0, Math.round((((ask0.havePerWant - bid0.havePerWant) / ask0.havePerWant) * 100) * 10) / 10)
+                        : null;
+                    pricecheckService.recordLiveSpread(updated, sp);
+                    setLiveSpreadsVersion((v) => v + 1);
+                  }}
                   onBackToOptimizer={() => {
-                    setLiveOrderbook(null);
-                    setLiveOrderbookOcrDebug(null);
-                    setLiveOrderbookUpdatedAt(null);
+                    setExchangeOpen(false);
                     setOptimizerLiveContext(null);
+                    setExchangeBackTarget('none');
                     setStashSubTab('optimizer');
                     setStashOpen(true);
                   }}
@@ -3321,10 +3771,9 @@ export function App() {
                         done: true,
                       },
                     });
-                    setLiveOrderbook(null);
-                    setLiveOrderbookOcrDebug(null);
-                    setLiveOrderbookUpdatedAt(null);
+                    setExchangeOpen(false);
                     setOptimizerLiveContext(null);
+                    setExchangeBackTarget('none');
                     setStashSubTab('optimizer');
                     setStashOpen(true);
                   }}
@@ -3344,121 +3793,12 @@ export function App() {
                         done: true,
                       },
                     });
-                    setLiveOrderbook(null);
-                    setLiveOrderbookOcrDebug(null);
-                    setLiveOrderbookUpdatedAt(null);
+                    setExchangeOpen(false);
                     setOptimizerLiveContext(null);
+                    setExchangeBackTarget('none');
                     setStashSubTab('optimizer');
                     setStashOpen(true);
                   }}
-                  onChangePair={(want, have) => {
-                    const updated: ParsedExchangeOrderbook = { ...liveOrderbook };
-                    if (want) updated.wantCurrency = want;
-                    else delete updated.wantCurrency;
-                    if (have) updated.haveCurrency = have;
-                    else delete updated.haveCurrency;
-                    setLiveOrderbook(updated);
-                    const ask0 = updated.available[0];
-                    const bid0 = updated.competing[0];
-                    const sp =
-                      ask0 && bid0 && ask0.havePerWant > 0
-                        ? Math.max(0, Math.round((((ask0.havePerWant - bid0.havePerWant) / ask0.havePerWant) * 100) * 10) / 10)
-                        : null;
-                    pricecheckService.recordLiveSpread(updated, sp);
-                    setLiveSpreadsVersion((v) => v + 1);
-                  }}
-                  onOpenRouter={(haveId, wantId, haveQty) => {
-                    const cameFromOpt = Boolean(optimizerLiveContext);
-                    setLiveOrderbook(null);
-                    setLiveOrderbookUpdatedAt(null);
-                    setOptimizerLiveContext(null);
-                    setExchangeHaveId(haveId);
-                    setExchangeWantId(wantId);
-                    setExchangeAmount(haveQty > 0 ? haveQty : 1);
-                    setExchangeTab('router');
-                    setExchangeBackTarget(cameFromOpt ? 'optimizer' : 'none');
-                    setExchangeOpen(true);
-                  }}
-                  onInspectWant={(want) => {
-                    setLiveOrderbook(null);
-                    void handleSelectCurrencyQuick({
-                      id: want.id,
-                      name: want.name,
-                      category: want.category,
-                      valueInExalted: activeRatesForSearch?.ratesInExalted[want.id] ?? 1,
-                    });
-                  }}
-                />
-              )}
-
-              {!onboardingOpen && stashOpen && (
-                <StashWealthPanel
-                  rates={activeRatesForSearch ?? null}
-                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
-                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
-                  accountName={settings.stashAccountName}
-                  onlyUnpriced={settings.stashOnlyUnpriced ?? true}
-                  trashThresholdEx={settings.stashTrashThresholdEx ?? 5}
-                  subTab={stashSubTab}
-                  onSubTabChange={setStashSubTab}
-                  optimizerConfig={settings.optimizerConfig}
-                  actualProceedsOverrides={actualProceedsOverrides}
-                  localAdjustedAt={settings.stashLocalAdjustedAt}
-                  onUpdateActualProceeds={handleUpdateActualProceeds}
-                  onFinishOptimizerSession={handleFinishOptimizerSession}
-                  onUpdateOptimizerConfig={handleUpdateOptimizerConfig}
-                  onOpenLiveOffers={(ctx) => {
-                    const seededBook: ParsedExchangeOrderbook = {
-                      wantCurrency: {
-                        id: ctx.wantId,
-                        name: ctx.wantName,
-                        category: ctx.wantCategory,
-                        confidence: 1,
-                        matchedLine: ctx.wantName,
-                      },
-                      haveCurrency: {
-                        id: ctx.haveId,
-                        name: ctx.haveName,
-                        category: ctx.haveCategory,
-                        confidence: 1,
-                        matchedLine: ctx.haveName,
-                      },
-                      available: [],
-                      competing: [],
-                      panelBounds: { left: 0, right: 0, top: 0, bottom: 0 },
-                      ratioColumnSplitX: 0,
-                      rawAvailableCount: 0,
-                      rawCompetingCount: 0,
-                    };
-                    setOptimizerLiveContext(ctx);
-                    setLiveOrderbookOcrDebug(null);
-                    setLiveOrderbookUpdatedAt(null);
-                    setLiveOrderbook(seededBook);
-                    setStashSubTab('optimizer');
-                    setStashOpen(false);
-                    setExchangeOpen(false);
-                  }}
-                  onOpenSettings={() => {
-                    setSettingsOpenAdvanced(false);
-                    setFocusPoeSessId(false);
-                    setFocusUpdateSection(false);
-                    setSettingsOpen(true);
-                  }}
-                />
-              )}
-
-              {!onboardingOpen && exchangeOpen && (
-                <CurrencyExchangePanel
-                  rates={activeRatesForSearch ?? null}
-                  exchangeSnapshot={exchangeSnapshot ?? pricecheckService.getActiveExchangeSnapshot()}
-                  {...(activeStaticData ? { staticData: activeStaticData } : {})}
-                  initialTab={exchangeTab}
-                  initialHaveId={exchangeHaveId}
-                  initialWantId={exchangeWantId}
-                  initialAmount={exchangeAmount}
-                  liveSpreads={freshLiveSpreads}
-                  cameFromCard={false}
-                  onTabChange={setExchangeTab}
                   onInspectCurrency={(id, name, category) => {
                     void handleSelectCurrencyQuick({
                       id,
@@ -3471,7 +3811,7 @@ export function App() {
                 />
               )}
 
-              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !shortcutsForced && outcome && (
+              {!onboardingOpen && !exchangeOpen && !stashOpen && !recentsOpen && !orderbookOpen && !runeshapeOpen && !shortcutsForced && outcome && (
                 <div className="outcome-stack">
                   {outcome.ladder.mode === 'direct-currency' &&
                   outcome.currencyAdvice &&
@@ -3485,11 +3825,26 @@ export function App() {
                         onCopyPrice={handleCopyPrice}
                         onForceTradeSearch={() => void handleRerunSearch({ forceSearch: true })}
                         onSelectCurrency={(entry) => void handleSelectCurrencyQuick(entry)}
-                        onOpenExchange={(haveId, stackSize) => {
+                        onOpenExchange={(haveId, stackSize, wantId) => {
+                          const fallbackWant = haveId === 'divine' ? 'exalted' : 'divine';
+                          const resolvedWant = wantId && wantId !== haveId ? wantId : fallbackWant;
+                          const hasFreshLiveBook = Boolean(
+                            liveOrderbook &&
+                              (liveOrderbook.available.length > 0 || liveOrderbook.competing.length > 0) &&
+                              liveOrderbookUpdatedAt &&
+                              Date.now() - liveOrderbookUpdatedAt <= 3 * 60 * 1000 &&
+                              liveOrderbook.wantCurrency &&
+                              liveOrderbook.haveCurrency &&
+                              ((liveOrderbook.wantCurrency.id.toLowerCase() === resolvedWant.toLowerCase() &&
+                                liveOrderbook.haveCurrency.id.toLowerCase() === haveId.toLowerCase()) ||
+                                (liveOrderbook.wantCurrency.id.toLowerCase() === haveId.toLowerCase() &&
+                                  liveOrderbook.haveCurrency.id.toLowerCase() === resolvedWant.toLowerCase())),
+                          );
                           setExchangeHaveId(haveId);
-                          setExchangeWantId(haveId === 'divine' ? 'exalted' : 'divine');
+                          setExchangeWantId(resolvedWant);
                           setExchangeAmount(stackSize > 0 ? stackSize : 1);
-                          setExchangeTab('router');
+                          setExchangeQtySide('have');
+                          setExchangeTab(hasFreshLiveBook ? 'live' : 'router');
                           setExchangeBackTarget('card');
                           setExchangeOpen(true);
                         }}

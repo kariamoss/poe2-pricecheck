@@ -1534,3 +1534,203 @@ npm run dev:overlay
   2. **Stabilité frontend** (`App.tsx`, `tauri-win32.ts`) : filtrage `lastScanSeqRef` sur `item-captured`, annulation immédiate de toute animation/`set_size` différé via `cancelPendingResizeAnimation()` sur `item-captured` et `force-view-pricecheck`, déduplication entière `lastSentResizeRef` avant d'appeler `resizeOverlayHeight`, zéro transition sur `Alt+E` successif en `pricecheck`, et aucun `key` ne remonte `.overlay-shell`.
   3. **Hauteur `Patrimoine Stash` & bas de liste** (`App.tsx`, `styles.css`, `StashWealthPanel.tsx`) : plafond `Inventaire` abaissé à `min(620, 65% availHeight)` et `Optimiseur` à `min(700, 78% availHeight)` (resserrement automatique conservé), `.stash-wealth-panel` en `flex: 1 1 auto; min-height: 0`, `.stash-rows-list` en `flex: 1 1 auto; min-height: 0; max-height: 360px; overflow-y: auto; padding-bottom: 0.35rem`, et formatage des milliers sur les totaux Exalts (`2 605 ex` via `formatGroupedInt`).
 - **Tests & vérifications** : nouveau test Rust `consecutive_alt_e_during_ocr_hide_preserves_anchor_when_unpinned` ; `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm run build:overlay`, `cargo check` (0 warning) et `cargo test` (`44/44` tests unitaires + `1/1` test de régression OCR) OK ; `npm test` `43/44` (`385/386` tests passés, seul l'échec préexistant `meta-calibrator.test.ts` `2026-12-14` subsiste).
+
+### Détection OCR & pricing `Runeshape Combinations` sur `Alt+E` (Terminée)
+- **Détection & OCR Rust dédié (`apps/overlay/src-tauri/src/runeshape.rs`, `well_of_souls.rs`, `lib.rs`)** :
+  - Intégré au même point d'entrée `Alt+E` lorsque le presse-papiers ne capture pas d'item classique (ainsi que via la commande `scan_runeshape_combinations` pour le bouton **`Scanner la suite (Alt+E)`**).
+  - Zone de capture strictement sur la moitié gauche du viewport 16:9 (`compute_runeshape_capture_rect`), compatible multi-résolutions/ultrawide : un overlay épinglé à droite ne chevauche jamais cette zone, ne se masque jamais et ne se déplace jamais (`hide_for_ocr_if_overlapping`, `user_anchor`, `is_pinned` et `scan_seq` strictement conservés).
+  - Détection d'en-tête EN/FR tolérante aux erreurs OCR (`Runeshape Combinations`, `RUNE5HAPE C0MB1NATIONS`, `Combinaisons de Runeshape`, `Combinaisons runiques`, `Formes runiques`).
+  - Prétraitement **non inversé** pour texte sombre sur fond parchemin beige clair (`upscale_parchment_for_ocr` avec étirement adaptatif au 75e percentile : encre `0` / fond `255`), découpage des bandeaux parchemins (`detect_parchment_row_bands`) et recadrage à droite des glyphes de runes (`compute_parchment_text_crop`) pour ne pas polluer l'OCR.
+  - Émission de l'événement dédié `runeshape-scan` portant les lignes extraites et `scan_seq`, sans recréer ni déplacer la fenêtre si déjà visible ou épinglée.
+- **Module pur `packages/core/src/runeshape/` (exporté via `packages/core/src/index.ts`, `tsconfig.pure.json` intact)** :
+  - `parser.ts` : parsing de `(\d+)\s*[x×]\s*(.+)` avec tolérance OCR (`lx`, `Ix`, `|x`, `×`, apostrophes droites/courbes, espaces manquants, bruits de bord, `(Level 19)` / `(Lvl 19)` / `[Niveau 19]`), filtrage des en-têtes/chrome et fusion multi-pages `mergeRuneshapeScans` dédupliquant le chevauchement de fin/début de page au scroll.
+  - `pricing.ts` : résolution instantanée de `Exalted Orb` (`qty * 1`), `Divine Orb` (`qty * divToEx`), `Chaos Orb`, devises/items du snapshot local et **niveau exact obligatoire** pour les gemmes non taillées (`uncut-spirit-gem-19`, `uncut-skill-gem-19`, `uncut-support-gem-5`, sans repli silencieux vers un autre niveau) ; affichage primaire en `div` + secondaire en `ex` dès `>= 1 div`, prix unitaire au survol quand `qty > 1`, et recalcul global de la meilleure ligne (`isBest`, `bestIndex`).
+- **Interface compacte, cache Trade2 & parité i18n EN/FR (`RuneshapePanel.tsx`, `pricecheck-service.ts`, `HeaderBar.tsx`, `RecentScansCard.tsx`, `HomeReadyCard.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Panneau sobre DA PoE2 : en-tête `RUNESHAPE COMBINATIONS` + compteur de lignes + badge de fusion (`+N ajoutées`), tableau `#` | `Récompense` (icône `CurrencyIcon` + `qty`x + nom) | `Prix` (avec surlignage vert de la meilleure combinaison, bouton discret `Estimer` adossé à un cache mémoire Trade2 de `10 min` pour les entrées non résolues, lien `↗`), pied de panneau avec `Scanner la suite (Alt+E)` et `Effacer`.
+  - Entrée d'historique restaurable dans `Récents` (`RecentScansCard`) et mention `Runeshape` ajoutée sur la ligne `EN JEU` de `Aide / Raccourcis` (`HomeReadyCard`).
+  - Zéro emoji système, zéro glyphe absent de Fontin (`≥ ≤ × →`), zéro `~` devant les nombres, parité i18n EN/FR complète.
+- **Tests & vérifications** :
+  - `packages/core/test/runeshape/runeshape.test.ts` (`9/9` : 5 lignes de référence, variantes OCR bruitées dont `|x` / `lx` / `Ix` / `×`, pricing exact avec `qty` et `(Level 19)`, refus de substitution de niveau, override Trade2, `mergeRuneshapeScans` avec chevauchement de 2 lignes).
+  - `apps/overlay/src-tauri/src/runeshape.rs` (`5/5` tests unitaires Rust : capture moitié gauche sans recouvrement d'un overlay épinglé à droite, en-têtes EN/FR, prétraitement parchemin non inversé, recadrage hors glyphes, regroupement multi-lignes).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `395/395` tests), `npm run build:overlay`, `cargo check` (0 warning) et `cargo test --lib` (`49/49` tests Rust) OK.
+
+### Élection dynamique de la meilleure devise sur la fiche Currency & suppression des `~` (Terminée)
+- **Helper pur sensible à la quantité (`packages/core/src/pricing/currency-advisor.ts`, `packages/core/src/index.ts`)** :
+  - Ajout de `rankCurrencyPairsForQuantity(...)` (utilisé dans `analyzeCurrencyItem` et `computeCurrencyYield`), écartant les devises illiquides ou inatteignables (`qty < minUnitsForOne`, ex. `Divine` sur `Preserved Cranium` x1 avec `Min. 4 u`).
+  - Mode GGG 1h (`ggg-net`) : classement par rendement net après Gold (départage à quasi-égalité par coût Gold puis perte d'arrondi entier).
+  - Mode fallback `poe.ninja` (`gold-fallback`) : départage par coût Gold total pour `qty` puis perte d'arrondi entier (ex. `Preserved Cranium` x1 : `Chaos` élue meilleure avec `800g` vs `11 640g` en `Exalt` ; à `Qté = 4`, `Divine` devient éligible et remporte le classement à `800g` vs `3 360g` en `Chaos`).
+  - Exposition explicite de `bestCurrency`, `reasonShort`, `goldSavedVsNext`, `estimatedReceiveInteger` et `roundingNote?` (quand l'arrondi entier rogne `>= 5 %` du montant cible) sur `CurrencyQtyRanking`, `CurrencyAdvice` et `CurrencyYieldResult`.
+- **Lisibilité UI & pont direct `Currency Exchange` (`CurrencyCard.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Mise en avant dorée systématique (bordure/fond doré subtil + badge `Meilleure` / `Best`) aussi bien avec taux GGG 1h qu'en fallback `poe.ninja` ; pour les autres lignes éligibles, affichage clair de l'écart (`-2.3%` en GGG ou `+{gold} Gold` avec multiple au survol en fallback) et `Min. 4 u` grisé (`.cc-compare-row-dim`) si `Qté` insuffisante.
+  - Bandeau verdict compact et dynamique sous le tableau (ex. `Meilleur échange (x1) : Chaos · 5 chaos (800g vs 12kg en Exalt)` + note d'arrondi entier si pertinente), recalculé instantanément à chaque changement de `Qté`.
+  - Bouton **`Exchange`** pré-rempli avec `Je veux = bestCurrency` (gauche), `J'ai = item` (droite), `Qté = effectiveQty` ; chaque ligne éligible du tableau et le bandeau verdict sont cliquables avec hover subtil et info-bulle `Ouvrir dans Exchange` pour choisir directement la devise souhaitée.
+  - Suppression de tous les `~` résiduels devant les nombres sur la fiche Currency et dans les messages `currency-advisor.ts` (`12kg`, `800g`, `Min. 4 u`, spreads/avertissements Gold sans tilde ; seul le texte du bouton `~price` est conservé).
+  - Parité i18n EN/FR stricte, zéro emoji système, zéro glyphe absent de Fontin (`x` ASCII au lieu de `×`).
+- **Tests & vérifications** :
+  - 3 nouveaux tests unitaires dans `packages/core/test/currency-advisor.test.ts` (`Preserved Cranium` x1 fallback `poe.ninja` → `Chaos` élue et `Divine` exclue `Min. 4 u`, réévaluation à `Qté = 4` → `Divine` éligible et gagnante, et cas GGG 1h `Divine Orb` → `Chaos` bat `Exalt` net de Gold sans `~`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `398/398` tests), `npm run build:overlay`, `cargo check` et `cargo test` (`49/49` tests unitaires + `1/1` régression OCR) OK.
+
+### Plages `min-max` & épuration du panneau Well of Souls (Terminée)
+- **Résolveur pur de plages `min-max` & formatage (`packages/core/src/scoring/well-of-souls.ts`, `packages/core/src/index.ts`, `tsconfig.pure.json` intact)** :
+  - Ajout de `resolveWellChoiceRollRange(choice, itemContext)` (extraction directe des plages inline simples ou doubles, table `JEWEL_ROLL_RANGES` vérifiée sur PoE2DB pour 21 mods courants de joyaux de base Emerald / Ruby / Sapphire dont les 3 suffixes Emerald iLvl 68 — `% increased Intelligence` `(1-2)`, `% increased Duration of Damaging Ailments on Enemies` `(6-9)`, `% increased Flask Effect Duration` `(6-9)` — à l'exclusion explicite des joyaux `Time-Lost`, et repli sur les paliers d'équipement `calculateModTier` pour les mods à valeur unique ; `undefined` sans valeur inventée pour les mods inconnus ou hors plage).
+  - Calcul de `rollPct` (`0..100`), `quality` (`min | mid | high | max`) et `isFixed` (`min === max`).
+  - Ajout de `normalizeWellModTextCasing` (normalise l'OCR `ALL CAPS` depuis la casse exacte du `templateText` Trade2, avec repli minuscules / majuscule initiale), `formatWellModDisplayText` (insertion inline `(min-max)` dans le style `6(6-9)%`, sans `(X-X)` superflu sur les valeurs fixes) et `areAllWellOptionsSameAffixSlot` (`allSameAffixSlot` exposé sur `WellOfSoulsEvaluation`).
+  - Suppression du bloc de repli dans `buildStatDeltas` qui produisait des badges redondants sans `%` (`+1 Intelligence`, `+6 Duration of Damaging …`, `+8 Flask Effect Duration`).
+- **Épuration UI & parité i18n EN/FR (`apps/overlay/src/components/WellOfSoulsPanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`, `services/pricecheck-service.ts`)** :
+  - Suppression des pastilles vertes `statDeltas` sous chaque choix (seuls les badges de synergie/conflit ou `Non mappé Trade2` subsistent à gauche si pertinents).
+  - Masquage automatique des badges individuels `P` / `S` lorsque tous les choix partagent déjà le slot affiché dans l'en-tête (`allSameAffixSlot`).
+  - Affichage du `displayText` en casse mixte avec teinte discrète sur `(min-max)` selon la qualité (`max` doré, `min` ambré discret, info-bulle détaillant le `%`).
+  - Simplification de `Aucun comparable △ 0 offres` en `0 comparable` (bouton `↗` conservé) et retrait des `~` résiduels devant les prix estimés du Puits des Âmes.
+- **Tests & vérifications** :
+  - 2 nouveaux tests complets dans `packages/core/test/well-of-souls.test.ts` (`13/13` : les 3 mods Emerald iLvl 68 + plages inline doubles + plage fixe `Movement Speed 30%` + mod inconnu `undefined` + exclusion `Time-Lost` + `allSameAffixSlot` + normalisation de casse).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `400/400` tests dont `i18n.test.ts` EN/FR), `npm run build:overlay`, `cargo check` et `cargo test` (`49/49` tests unitaires + `1/1` régression OCR) OK.
+
+### Matching GGG 1h Abyss, écart de taux (`rateDiffPct`) distinct du Gold & référence de change (Terminée)
+- **Correctif matching GGG 1h (`packages/core/src/pricing/currency-exchange-client.ts`)** :
+  - Cause identifiée sur le cache live `currency-exchange-poe2-conquerors-of-wraeclast.json` : les items Abyss de craft / Well of Souls utilisent les IDs internes GGG `abyssalbenchticket*` et `abysspinnaclekey` (distincts des chemins d'icônes `2DItems/Currency/Abyss/PreservedCranium` de `trade2-data-static.json`).
+  - Ajout dans `METADATA_ID_ALIASES`, `INTERNAL_SEGMENT_ALIASES` et recherche inverse `CANONICAL_TO_INTERNAL_SEGMENTS` dans `getExchangePairStats` pour les 14 correspondances vérifiées sur les prix poe.ninja / volumes GGG (`abyssalbenchticketjewel` → `preserved-cranium`, `abyssalbenchticketjewellery*` → `*-collarbone`, `abyssalbenchticketarmour*` → `*-rib`, `abyssalbenchticketweapon*` → `*-jawbone`, `abyssalbenchticketbreach` → `altered-collarbone`, `abysspinnaclekey` → `kulemaks-invitation`, `currencyhinekoraslock`, `currencyfracturerare`), compatible y compris avec un cache disque déjà présent.
+- **Séparation explicite taux vs Gold (`packages/core/src/pricing/currency-advisor.ts`, `packages/core/src/index.ts`, `tsconfig.pure.json` intact)** :
+  - Exposition sur chaque comparaison de `unitExEquivalent`, `rateDiffPct` (calculé aussi pour les paires liquides inatteignables comme `Divine` sous `Min. 4 u`), `receiveQtyForStack`, `receiveExForStack`, `goldCost`, ainsi que `rateDiffVsNextPct`, `unreachableUpside`, `chaosInExalted` et `divineInExalted`.
+  - Élection `bestCurrency` : conserve le rendement net par unité après Gold (`computeUnitNetExalted`) en mode `ggg-net` et ajoute un garde-fou anti-perte d'arrondi entier (`>= 5 %` de la valeur du stack) en mode `gold-fallback`.
+- **Tableau & bandeau verdict clarifiés (`CurrencyCard.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Colonne `TAUX VS MEILL.` / `RATE VS BEST` dédiée au taux : vrais écarts GGG (`-23.7%`, `+19.6% · Min. 4 u`) ou explicitement `taux =` / `same rate` (`taux = · Min. 4 u`, ou `-{pct}% arr.` si perte d'arrondi `>= 5 %`) en fallback `poe.ninja`.
+  - Équivalent unitaire en Exalts sous chaque ratio non-Exalt (`101 ex`, `121 ex`), delta Gold secondaire discret sous `GOLD EST.` (`+17kg`, `+22kg`), et référence `1 chaos = X ex · 1 div = X ex` sous le tableau.
+  - Bandeau verdict citant toujours les deux dimensions (`+31.0% vs Exalt · 1.8kg vs 18kg` ou `taux égal vs Exalt · 1.8kg vs 24kg`) avec suffixe optionnel `· Divine +19.6% dès x4`.
+  - Parité i18n EN/FR complète, zéro emoji système, zéro `~` devant les nombres.
+- **Tests & vérifications** :
+  - 2 nouveaux tests dans `packages/core/test/currency-advisor.test.ts` (`26/26` : mapping `AbyssalBenchTicketJewel` live & cache legacy, `rateDiffPct` sur les 3 devises dont `Divine Min. 4 u`, `unreachableUpside`, taux net gagnant malgré plus de Gold, fallback `poe.ninja` à `rateDiffPct = 0` distinct du delta Gold, garde-fou arrondi sévère `-47.4%`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `402/402` tests), `npm run build:overlay`, `cargo check` et `cargo test` (`49/49` tests unitaires + `1/1` régression OCR) OK.
+
+### Épuration `CurrencyCard`, cohérence ratio `Min. N u` & blindage i18n EN/FR (Terminée)
+- **Suppression des doublons visuels (`apps/overlay/src/components/CurrencyCard.tsx`, `styles.css`)** :
+  - Retrait du gros encart vert `cc-reserve-box` (remplacé par un court badge inline discret `.cc-trend-pill` à côté de `Liq. Haute` : `En hausse`, `En baisse`, `Stable`, `Alerte`, `Bonne réserve`, `REF`, avec détail en info-bulle `title`).
+  - Retrait du bandeau doré redondant sous le tableau (`cc-verdict-box`), de la ligne `1 chaos = X ex · 1 div = X ex` (conservée en info-bulle `title` sur `101 ex` / `121 ex`), du sous-label `+17kg` dans `GOLD EST.` et de la ligne dupliquée `Stack (xN)` en haut.
+  - Fusion de la quantité et du résultat sur une ligne compacte : `Qté [ 2 ] → 11 chaos · 201 ex · 0.55 div · 1.8kg`.
+- **Cohérence d'arrondi ratio vs `Min. N u` (`packages/core/src/pricing/currency-advisor.ts`)** :
+  - `formatExchangeRatio` ne rabat plus un ratio qui franchit un entier (`3.04` → `3.04 : 1 div` au lieu de `3 : 1 div` à côté de `Min. 4 u` ; `3.003` → `3.1 : 1 div` ; `3.0` exact reste `3 : 1 div`).
+- **Blindage i18n EN/FR (`CurrencyCard.tsx`, `currency-advisor.ts`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Tous les libellés de liquidité (`Liq. Haute` / `Liq. High`), de tendance inline (`En hausse` / `Rising`, etc.) et de signal de spread bas-gauche (`Écart 33% · Ordre limite conseillé` / `33% spread · Limit order advised`) sont désormais dérivés en direct via `t(...)` à partir des champs structurés — immunisés contre un éventuel état core mis en cache en anglais.
+  - Parité i18n EN/FR complète, zéro emoji système, zéro `~` hors bouton `~price`.
+- **Tests & vérifications** :
+  - Nouveau test dans `packages/core/test/currency-advisor.test.ts` (`27/27` : `3.04 : 1 div`, `3.003 : 1 div`, `3 : 1 div`, `Min. 4 u` et libellés `spreadAdvice` FR/EN).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `403/403` tests), `npm run build:overlay`, `cargo check` et `cargo test` (`49/49` tests unitaires + `1/1` régression OCR) OK.
+
+### Badge bonne devise `OFFRES LIVE`, passe 2 OCR bicubique, Stock manquant & arrondi `Achat direct` (Terminée)
+- **Badge directionnel 1 coup d'œil « bonne devise » (`packages/core/src/pricing/currency-advisor.ts`, `OrderbookCard.tsx`, `App.tsx`, `i18n/en.ts`, `i18n/fr.ts`, `styles.css`)** :
+  - Ajout de `evaluateLivePairCurrencyChoice({ wantName, haveName, qty, qtySide, rates, exchangeSnapshot, ... })` (exporté dans `packages/core/src/index.ts`, `tsconfig.pure.json` intact) : compare `Chaos` / `Exalt` / `Divine` en **sens Vente** (rendement net en Exalts) et en **sens Achat** (coût net en Exalts par unité), signale un éventuel `unreachableUpside` (`Divine +19% dès x4`) et ignore les paires pivot↔pivot.
+  - Badge compact cliquable dans la ligne verdict d'`OFFRES LIVE` (`.obc-curr-badge-ok` vert `Chaos optimale` / `Best currency: Chaos`, ou `.obc-curr-badge-warn` ambre `Exalt -12% moins cher` / `Chaos +18% mieux`) avec info-bulle détaillée et ouverture directe de `Comparer dans Échanges`.
+- **Passe 2 OCR bicubique & robustesse `AVAILABLE` / `COMPETING` (`apps/overlay/src-tauri/src/well_of_souls.rs`, `packages/core/src/pricing/orderbook-ocr.ts`)** :
+  - `upscale_invert_bw_for_ocr` passe en interpolation **bicubique (Catmull-Rom)** avec rampe assouplie (`60..135` au lieu de `80..145`) pour préserver les glyphes fins (`:`, `.`, `<`, `>`, chiffres de gauche et `Stock` de `COMPETING TRADES`) ; `find_orderbook_pass2_crop` élargit la marge droite (`+32 px`) et dimensionne la hauteur `COMPETING` proportionnellement à l'espacement `AVAILABLE`–`COMPETING` (`>= 260 px`). `user_anchor`, `is_pinned`, `scan_seq` et `hide_for_ocr_if_overlapping` restent intacts.
+  - `OrderbookEntry.stockUnknown?: boolean` : une ligne avec ratio valide sans `Stock` lisible (`6.60 : 1`) est conservée (`stock: 0`, affiché `—` dans `DepthColumn`) au lieu d'être jetée.
+  - `sanitizeMonotonicOrderbook` rejette désormais aussi les outliers de troncature (`> 3x`, ex. `6.60 : 1` → `35 : 1`) dans une section à 2 lignes.
+- **Invariant d'arrondi `Achat direct` (`packages/core/src/pricing/orderbook-ocr.ts`)** :
+  - Sur `qtySide: 'want'` quand `totalHaveCost < 1`, `instantWant` utilise `Math.floor(instantHave * effWantPerHave + 1e-9)` (`Je veux: 5, J'ai: 1` sur `5.56 : 1`, jamais `6 : 1`).
+- **Tests & vérifications** :
+  - Nouveau test dans `packages/core/test/orderbook-ocr.test.ts` (`25/25` : dump exact `Omen of Refreshment <-> Chaos Orb`, `5.88..5 : 1`, `COMPETING 6.60 : 1` sans stock, rejet outlier `35 : 1`, `Achat direct` à `5 : 1`).
+  - Nouveau test dans `packages/core/test/currency-advisor.test.ts` (`28/28` : `evaluateLivePairCurrencyChoice` Vente, Achat, et pivot↔pivot `null`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `405/405` tests) et `npm run build:overlay` OK.
+
+### Déduplication P1/P2, `Spock` / `1 + N`, extraction side sans `I WANT`, `No Stock` & `stockUnknown` (Terminée)
+- **Déduplication P1/P2 & spatiale (`apps/overlay/src-tauri/src/well_of_souls.rs`, `packages/core/src/pricing/orderbook-ocr.ts`)** :
+  - `merge_ocr_region_lines` remplace désormais tout segment passe 1 qui **recoupe** (`intersects`) le rectangle du crop passe 2 (et vérifie le recouvrement horizontal avant de conserver un opérateur `<`/`>`). `user_anchor`, `is_pinned`, `scan_seq` et `hide_for_ocr_if_overlapping` restent intacts.
+  - `deduplicateOverlappingSegments` applique un recouvrement 2D (`overlapX / minW >= 0.5 && overlapY / minH >= 0.45`) pour écarter les doublons courts (`670` sur `> 1 : 670`, `Exall` sur `Exalted Orb`) afin d'éviter la concaténation `67020264`.
+- **Extraction `JE VEUX` / `J'AI` indépendante de `I WANT` / `AVAILABLE` (`orderbook-ocr.ts`)** :
+  - Ancrage sur `MARKET RATIO` / `I HAVE` / `I WANT` : gauche de `sideSplitX` → `wantCurrency` (`Perfect Exalted Orb`), droite → `haveCurrency` (`Exalted Orb`).
+- **En-tête `Spock` & lignes `1` + `N` sans `:` (`orderbook-ocr.ts`)** :
+  - Distance d'édition tolérante (`<= 2` pour `STOCK` dont `Spock`, `<= 1` pour `RATIO`).
+  - Reconstruction automatique des fragments numériques débordant à droite de `splitX` lorsqu'un ratio nu (`1`) est aligné sur la même bande `y` (`1 : 681 (681)`, `1 : 680 (6 120)`, `1 : 670 (670)`).
+- **État réel `No Stock` (`orderbook-ocr.ts`, `OrderbookCard.tsx`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Détection explicite `No Stock` / `There are no available trades for these two items` (`noAvailableStock: true`) : badge **`No Stock`** + **`Aucun vendeur dispo`** (EN : `No sellers available`) au lieu de `Partiel / Offres partielles`, `Achat direct` désactivé sans erreur OCR, `Offre court terme` active devant le meilleur bid (`1 : 732` devant `1 : 731`) et `Offre long terme` active devant un mur profond (`1 : 681` devant `1 : 680` `6 120 u`).
+- **`stockUnknown` utilisable en `Achat direct` (`orderbook-ocr.ts`)** :
+  - `simulateInstantFill` et `simulateInstantFillFromHave` n'ignorent plus les paliers `stockUnknown: true` (`1 : 48 (—)` sur `Perfect Exalted Orb <-> Chaos Orb` au lieu de sauter à `1 : 51 (41)`), avec note discrète `Stock non lu sur le meilleur palier.`.
+- **Tests & vérifications** :
+  - 2 nouveaux tests dans `packages/core/test/orderbook-ocr.test.ts` (`27/27` : dump exact `Perfect Exalted Orb <-> Exalted Orb` `No Stock` + `Spock` + `Exall` + `1+681/680/670` + doublon `670` sur `> 1 : 670`, et `Perfect Exalted Orb <-> Chaos Orb` `1 : 48` `stockUnknown`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `407/407` tests), `npm run build:overlay`, `cargo check` et `cargo test` (`49/49` tests unitaires + `1/1` régression OCR) OK.
+
+### Crop passe 2 resserré, purge par centre/surface & `No Stock` structurel (Terminée)
+- **Crop passe 2 & fusion sécurisée (`apps/overlay/src-tauri/src/well_of_souls.rs`)** :
+  - `find_orderbook_pass2_crop` resserre ses marges horizontales (`left - 25 px`, `right + 45 px`) autour des titres de sections et colonnes `Ratio`/`Stock` afin de ne jamais mordre sur `I WANT` (`x < 640`) ni `I HAVE` (`x > 1050`).
+  - `merge_ocr_region_lines` ne purge un segment passe 1 que si **son centre** tombe dans le crop ou si `>= 60 %` de sa surface y est contenue (jamais sur une simple intersection de bordure), préservant intégralement `Perfect Exalted Orb` et `Exalted Orb`. `user_anchor`, `is_pinned`, `scan_seq` et `hide_for_ocr_if_overlapping` restent intacts.
+- **Détection `noAvailableStock` élargie & structurelle (`packages/core/src/pricing/orderbook-ocr.ts`)** :
+  - `isNoStockBanner` reconnaît désormais les fragments visibles quand `COMPETING TRADES` recouvre `MARKET RATIO / No Stock` (`for these two item`, `these two item`, `no available trade`, `available trades for these`).
+  - Déduction structurelle : dès que `COMPETING TRADES` est présent avec `>= 1` palier valide et qu'aucun en-tête/palier `AVAILABLE TRADES` n'existe, `noAvailableStock = true`.
+  - Support de `1:` + fragment numérique débordant à droite de `splitX` (retrait du `:` terminal avant reconstruction `1 : 696`).
+- **Tests de régression & vérifications** :
+  - Nouveau test `orderbook-ocr.test.ts` (`28/28`) couvrant les 2 dumps exacts (`COMPETING` à `y=231` avec `s for these two item`, `Stockr`, `I : 695`, `Offre court terme 1 : 697`, `Offre long terme 1 : 681` devant mur `4 080`, et `COMPETING` à `y=281` avec `Spock`, `1 • 697`, `1:` + `696`, 6 paliers jusqu'à `> 1 : 680 (20550)`).
+  - Nouveau test Rust `pass2_crop_never_overlaps_perfect_exalted_or_exalted_orb_labels` (`50/50` unitaires + `1/1` régression OCR).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `408/408` tests), `npm run build:overlay`, `cargo check` et `cargo test` OK.
+
+### Unification `Offres Live` dans `CURRENCY EXCHANGE`, `Routes` bidirectionnelles & correctif `buildReadyOrder` (Terminée)
+- **4 onglets unifiés & barre supérieure partagée (`CurrencyExchangePanel.tsx`, `OrderbookCard.tsx`, `App.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Intégration d'`Offres Live` (`live`) comme **1er sous-onglet** de `CURRENCY EXCHANGE` : **`Offres Live`** | **`Routes`** (EN : `Live Book` | `Routes`) | **`Marché`** | **`Achat / Vente`**.
+  - État unique partagé remonté dans `App.tsx` (`{ wantId, haveId, qty, qtySide: 'want' | 'have' }`) et barre supérieure commune aux onglets `Offres Live` et `Routes` : `JE VEUX` (gauche) | `⇄` | `J'AI` (droite), sélecteur **`À vendre (J'ai)` | `Voulue (Je veux)`** + `[Qté]` + presets adaptés, et chips rapides **`Devise : Exalt | Chaos | Divine`** remplaçant automatiquement la devise du bon côté (`resolvePivotReferenceSide`).
+  - `OrderbookCard` supporte le mode `embedded` (masque les barres paire/quantité dupliquées, garde le bandeau `< Optimiseur` et `Valider à ce prix`, affiche un état vide utile avec badge devise optimale + raccourci `Comparer les routes` lorsqu'aucun scan live n'existe pour la paire active).
+  - Routage cohérent : `Alt+E` chez Ange et l'Optimiseur ouvrent `CURRENCY EXCHANGE -> Offres Live` (`optimizerContext` et `positionOverlayForOrderbook` préservés, `user_anchor` / `is_pinned` / `scan_seq` / `hide_for_ocr_if_overlapping` intacts) ; le badge devise ou `Comparer les routes` bascule vers `Routes` avec exactement la même paire, `qtySide` et `qty` ; `CurrencyCard` ouvre `Offres Live` si un carnet live frais (`<= 3 min`) existe pour la paire, sinon `Routes`.
+  - Déduplication : lorsqu'un carnet live frais existe pour la paire active, `Routes` remplace la boîte `Ordre prêt à saisir` par un rappel compact + bouton **`Voir les ordres sur le carnet live -> Offres Live`**.
+- **Moteur `Routes` 100 % bidirectionnel (`packages/core/src/pricing/currency-router.ts`, `index.ts`, `tsconfig.pure.json` intact)** :
+  - Extension de `findBestExchangeRoutes(..., qtySide: 'have' | 'want')` : en mode `want` (`Voulue = 1 Perfect Exalted Orb`), calcule le coût total en `J'ai` pour `Direct`, `Via Chaos` et `Via Divine` (pivots entiers arrondis au plafond avec `surplusWant` éventuel, jamais d'`Indispo` factice `Min. 368 ex`), trie par coût net le plus bas et affiche `-X% moins cher` / `+X% plus cher`.
+  - Ajout de `resolveSmartDefaultPairState` (bascule auto vers `qtySide: 'want', qty: 1` quand `wantEx / haveEx > 5`) et `resolvePivotReferenceSide`.
+- **Correctif `Je veux: 1 / J'ai: 1000` dans `Ordre prêt à saisir` (`buildReadyOrder`)** :
+  - Extraction de la fonction pure `buildReadyOrder` (déléguée par `computeCleanExchangeOrder`) : en `qtySide: 'have'` avec `1000 ex` contre `Perfect Exalted Orb` à `747`, calcule `wantInt = 1`, recalcule `haveUsed = 747` (`253 ex laissés`, jamais `1000`) et applique la cible `Ordre limite` au taux réel (`1 : 702`, `298 ex laissés`). En budget insuffisant (`1 ex`), expose explicitement `belowOneUnitWarning` (`Min. 747 ex pour 1 Perfect Exalted Orb`).
+  - Parité i18n EN/FR complète, zéro emoji système et zéro `~` devant les nombres (hors bouton `~price`) dans les écrans et modules modifiés.
+- **Tests & vérifications** :
+  - 5 nouveaux tests unitaires dans `packages/core/test/currency-router.test.ts` (`17/17` : `Perfect Exalted Orb <-> Exalted Orb` en `want: 1`, `Via Chaos` gagnant sur taux GGG live en `want`, `have: 1000` -> `1 : 747` `253 laissés` & limite `1 : 702` `298 laissés`, `have: 1` -> `Min. 747`, `resolveSmartDefaultPairState` & `resolvePivotReferenceSide`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `413/413` tests), `npm run build:overlay`, `cargo check` et `cargo test --lib` (`50/50` tests Rust, 0 warning) OK.
+
+### Correctifs UX & précision `CURRENCY EXCHANGE` (Quantité inline façon Ange, surplus `Routes`, gain reçu `Offres Live`, retour unique) (Terminée)
+- **Quantité intégrée dans `JE VEUX` / `J'AI` (`CurrencyExchangePanel.tsx`, `styles.css`)** :
+  - Suppression complète du toggle redondant `À vendre (J'ai) | Voulue (Je veux)` ; un champ numérique compact est intégré à droite de chaque bloc (`[Je veux : Chaos Orb | 11]` `⇄` `[J'ai : Preserved Cranium | 2]`).
+  - Mise en avant dorée du côté actif (`qtySide`), affichage atténué de la quantité estimée côté opposé (synchronisée sur `Achat direct` si un carnet live frais existe, sinon sur `buildReadyOrder` / taux) ; le focus ou la saisie sur le champ inactif bascule automatiquement `qtySide` sans clic supplémentaire.
+  - Barre utilitaire unique compacte sous la paire : presets rapides à gauche (s'appliquant au côté actif, incluant le stock Optimiseur si actif) et `Devise : [Exalt] [Chaos] [Divine]` à droite. Inversion `⇄` bascule simultanément les paires et `qtySide`.
+- **Garde-fou surplus excessif dans `Routes` (`packages/core/src/pricing/currency-router.ts`, `CurrencyExchangePanel.tsx`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - En mode `qtySide: 'want'`, toute route 2 étapes imposant un coût `> 1.5x` `Direct` ou un surplus `> 50%` de la quantité voulue reçoit `hasExcessSurplus: true` / `minViableHaveQty` et n'est jamais promue `Optimale` devant `Direct`.
+  - Elle reste visible en dessous avec le libellé clair **`Rentable dès {min} u (+{pct}% taux · {surplus} {unit} de surplus)`** (ou `Dès {min} u ({surplus} {unit} de surplus)`).
+- **Gain réel `+X` côté reçu sur `Offres Live` (`packages/core/src/pricing/orderbook-ocr.ts`, `OrderbookCard.tsx`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Exposition de `gainWantQty` et `gainWantPct` sur `OrderbookStrategy` lorsque `qtySide === 'have'` conserve le même `haveQty` que `Achat direct` (`11:2` vs `12:2` → **`+1 chaos · +9%`** au lieu de `éco. 0.1 u · -6%`).
+  - `éco. N u · -X%` reste réservé aux cartes consommant réellement moins d'unités côté `J'ai`.
+- **Suppression du double bouton retour (`App.tsx`)** :
+  - `HeaderBar` n'affiche plus `< Retour à ...` en mode `CURRENCY EXCHANGE` (`exchangeBackLabel={undefined}`) et conserve le sous-titre de paire cohérent (`CHAOS ORB <-> PRESERVED CRANIUM`) ; le lien de retour unique reste dans la barre d'onglets (ou dans le bandeau Optimiseur sur `Offres Live`).
+- **Tests & vérifications** :
+  - `packages/core/test/currency-router.test.ts` (`18/18` : `want: 2 Chaos`, `have: Preserved Cranium` → `Direct` `1 Cranium` reste `Optimale` devant `Via Divine` `4 Cranium` avec `+17.43 chaos` de surplus).
+  - `packages/core/test/orderbook-ocr.test.ts` (`29/29` : `qtySide: 'have'`, `have: 2`, `11:2` vs `12:2` → `gainWantQty: 1`, `gainWantPct: 9.1`).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`45/45` fichiers, `415/415` tests), `npm run build:overlay`, `cargo check` et `cargo test --lib` (`50/50` tests Rust, 0 warning) OK.
+
+### Symétrie focus quantité opposée, lisibilité `= N` & synchronisation route optimale (`CURRENCY EXCHANGE`) (Terminée)
+- **Helpers purs de transition (`packages/core/src/pricing/currency-router.ts`, `index.ts`, `tsconfig.pure.json` intact)** :
+  - Ajout de `normalizeOppositeQtyValue`, `activateOppositeQtySide(state, targetSide, displayedOppositeValue)` et `swapExchangePair(state)`.
+  - Au focus/clic sur le champ inactif, adopte systématiquement la valeur actuellement affichée (`>= 1` arrondi entier, `(0, 1)` conservé à 2 décimales) avant de basculer `qtySide`, garantissant zéro saut de volume ni changement de route optimale tant qu'aucun chiffre n'est saisi.
+  - Garde `lastEmittedRef` dans `CurrencyExchangePanel.tsx` empêchant les props `initial*` de répercuter en boucle un état local fraîchement émis.
+- **Lisibilité, synchro live & presets explicites (`CurrencyExchangePanel.tsx`, `styles.css`)** :
+  - Champ opposé rehaussé (`rgba(235, 227, 210, 0.84)`, bordure neutre visible, préfixe discret `=`, `tabular-nums`, animation flash `260 ms` respectant `prefers-reduced-motion` à chaque changement dynamique) vs champ actif doré plein (`#fff6d6`).
+  - Calcul dynamique de la valeur opposée adossé à la **route optimale/sélectionnée** dans `Routes` (`58.3` pour `Via Divine` sur `10 Preserved Cranium`, `11` pour `Direct` sur `2`) et à la **carte recommandée / achat direct** dans `Offres Live`.
+  - Sélection automatique du texte (`select-all` préservé via `selectAllOnMouseUpRef`) au clic de bascule vers le champ opposé.
+  - Rappel icône + nom court de la devise active juste avant les presets `1 | 10 | 50 | 100` (`.cep-preset-owner`) pour lever toute ambiguïté.
+- **Tests & vérifications** :
+  - Nouveau test dans `packages/core/test/currency-router.test.ts` (`19/19` : `10 Cranium -> 58.3 Chaos -> clic Je veux = 58 / Via Divine`, `10 Chaos -> 2 Cranium -> clic J'ai = 2 / Direct`, `swapExchangePair`, `normalizeOppositeQtyValue`).
+  - `npm run build:core`, `npm run typecheck`, `npm test` (`45/45` fichiers, `416/416` tests), `npm run build:overlay`, `cargo check` et `cargo test --lib` (`50/50` tests Rust, 0 warning) OK.
+
+### Comparatif 3 devises en `ex`, reliquat canonique `computeWholeStepOrder` & alignement badge `Offres Live` (Terminée)
+- **Bloc 1 « Meilleure devise pour `<Item>` » dans `Routes` (`CurrencyExchangePanel.tsx`, `styles.css`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Mini-tableau comparatif de 3 lignes cliquables (**`Divine`**, **`Chaos`**, **`Exalt`**) en tête de `Routes`, alimenté par la même fonction `evaluateLivePairCurrencyChoice` que le badge d'`Offres Live` : **Devise** (+ pill `Meilleure`), **Ordre réel** (`2 div (7 u · 1 laissé)`, `44 chaos (8 u)`, `617 ex (8 u)` ou `Min. 4 u`), **Valeur (`ex`)** (`105 ex/u`, `736 ex`, écart `%` avec nuance `+4% direct · +19% taux` si arrondi significatif), **Gold** (`1.6kg`, `7.0kg`, `74kg`).
+  - Cliquer une ligne bascule la devise active tout en conservant les 3 lignes côte à côte. Titre de section distinct **`Routes vers <Devise>`** au-dessus du bloc 2 (`Direct`, `Via Divine`, `Via Exalt` / `Via Chaos`).
+- **Reliquat unifié & écart `%` équitable (`packages/core/src/pricing/currency-router.ts`, `index.ts`, `tsconfig.pure.json` intact)** :
+  - Extraction de **`computeWholeStepOrder(haveBudget, rateWantPerHave)`** partagé par `Direct`, l'étape 1 des routes `Via ...`, et `buildReadyOrder` : sur `8 Preserved Cranium` à `3.04 : 1 div`, tous retournent **`wantInt = 2`**, **`haveUsed = 7`**, **`leftoverHave = 1`** (plus jamais `2 laissés` vs `1 laissé`).
+  - En mode `qtySide: 'have'`, l'écart `%` des routes 2 étapes est comparé **à quantité réellement vendue égale** (`step1HaveUsed * directRate`), et le reliquat resté dans le coffre est valorisé dans `netValueExalted` (plus de faux `-13.0%` causé par `1` unité non vendue ; affichage **`sur 7 u · 1 laissé`**).
+- **Alignement du badge `Offres Live` (`packages/core/src/pricing/currency-advisor.ts`, `OrderbookCard.tsx`)** :
+  - Extension de `LivePairCurrencyOption` (`quoteQtyInt`, `itemUsedQty`, `leftoverItemQty`, `totalExForUsed`, `effectiveUnitEx`, `directOrderDiffVsCurrentPct`, `formattedOrderRate`) et `LivePairCurrencyEvaluation` (`itemQty`, `directOrderDiffPct`, `roundingGapAlert`).
+  - Dès que l'arrondi entier rogne `>= 5` points sur l'avantage marché, le badge d'`Offres Live` l'affiche explicitement (`Divine +X% direct · +19% taux`) en parfaite cohérence avec le Bloc 1 de `Routes`.
+- **Tests & vérifications** :
+  - Nouveau test de régression dans `packages/core/test/currency-router.test.ts` (`20/20` : reproduction exacte `8 Preserved Cranium`, `1 div = 368 ex`, `Chaos 5.58/u`, `Exalt 77.2/u`, `Divine 3.04 : 1` -> `haveUsed = 7`, `leftover = 1` partout, `Via Divine -> Chaos` à `-0.4%` réel et non `-13.0%`, `roundingGapAlert = true`).
+  - `npm run build:core`, `npm run typecheck`, `npm test` (`45/45` fichiers, `417/417` tests), `npm run build:overlay`, `cargo check` et `cargo test --lib` (`50/50` tests Rust, 0 warning) OK.
+
+### Grille `MEILLEURE DEVISE`, séparateurs milliers & cache multi-paires `Offres Live` (Terminée)
+- **Correctif chevauchement badge `MEILLEURE` (`styles.css`, `CurrencyExchangePanel.tsx`)** :
+  - Grille `.cep-curr-thead, .cep-curr-row` élargie (`minmax(150px, auto) minmax(130px, 1fr) minmax(135px, auto) minmax(54px, auto)`, `column-gap: 12px`), `white-space: nowrap` sur `.cep-curr-cell-name` et `flex-shrink: 0` sur `.cep-curr-best-pill` pour éliminer tout débordement sur `ORDRE RÉEL` (EN et FR).
+  - Formatage des milliers appliqué dans `ORDRE RÉEL` via `formatSmartOrderQty` (`2 657 ex (35 u)`).
+- **Cache des carnets live par paire (`apps/overlay/src/utils/live-orderbook-cache.ts`, `App.tsx`, `CurrencyExchangePanel.tsx`, `OrderbookCard.tsx`, `i18n/en.ts`, `i18n/fr.ts`)** :
+  - Ajout du cache `liveOrderbooksByPair` indexé par clé de paire normalisée (`buildLiveOrderbookPairKey`) : naviguer entre onglets ou changer de devise ne détruit plus aucun carnet déjà scanné ni son horodatage.
+  - Retour intelligent vers `Offres Live` via `resolveReturnToLiveBookSelection` : si la paire active a son propre carnet, elle s'affiche directement ; sinon, restaure le dernier carnet scanné (en priorité le même item dans une autre devise), conserve la quantité de l'item commun (`J'ai = 35 Preserved Cranium`), réoriente au besoin et affiche le bandeau informatif `Dernier carnet affiché (Chaos) · Alt+E chez Ange pour scanner Divine`.
+  - En cas de changement manuel vers une devise non scannée **depuis** `Offres Live`, reste sur la devise demandée pour permettre `Alt+E` et propose le bouton 1-clic **`Revenir au dernier carnet (Chaos · HH:MM:SS)`**.
+- **Tests & vérifications** :
+  - Nouveau fichier `apps/overlay/test/live-orderbook-cache.test.ts` (`2/2` : restauration `Chaos <-> Preserved Cranium` avec `qty = 35` conservée et `fallbackNotice` `Divine` + recherche exacte et réorientation inverse).
+  - `npm run build:core`, `npm run typecheck` (`tsconfig.pure.json` intact), `npm test` (`46/46` fichiers, `419/419` tests), `npm run build:overlay`, `cargo check` et `cargo test --lib` (`50/50` tests Rust, 0 warning) OK.

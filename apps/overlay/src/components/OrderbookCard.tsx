@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   analyzeLiveOrderbook,
+  evaluateLivePairCurrencyChoice,
   type ActualProceedsTier,
+  type CurrencyExchangeSnapshot,
   type CurrencyRatesSnapshot,
   type CurrencySearchEntry,
   type CurrencyTargetName,
@@ -36,13 +38,25 @@ export interface ConfirmStrategyPayload {
 interface OrderbookCardProps {
   orderbook: ParsedExchangeOrderbook;
   rates: CurrencyRatesSnapshot | null;
+  exchangeSnapshot?: CurrencyExchangeSnapshot | null | undefined;
   staticData?: TradeStaticCategory[];
   hourlySpreadPct?: number;
   ocrDebug?: CursorOcrPayload | null;
   optimizerContext?: OptimizerLiveOffersContext | null | undefined;
   orderbookUpdatedAt?: number | null | undefined;
+  /** When embedded inside CurrencyExchangePanel's Live Book tab, hide duplicated pair & qty controls */
+  embedded?: boolean;
+  /** Shared quantity override when `embedded` is true */
+  controlledQty?: number;
+  /** Shared quantity side override when `embedded` is true */
+  controlledQtySide?: OrderbookQtySide;
+  /** Switch to Routes tab keeping exact pair, qtySide and qty */
+  onSwitchToRoutes?: () => void;
+  /** Optional 1-click button label to return to the last scanned book when viewing an unscanned currency */
+  restoreLastBookLabel?: string | undefined;
+  onRestoreLastBook?: (() => void) | undefined;
   onChangePair: (want: ParsedOrderbookCurrency | undefined, have: ParsedOrderbookCurrency | undefined) => void;
-  onOpenRouter: (haveId: string, wantId: string, haveQty: number) => void;
+  onOpenRouter: (haveId: string, wantId: string, haveQty: number, qtySide?: OrderbookQtySide) => void;
   onInspectWant: (want: ParsedOrderbookCurrency) => void;
   onBackToOptimizer?: (() => void) | undefined;
   onValidateOptimizerProceeds?:
@@ -94,28 +108,60 @@ function strategyTierFromKind(kind: OrderbookStrategy['kind']): ActualProceedsTi
 function StrategyTile({
   strategy,
   wantShort,
+  instantHaveQty,
   showConfirm,
   onConfirm,
 }: {
   strategy: OrderbookStrategy;
   wantShort: string;
+  instantHaveQty?: number | undefined;
   showConfirm: boolean;
   onConfirm?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
-  const savedInt =
-    strategy.savingsHave >= 10
-      ? String(Math.round(strategy.savingsHave))
-      : strategy.savingsHave.toFixed(1).replace(/\.0$/, '');
+  const hasWantGain =
+    strategy.kind !== 'instant' &&
+    strategy.gainWantQty !== undefined &&
+    strategy.gainWantQty > 0 &&
+    strategy.gainWantPct !== undefined &&
+    strategy.gainWantPct > 0;
+  const savedHaveReal =
+    instantHaveQty !== undefined
+      ? Math.max(0, instantHaveQty - strategy.haveQty)
+      : strategy.savingsHave;
+  const hasRealHaveSavings =
+    strategy.kind !== 'instant' &&
+    !hasWantGain &&
+    savedHaveReal > 0 &&
+    (instantHaveQty === undefined || strategy.haveQty < instantHaveQty) &&
+    strategy.savingsPct > 0;
+  const savedDisplay =
+    savedHaveReal >= 10
+      ? String(Math.round(savedHaveReal))
+      : savedHaveReal.toFixed(1).replace(/\.0$/, '');
+  const gainDisplay =
+    strategy.gainWantQty !== undefined
+      ? strategy.gainWantQty >= 10
+        ? String(Math.round(strategy.gainWantQty))
+        : strategy.gainWantQty.toFixed(1).replace(/\.0$/, '')
+      : '0';
   const savingsText =
     strategy.kind === 'instant'
       ? t('obc.instantFillLabel')
-      : strategy.savingsPct > 0
-        ? t('obc.savingsCompact', {
-            saved: savedInt,
-            pct: Math.round(strategy.savingsPct),
+      : hasWantGain
+        ? t('obc.gainCompact', {
+            gain: gainDisplay,
+            unit: wantShort,
+            pct: Math.round(strategy.gainWantPct!),
           })
-        : '0%';
+        : hasRealHaveSavings
+          ? t('obc.savingsCompact', {
+              saved: savedDisplay,
+              pct: Math.round(strategy.savingsPct),
+            })
+          : strategy.savingsPct > 0
+            ? `-${Math.round(strategy.savingsPct)}%`
+            : '0%';
 
   return (
     <div
@@ -253,7 +299,9 @@ function DepthColumn({
                   {entry.rawRatio}
                   {entry.isWall && <span className="obc-wall-tag">{t('obc.wallTag')}</span>}
                 </span>
-                <span className="obc-book-stock mono">{formatStockInt(entry.stock)}</span>
+                <span className="obc-book-stock mono">
+                  {entry.stockUnknown || entry.stock <= 0 ? '—' : formatStockInt(entry.stock)}
+                </span>
               </div>
             );
           })}
@@ -266,11 +314,18 @@ function DepthColumn({
 export function OrderbookCard({
   orderbook,
   rates,
+  exchangeSnapshot,
   staticData,
   hourlySpreadPct,
   ocrDebug,
   optimizerContext,
   orderbookUpdatedAt,
+  embedded = false,
+  controlledQty,
+  controlledQtySide,
+  onSwitchToRoutes,
+  restoreLastBookLabel,
+  onRestoreLastBook,
   onChangePair,
   onOpenRouter,
   onInspectWant,
@@ -286,10 +341,12 @@ export function OrderbookCard({
     orderbook.haveCurrency,
   );
   const [editingSide, setEditingSide] = useState<'want' | 'have' | null>(null);
-  const [qtySide, setQtySide] = useState<OrderbookQtySide>(optimizerContext?.qtySide ?? 'want');
-  const [qtyInput, setQtyInput] = useState(() =>
+  const [localQtySide, setLocalQtySide] = useState<OrderbookQtySide>(optimizerContext?.qtySide ?? 'want');
+  const [localQtyInput, setLocalQtyInput] = useState(() =>
     optimizerContext ? String(Math.max(1, Math.round(optimizerContext.qty))) : String(defaultWantQty(orderbook)),
   );
+  const qtySide: OrderbookQtySide = embedded && controlledQtySide ? controlledQtySide : localQtySide;
+  const setQtySide = (next: OrderbookQtySide) => setLocalQtySide(next);
   const [receivedInput, setReceivedInput] = useState(() =>
     optimizerContext ? String(Math.max(0, optimizerContext.plannedReceive)) : '',
   );
@@ -320,21 +377,23 @@ export function OrderbookCard({
     setHaveCurrency(orderbook.haveCurrency);
     setEditingSide(null);
     setShowOcrDebug(false);
-    if (!optimizerContext) {
-      setQtySide('want');
-      setQtyInput(String(defaultWantQty(orderbook)));
+    if (!embedded && !optimizerContext) {
+      setLocalQtySide('want');
+      setLocalQtyInput(String(defaultWantQty(orderbook)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderbook]);
+  }, [orderbook, embedded]);
 
   useEffect(() => {
     if (optimizerContext) {
-      setQtySide(optimizerContext.qtySide);
-      setQtyInput(String(Math.max(1, Math.round(optimizerContext.qty))));
+      if (!embedded) {
+        setLocalQtySide(optimizerContext.qtySide);
+        setLocalQtyInput(String(Math.max(1, Math.round(optimizerContext.qty))));
+      }
       setReceivedInput(String(Math.max(0, optimizerContext.plannedReceive)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [optCtxSig]);
+  }, [optCtxSig, embedded]);
 
   const effectiveOrderbook = useMemo<ParsedExchangeOrderbook>(() => {
     const next: ParsedExchangeOrderbook = { ...orderbook };
@@ -352,10 +411,13 @@ export function OrderbookCard({
   }, [haveCurrency, orderbook, wantCurrency]);
 
   const parsedWantQty = useMemo(() => {
-    const cleaned = qtyInput.replace(/[^\d]/g, '');
+    if (embedded && controlledQty !== undefined && Number.isFinite(controlledQty) && controlledQty > 0) {
+      return Math.max(1, Math.round(controlledQty));
+    }
+    const cleaned = localQtyInput.replace(/[^\d]/g, '');
     const n = Number.parseInt(cleaned, 10);
     return Number.isFinite(n) && n > 0 ? n : 1;
-  }, [qtyInput]);
+  }, [controlledQty, embedded, localQtyInput]);
 
   const wantUnitExalted = useMemo(() => {
     if (!rates || !wantCurrency) return undefined;
@@ -435,8 +497,10 @@ export function OrderbookCard({
             : 'obc-spread-neutral';
 
   const shortVerdict =
-    analysis.spreadPct === null
-      ? t('obc.verdictPartial')
+    analysis.noAvailableStock && analysis.orderbook.competing.length > 0
+      ? t('obc.verdictNoStock')
+      : analysis.spreadPct === null
+        ? t('obc.verdictPartial')
       : analysis.verdictTone === 'long'
         ? analysis.longTermAnchor && analysis.longTermQueueAheadStock !== undefined
           ? t('obc.verdictLongQueue', {
@@ -452,10 +516,119 @@ export function OrderbookCard({
             ? t('obc.verdictWorthwhile')
             : t('obc.verdictStrong');
 
-  const instantStrat = analysis.strategies[0];
+  const liveCurrencyChoice = useMemo(() => {
+    if (!rates || !wantCurrency || !haveCurrency) {
+      return null;
+    }
+    return evaluateLivePairCurrencyChoice({
+      wantName: wantCurrency.name,
+      haveName: haveCurrency.name,
+      qty: parsedWantQty,
+      qtySide,
+      rates,
+      ...(exchangeSnapshot ? { exchangeSnapshot } : {}),
+      ...(staticData ? { staticData } : {}),
+      locale,
+    });
+  }, [exchangeSnapshot, haveCurrency, locale, parsedWantQty, qtySide, rates, staticData, wantCurrency]);
+
+  const shortPivotLabel = (curr: string): string =>
+    curr === 'chaos' ? 'Chaos' : curr === 'divine' ? 'Divine' : 'Exalt';
+
+  const currencyChoiceBadge = useMemo(() => {
+    if (!liveCurrencyChoice) return null;
+    if (!liveCurrencyChoice.isCurrentBest && !liveCurrencyChoice.isMeaningfullyBetter) {
+      return null;
+    }
+    const currLabel = shortPivotLabel(liveCurrencyChoice.bestCurrency);
+    const details = liveCurrencyChoice.options
+      .map((o) => {
+        const name = shortPivotLabel(o.currency);
+        if (!o.stackReachable && o.minUnitsForOne) {
+          return `${name}: Min. ${o.minUnitsForOne} u`;
+        }
+        const pct = o.diffVsCurrentPct;
+        const pctStr =
+          Math.abs(pct) < 0.1
+            ? '0%'
+            : `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
+        return `${name}: ${pctStr} (${formatGoldCompact(o.goldForStack)})`;
+      })
+      .join(' · ');
+    const upside = liveCurrencyChoice.unreachableUpside;
+    const upsideStr = upside
+      ? t('obc.currencyUpsideSuffix', {
+          curr: shortPivotLabel(upside.currency),
+          pct: upside.rateDiffPct.toFixed(1),
+          min: upside.minUnitsForOne,
+        })
+      : '';
+    const title = t('obc.currencyOptTitle', { details: `${details}${upsideStr}` });
+
+    if (liveCurrencyChoice.isCurrentBest) {
+      return {
+        text: t('obc.currencyBest', { curr: currLabel }),
+        tone: 'obc-curr-badge-ok',
+        title,
+      };
+    }
+    if (liveCurrencyChoice.mode === 'gold-fallback') {
+      return {
+        text: t('obc.currencyBetterGold', {
+          curr: currLabel,
+          gold: formatGoldCompact(liveCurrencyChoice.goldSavedVsCurrent),
+        }),
+        tone: 'obc-curr-badge-warn',
+        title,
+      };
+    }
+    if (liveCurrencyChoice.direction === 'buy') {
+      return {
+        text: t('obc.currencyBetterBuy', {
+          curr: currLabel,
+          pct: liveCurrencyChoice.diffPct.toFixed(0),
+        }),
+        tone: 'obc-curr-badge-warn',
+        title,
+      };
+    }
+    if (liveCurrencyChoice.roundingGapAlert) {
+      const directSigned =
+        liveCurrencyChoice.directOrderDiffPct >= 0
+          ? `+${Math.round(liveCurrencyChoice.directOrderDiffPct)}`
+          : `${Math.round(liveCurrencyChoice.directOrderDiffPct)}`;
+      return {
+        text: t('obc.currencyBetterSellRounding', {
+          curr: currLabel,
+          direct: directSigned,
+          pct: Math.abs(liveCurrencyChoice.diffPct).toFixed(0),
+        }),
+        tone: 'obc-curr-badge-warn',
+        title,
+      };
+    }
+    return {
+      text: t('obc.currencyBetterSell', {
+        curr: currLabel,
+        pct: Math.abs(liveCurrencyChoice.diffPct).toFixed(0),
+      }),
+      tone: 'obc-curr-badge-warn',
+      title,
+    };
+  }, [liveCurrencyChoice, t]);
+
   const canOpenRouter = Boolean(wantCurrency && haveCurrency);
   const isEmptyAwaitingScan =
     analysis.orderbook.available.length === 0 && analysis.orderbook.competing.length === 0;
+  const triggerSwitchToRoutes = () => {
+    if (onSwitchToRoutes) {
+      onSwitchToRoutes();
+      return;
+    }
+    if (wantCurrency && haveCurrency) {
+      onOpenRouter(haveCurrency.id, wantCurrency.id, parsedWantQty, qtySide);
+    }
+  };
   const isPartialBook =
     analysis.orderbook.available.length === 0 ||
     analysis.orderbook.competing.length === 0 ||
@@ -571,229 +744,288 @@ export function OrderbookCard({
         </div>
       )}
 
-      <div className="obc-pair-bar">
-        <div className="obc-pair-side">
-          <span className="obc-side-label">{t('obc.iWant')}</span>
-          <button
-            type="button"
-            className={`obc-side-btn ${!wantCurrency ? 'obc-side-missing' : ''}`}
-            onClick={() => setEditingSide((prev) => (prev === 'want' ? null : 'want'))}
-            title={wantCurrency?.name ?? t('obc.wantTitle')}
-          >
-            {wantCurrency ? (
-              <>
-                <CurrencyIcon currency={wantCurrency.id} staticData={staticData} size={18} reserveSlot />
-                <span className="obc-side-name">{wantCurrency.name}</span>
-              </>
-            ) : (
-              <span className="obc-side-placeholder">{t('obc.choose')}</span>
-            )}
-          </button>
-        </div>
-
-        <div className="obc-pair-arrow" aria-hidden="true">
-          <SwapIcon size={12} />
-        </div>
-
-        <div className="obc-pair-side">
-          <span className="obc-side-label">{t('obc.iHave')}</span>
-          <button
-            type="button"
-            className={`obc-side-btn ${!haveCurrency ? 'obc-side-missing' : ''}`}
-            onClick={() => setEditingSide((prev) => (prev === 'have' ? null : 'have'))}
-            title={haveCurrency?.name ?? t('obc.haveTitle')}
-          >
-            {haveCurrency ? (
-              <>
-                <CurrencyIcon currency={haveCurrency.id} staticData={staticData} size={18} reserveSlot />
-                <span className="obc-side-name">{haveCurrency.name}</span>
-              </>
-            ) : (
-              <span className="obc-side-placeholder">{t('obc.choose')}</span>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {editingSide && rates && (
-        <div className="obc-picker-wrap">
-          <CurrencyQuickSearch
-            rates={rates}
-            staticData={staticData}
-            placeholder={
-              editingSide === 'want'
-                ? t('obc.pickWantPlaceholder')
-                : t('obc.pickHavePlaceholder')
-            }
-            onSelect={(entry) => handleSelectSideCurrency(editingSide, entry)}
-          />
-        </div>
-      )}
-
-      <div className="obc-verdict-row">
-        <span className={`obc-spread-badge mono ${spreadBadgeClass}`}>
-          {analysis.spreadPct !== null
-            ? analysis.verdictTone === 'long' && analysis.wallSpreadPct !== undefined
-              ? t('obc.gapWallBadge', {
-                  spread: analysis.spreadPct.toFixed(1),
-                  wallSpread: analysis.wallSpreadPct.toFixed(1),
-                })
-              : t('obc.gapBadge', { spread: analysis.spreadPct.toFixed(1) })
-            : t('obc.partialBadge')}
-        </span>
-        <span className="obc-verdict-text">
-          {isEmptyAwaitingScan ? t('obc.awaitingScanHint') : shortVerdict}
-        </span>
-        {hourlySpreadPct !== undefined && !isEmptyAwaitingScan && (
-          <span
-            className="obc-hourly-ref mono"
-            title={analysis.hourlySpreadInflatedNote}
-          >
-            {t('obc.hourlyRef', { pct: hourlySpreadPct.toFixed(1) })}
-          </span>
-        )}
-        {updatedTimeStr && (
-          <span className="obc-updated-pill mono">{updatedTimeStr}</span>
-        )}
-      </div>
-
-      <div className="obc-qty-bar">
-        <div className="obc-qty-side-toggle" role="group">
-          <button
-            type="button"
-            className={`obc-side-chip ${qtySide === 'have' ? 'obc-side-chip-active' : ''}`}
-            onClick={() => setQtySide('have')}
-          >
-            {t('obc.qtySideHave')}
-          </button>
-          <button
-            type="button"
-            className={`obc-side-chip ${qtySide === 'want' ? 'obc-side-chip-active' : ''}`}
-            onClick={() => setQtySide('want')}
-          >
-            {t('obc.qtySideWant')}
-          </button>
-        </div>
-        <input
-          id="obc-want-qty"
-          type="text"
-          inputMode="numeric"
-          className="obc-qty-input mono"
-          aria-label={qtySide === 'have' ? t('obc.haveQtyLabel') : t('obc.wantQtyLabel')}
-          value={qtyInput}
-          onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => setQtyInput(e.target.value)}
-        />
-        <div className="obc-qty-presets">
-          {qtyPresets.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              className={`obc-qty-chip mono ${parsedWantQty === preset ? 'obc-qty-chip-active' : ''}`}
-              onClick={() => setQtyInput(String(preset))}
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="obc-strat-grid">
-        {analysis.strategies.map((strat) => (
-          <StrategyTile
-            key={strat.kind}
-            strategy={strat}
-            wantShort={wantShortLabel}
-            showConfirm={Boolean(optimizerContext && onConfirmStrategy)}
-            onConfirm={
-              optimizerContext && onConfirmStrategy && strat.available
-                ? () =>
-                    onConfirmStrategy({
-                      rowKey: optimizerContext.rowKey,
-                      block: optimizerContext.block,
-                      actualSoldQty: strat.haveQty,
-                      actualReceivedQty: strat.wantQty,
-                      receivedCurrency: wantCurrency?.name ?? optimizerContext.wantName,
-                      paidCurrency: haveCurrency?.name ?? optimizerContext.haveName,
-                      targetCurrency: optimizerContext.targetCurrencyName,
-                      goldSpent: strat.estimatedGold,
-                      selectedTier: strategyTierFromKind(strat.kind),
-                      timestamp: Date.now(),
-                    })
-                : undefined
-            }
-          />
-        ))}
-      </div>
-
-      <div className="obc-book-grid">
-        <DepthColumn title={t('obc.colAvailable')} side="ask" entries={analysis.orderbook.available} />
-        <DepthColumn title={t('obc.colCompeting')} side="bid" entries={analysis.orderbook.competing} />
-      </div>
-
-      {isPartialBook && ocrDebug && (
-        <div className="obc-debug-wrap">
-          <div className="obc-debug-bar">
-            <button
-              type="button"
-              className="obc-debug-toggle"
-              onClick={() => setShowOcrDebug((v) => !v)}
-              aria-expanded={showOcrDebug}
-            >
-              {showOcrDebug
-                ? t('obc.hideOcrDebug')
-                : t('obc.showOcrDebug', { count: ocrDebug.lines.length })}
-            </button>
-            {showOcrDebug && (
+      {!embedded && (
+        <>
+          <div className="obc-pair-bar">
+            <div className="obc-pair-side">
+              <span className="obc-side-label">{t('obc.iWant')}</span>
               <button
                 type="button"
-                className="obc-debug-copy"
-                onClick={() => {
-                  void copyTextToClipboard(formattedOcrDebugText);
-                  setCopiedOcrFlash(true);
-                  window.setTimeout(() => setCopiedOcrFlash(false), 1200);
-                }}
-                title={t('obc.copyOcrTitle')}
+                className={`obc-side-btn ${!wantCurrency ? 'obc-side-missing' : ''}`}
+                onClick={() => setEditingSide((prev) => (prev === 'want' ? null : 'want'))}
+                title={wantCurrency?.name ?? t('obc.wantTitle')}
               >
-                {copiedOcrFlash ? <CheckIcon size={10} /> : <CopyIcon size={10} />}
-                <span>{copiedOcrFlash ? t('common.copied') : t('common.copy')}</span>
+                {wantCurrency ? (
+                  <>
+                    <CurrencyIcon currency={wantCurrency.id} staticData={staticData} size={18} reserveSlot />
+                    <span className="obc-side-name">{wantCurrency.name}</span>
+                  </>
+                ) : (
+                  <span className="obc-side-placeholder">{t('obc.choose')}</span>
+                )}
+              </button>
+            </div>
+
+            <div className="obc-pair-arrow" aria-hidden="true">
+              <SwapIcon size={12} />
+            </div>
+
+            <div className="obc-pair-side">
+              <span className="obc-side-label">{t('obc.iHave')}</span>
+              <button
+                type="button"
+                className={`obc-side-btn ${!haveCurrency ? 'obc-side-missing' : ''}`}
+                onClick={() => setEditingSide((prev) => (prev === 'have' ? null : 'have'))}
+                title={haveCurrency?.name ?? t('obc.haveTitle')}
+              >
+                {haveCurrency ? (
+                  <>
+                    <CurrencyIcon currency={haveCurrency.id} staticData={staticData} size={18} reserveSlot />
+                    <span className="obc-side-name">{haveCurrency.name}</span>
+                  </>
+                ) : (
+                  <span className="obc-side-placeholder">{t('obc.choose')}</span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {editingSide && rates && (
+            <div className="obc-picker-wrap">
+              <CurrencyQuickSearch
+                rates={rates}
+                staticData={staticData}
+                placeholder={
+                  editingSide === 'want'
+                    ? t('obc.pickWantPlaceholder')
+                    : t('obc.pickHavePlaceholder')
+                }
+                onSelect={(entry) => handleSelectSideCurrency(editingSide, entry)}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {isEmptyAwaitingScan && embedded ? (
+        <div className="obc-empty-state">
+          <div className="obc-empty-hint">{t('obc.awaitingScanHint')}</div>
+          <div className="obc-empty-actions">
+            {restoreLastBookLabel && onRestoreLastBook && (
+              <button
+                type="button"
+                className="obc-restore-last-btn"
+                onClick={onRestoreLastBook}
+              >
+                <ChevronLeftIcon size={11} />
+                <span>{restoreLastBookLabel}</span>
+              </button>
+            )}
+            {currencyChoiceBadge && (
+              <button
+                type="button"
+                className={`obc-curr-badge ${currencyChoiceBadge.tone}`}
+                title={currencyChoiceBadge.title}
+                onClick={triggerSwitchToRoutes}
+              >
+                {currencyChoiceBadge.text}
+              </button>
+            )}
+            <button
+              type="button"
+              className="obc-action-btn obc-action-primary obc-empty-routes-btn"
+              disabled={!canOpenRouter}
+              onClick={triggerSwitchToRoutes}
+            >
+              <SwapIcon size={12} />
+              <span>{t('obc.emptyGoToRoutes')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="obc-verdict-row">
+            <span className={`obc-spread-badge mono ${spreadBadgeClass}`}>
+              {analysis.noAvailableStock && analysis.orderbook.competing.length > 0
+                ? t('obc.noStockBadge')
+                : analysis.spreadPct !== null
+                  ? analysis.verdictTone === 'long' && analysis.wallSpreadPct !== undefined
+                    ? t('obc.gapWallBadge', {
+                        spread: analysis.spreadPct.toFixed(1),
+                        wallSpread: analysis.wallSpreadPct.toFixed(1),
+                      })
+                    : t('obc.gapBadge', { spread: analysis.spreadPct.toFixed(1) })
+                  : t('obc.partialBadge')}
+            </span>
+            <span className="obc-verdict-text">
+              {isEmptyAwaitingScan ? t('obc.awaitingScanHint') : shortVerdict}
+            </span>
+            {currencyChoiceBadge && !isEmptyAwaitingScan && (
+              <button
+                type="button"
+                className={`obc-curr-badge ${currencyChoiceBadge.tone}`}
+                title={currencyChoiceBadge.title}
+                onClick={triggerSwitchToRoutes}
+              >
+                {currencyChoiceBadge.text}
+              </button>
+            )}
+            {hourlySpreadPct !== undefined && !isEmptyAwaitingScan && (
+              <span
+                className="obc-hourly-ref mono"
+                title={analysis.hourlySpreadInflatedNote}
+              >
+                {t('obc.hourlyRef', { pct: hourlySpreadPct.toFixed(1) })}
+              </span>
+            )}
+            {updatedTimeStr && (
+              <span className="obc-updated-pill mono">{updatedTimeStr}</span>
+            )}
+          </div>
+
+          {!embedded && (
+            <div className="obc-qty-bar">
+              <div className="obc-qty-side-toggle" role="group">
+                <button
+                  type="button"
+                  className={`obc-side-chip ${qtySide === 'have' ? 'obc-side-chip-active' : ''}`}
+                  onClick={() => setQtySide('have')}
+                >
+                  {t('obc.qtySideHave')}
+                </button>
+                <button
+                  type="button"
+                  className={`obc-side-chip ${qtySide === 'want' ? 'obc-side-chip-active' : ''}`}
+                  onClick={() => setQtySide('want')}
+                >
+                  {t('obc.qtySideWant')}
+                </button>
+              </div>
+              <input
+                id="obc-want-qty"
+                type="text"
+                inputMode="numeric"
+                className="obc-qty-input mono"
+                aria-label={qtySide === 'have' ? t('obc.haveQtyLabel') : t('obc.wantQtyLabel')}
+                value={localQtyInput}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setLocalQtyInput(e.target.value)}
+              />
+              <div className="obc-qty-presets">
+                {qtyPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`obc-qty-chip mono ${parsedWantQty === preset ? 'obc-qty-chip-active' : ''}`}
+                    onClick={() => setLocalQtyInput(String(preset))}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="obc-strat-grid">
+            {analysis.strategies.map((strat) => {
+              const instantHaveQty = analysis.strategies[0]?.available
+                ? analysis.strategies[0].haveQty
+                : undefined;
+              return (
+              <StrategyTile
+                key={strat.kind}
+                strategy={strat}
+                wantShort={wantShortLabel}
+                instantHaveQty={instantHaveQty}
+                showConfirm={Boolean(optimizerContext && onConfirmStrategy)}
+                onConfirm={
+                  optimizerContext && onConfirmStrategy && strat.available
+                    ? () =>
+                        onConfirmStrategy({
+                          rowKey: optimizerContext.rowKey,
+                          block: optimizerContext.block,
+                          actualSoldQty: strat.haveQty,
+                          actualReceivedQty: strat.wantQty,
+                          receivedCurrency: wantCurrency?.name ?? optimizerContext.wantName,
+                          paidCurrency: haveCurrency?.name ?? optimizerContext.haveName,
+                          targetCurrency: optimizerContext.targetCurrencyName,
+                          goldSpent: strat.estimatedGold,
+                          selectedTier: strategyTierFromKind(strat.kind),
+                          timestamp: Date.now(),
+                        })
+                    : undefined
+                }
+              />
+              );
+            })}
+          </div>
+
+          <div className="obc-book-grid">
+            <DepthColumn title={t('obc.colAvailable')} side="ask" entries={analysis.orderbook.available} />
+            <DepthColumn title={t('obc.colCompeting')} side="bid" entries={analysis.orderbook.competing} />
+          </div>
+
+          {isPartialBook && ocrDebug && (
+            <div className="obc-debug-wrap">
+              <div className="obc-debug-bar">
+                <button
+                  type="button"
+                  className="obc-debug-toggle"
+                  onClick={() => setShowOcrDebug((v) => !v)}
+                  aria-expanded={showOcrDebug}
+                >
+                  {showOcrDebug
+                    ? t('obc.hideOcrDebug')
+                    : t('obc.showOcrDebug', { count: ocrDebug.lines.length })}
+                </button>
+                {showOcrDebug && (
+                  <button
+                    type="button"
+                    className="obc-debug-copy"
+                    onClick={() => {
+                      void copyTextToClipboard(formattedOcrDebugText);
+                      setCopiedOcrFlash(true);
+                      window.setTimeout(() => setCopiedOcrFlash(false), 1200);
+                    }}
+                    title={t('obc.copyOcrTitle')}
+                  >
+                    {copiedOcrFlash ? <CheckIcon size={10} /> : <CopyIcon size={10} />}
+                    <span>{copiedOcrFlash ? t('common.copied') : t('common.copy')}</span>
+                  </button>
+                )}
+              </div>
+              {showOcrDebug && (
+                <pre className="obc-debug-box mono">
+                  {formattedOcrDebugText || t('common.empty')}
+                </pre>
+              )}
+            </div>
+          )}
+
+          <div className="obc-footer-actions">
+            <button
+              type="button"
+              className="obc-action-btn obc-action-primary"
+              disabled={!canOpenRouter}
+              title={canOpenRouter ? t('obc.compareInTradesTitle') : t('obc.selectBothTitle')}
+              onClick={triggerSwitchToRoutes}
+            >
+              <SwapIcon size={12} />
+              <span>{t('obc.compareInTrades')}</span>
+            </button>
+            {wantCurrency && (
+              <button
+                type="button"
+                className="obc-action-btn"
+                onClick={() => onInspectWant(wantCurrency)}
+                title={t('obc.openCardTitle', { name: wantCurrency.name })}
+              >
+                {t('obc.openCardBtn', { name: wantShortLabel })}
               </button>
             )}
           </div>
-          {showOcrDebug && (
-            <pre className="obc-debug-box mono">
-              {formattedOcrDebugText || t('common.empty')}
-            </pre>
-          )}
-        </div>
+        </>
       )}
-
-      <div className="obc-footer-actions">
-        <button
-          type="button"
-          className="obc-action-btn obc-action-primary"
-          disabled={!canOpenRouter}
-          title={canOpenRouter ? t('obc.compareInTradesTitle') : t('obc.selectBothTitle')}
-          onClick={() => {
-            if (!wantCurrency || !haveCurrency) return;
-            const qty = instantStrat?.available && instantStrat.haveQty > 0 ? instantStrat.haveQty : parsedWantQty;
-            onOpenRouter(haveCurrency.id, wantCurrency.id, qty);
-          }}
-        >
-          <SwapIcon size={12} />
-          <span>{t('obc.compareInTrades')}</span>
-        </button>
-        {wantCurrency && (
-          <button
-            type="button"
-            className="obc-action-btn"
-            onClick={() => onInspectWant(wantCurrency)}
-            title={t('obc.openCardTitle', { name: wantCurrency.name })}
-          >
-            {t('obc.openCardBtn', { name: wantShortLabel })}
-          </button>
-        )}
-      </div>
     </section>
   );
 }

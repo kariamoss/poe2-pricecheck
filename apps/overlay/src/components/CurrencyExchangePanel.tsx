@@ -1,23 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  computeCleanExchangeOrder,
+  activateOppositeQtySide,
+  analyzeLiveOrderbook,
+  buildReadyOrder,
+  evaluateLivePairCurrencyChoice,
   findBestExchangeRoutes,
   rankSpreadOpportunities,
   rankStoreOfValue,
+  reorientOrderbook,
+  resolvePivotReferenceSide,
+  resolveSmartDefaultPairState,
   searchExchangeCatalog,
+  swapExchangePair,
   type CurrencyExchangeSnapshot,
   type CurrencyRatesSnapshot,
   type CurrencySearchEntry,
+  type CurrencyTargetName,
   type ExchangeBudgetFilter,
+  type ExchangeQtySide,
+  type ParsedExchangeOrderbook,
+  type ParsedOrderbookCurrency,
   type TradeStaticCategory,
 } from '@poe2-pricecheck/core';
 import { useI18n, type TranslationKey } from '../i18n/index.js';
 import { formatGoldCompact } from './CurrencyCard.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { ChevronLeftIcon, SwapIcon, WarningIcon } from './Icons.js';
+import {
+  OrderbookCard,
+  type ConfirmStrategyPayload,
+} from './OrderbookCard.js';
+import type { OptimizerLiveOffersContext } from './CurrencyOptimizerTab.js';
+import type { CursorOcrPayload } from '../adapters/tauri-win32.js';
 import type { ObservedLiveSpread } from '../services/pricecheck-service.js';
+import {
+  findFallbackLiveOrderbook,
+  findLiveOrderbookForPair,
+  resolveReturnToLiveBookSelection,
+  storeLiveOrderbookInCache,
+  type LiveBookFallbackNotice,
+  type LiveOrderbooksByPair,
+} from '../utils/live-orderbook-cache.js';
 
-export type ExchangePanelTab = 'router' | 'reserves' | 'spreads';
+export type ExchangePanelTab = 'live' | 'router' | 'reserves' | 'spreads';
+
+const FRESH_LIVE_BOOK_TTL_MS = 3 * 60 * 1000;
 
 interface CurrencyExchangePanelProps {
   rates: CurrencyRatesSnapshot | null;
@@ -27,8 +54,18 @@ interface CurrencyExchangePanelProps {
   initialHaveId?: string;
   initialWantId?: string;
   initialAmount?: number;
+  initialQtySide?: ExchangeQtySide;
   /** Opportunistic live orderbook spreads observed during this session (TTL 3 min) */
   liveSpreads?: readonly ObservedLiveSpread[];
+  /** Live scanned orderbook from Ange (matched against active pair) */
+  liveOrderbook?: ParsedExchangeOrderbook | null | undefined;
+  /** Per-pair cache of scanned live orderbooks so switching tabs/currencies never loses scans */
+  liveOrderbooksByPair?: LiveOrderbooksByPair | undefined;
+  liveOrderbookUpdatedAt?: number | null | undefined;
+  liveOrderbookOcrDebug?: CursorOcrPayload | null | undefined;
+  liveOrderbookHourlySpreadPct?: number | undefined;
+  /** Optional Optimizer context preserved when opening Live Book */
+  optimizerContext?: OptimizerLiveOffersContext | null | undefined;
   /** True when opened from a CurrencyCard or Optimizer so we display the return button */
   cameFromCard?: boolean;
   /** Optional custom label for the return button (defaults to Card) */
@@ -36,6 +73,31 @@ interface CurrencyExchangePanelProps {
   /** Optional custom tooltip for the return button */
   backButtonTitle?: string | undefined;
   onTabChange?: (tab: ExchangePanelTab) => void;
+  onPairStateChange?: (next: {
+    wantId: string;
+    haveId: string;
+    qty: number;
+    qtySide: ExchangeQtySide;
+  }) => void;
+  onChangeLiveOrderbookPair?: (
+    want: ParsedOrderbookCurrency | undefined,
+    have: ParsedOrderbookCurrency | undefined,
+  ) => void;
+  onBackToOptimizer?: (() => void) | undefined;
+  onValidateOptimizerProceeds?:
+    | ((
+        rowKey: string,
+        currency: CurrencyTargetName,
+        amount: number,
+        meta?: {
+          block: 1 | 2;
+          actualSoldQty: number;
+          paidCurrency: string;
+          receivedCurrency: string;
+        },
+      ) => void)
+    | undefined;
+  onConfirmStrategy?: ((payload: ConfirmStrategyPayload) => void) | undefined;
   onInspectCurrency: (id: string, name: string, category: string) => void;
   onBackToCard?: () => void;
 }
@@ -95,21 +157,6 @@ function formatSpreadRange(low: number, high: number, quoteShort: 'ex' | 'chaos'
   }
   // Natural inverted ratio: higher quote-per-base means fewer base units per 1 quote
   return `${formatShortRatioBound(high)} -> ${formatShortRatioBound(low)} : 1 ${quoteShort}`;
-}
-
-function smartDefaultQty(itemId: string, rates: CurrencyRatesSnapshot): number {
-  const unitEx =
-    itemId === 'exalted'
-      ? 1
-      : itemId === 'chaos'
-        ? rates.chaosInExalted
-        : itemId === 'divine'
-          ? rates.divineInExalted
-          : rates.exchangeCatalog?.[itemId]?.valueInExalted ?? rates.ratesInExalted[itemId] ?? 1;
-  const divInEx = rates.divineInExalted > 0 ? rates.divineInExalted : 150;
-  if (unitEx >= divInEx) return 1;
-  if (unitEx >= 10) return 10;
-  return 100;
 }
 
 function MiniSparkSvg({ series, delta }: { series: number[]; delta: number | null }) {
@@ -196,12 +243,24 @@ function CurrencyAutocomplete({
   rates,
   staticData,
   onSelect,
+  qtyValue,
+  qtyActive,
+  qtyFlash,
+  qtyAriaLabel,
+  onQtyFocus,
+  onQtyChange,
 }: {
   label: string;
   valueId: string;
   rates: CurrencyRatesSnapshot;
   staticData?: TradeStaticCategory[] | undefined;
   onSelect: (id: string) => void;
+  qtyValue?: string;
+  qtyActive?: boolean;
+  qtyFlash?: boolean;
+  qtyAriaLabel?: string;
+  onQtyFocus?: () => void;
+  onQtyChange?: (raw: string) => void;
 }) {
   const displayName = resolveDisplayName(valueId, rates);
 
@@ -211,6 +270,7 @@ function CurrencyAutocomplete({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
+  const selectAllOnMouseUpRef = useRef(false);
 
   const clearBlurTimer = () => {
     if (blurTimerRef.current !== null) {
@@ -282,7 +342,7 @@ function CurrencyAutocomplete({
   return (
     <div className="cep-picker" ref={containerRef}>
       <span className="cep-picker-label">{label}</span>
-      <div className="cep-picker-box">
+      <div className={`cep-picker-box ${qtyActive ? 'cep-picker-box-active' : ''}`}>
         {isExactCurrent && (
           <CurrencyIcon currency={valueId} staticData={staticData} size={18} reserveSlot />
         )}
@@ -351,6 +411,40 @@ function CurrencyAutocomplete({
           aria-label={label}
           aria-expanded={open}
         />
+        {qtyValue !== undefined && onQtyChange && (
+          <div className={`cep-inline-qty-wrap ${qtyActive ? 'cep-inline-qty-wrap-active' : 'cep-inline-qty-wrap-est'} ${qtyFlash ? 'cep-inline-qty-flash' : ''}`}>
+            {!qtyActive && (
+              <span className="cep-inline-eq mono" aria-hidden="true">=</span>
+            )}
+            <input
+              type="text"
+              inputMode="decimal"
+              className={`cep-inline-qty mono ${qtyActive ? 'cep-inline-qty-active' : 'cep-inline-qty-est'}`}
+              value={qtyValue}
+              aria-label={qtyAriaLabel ?? label}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                if (!qtyActive) {
+                  // Remember this click triggered a focus switch so onMouseUp preserves select-all
+                  selectAllOnMouseUpRef.current = true;
+                }
+              }}
+              onFocus={(e) => {
+                onQtyFocus?.();
+                const el = e.currentTarget;
+                requestAnimationFrame(() => el.select());
+              }}
+              onMouseUp={(e) => {
+                if (selectAllOnMouseUpRef.current) {
+                  selectAllOnMouseUpRef.current = false;
+                  e.preventDefault();
+                  e.currentTarget.select();
+                }
+              }}
+              onChange={(e) => onQtyChange(e.target.value)}
+            />
+          </div>
+        )}
       </div>
       {open && matches.length > 0 && (
         <div className="cep-picker-dropdown" role="listbox" ref={listRef}>
@@ -379,6 +473,110 @@ function CurrencyAutocomplete({
   );
 }
 
+function resolveItemCategory(id: string, rates: CurrencyRatesSnapshot): string {
+  return rates.exchangeCatalog?.[id]?.category ?? 'Currency';
+}
+
+function buildCurrencyPresets(
+  qtySide: ExchangeQtySide,
+  haveId: string,
+  wantId: string,
+  rates: CurrencyRatesSnapshot,
+  optimizerQty?: number,
+): number[] {
+  const haveEx =
+    haveId === 'exalted'
+      ? 1
+      : haveId === 'chaos'
+        ? rates.chaosInExalted
+        : haveId === 'divine'
+          ? rates.divineInExalted
+          : rates.exchangeCatalog?.[haveId]?.valueInExalted ?? rates.ratesInExalted[haveId] ?? 1;
+  const wantEx =
+    wantId === 'exalted'
+      ? 1
+      : wantId === 'chaos'
+        ? rates.chaosInExalted
+        : wantId === 'divine'
+          ? rates.divineInExalted
+          : rates.exchangeCatalog?.[wantId]?.valueInExalted ?? rates.ratesInExalted[wantId] ?? 1;
+  const ratio = haveEx > 0 ? wantEx / haveEx : 1;
+
+  let base: number[];
+  if (qtySide === 'want' && ratio > 5) {
+    base = [1, 2, 5, 10];
+  } else if (qtySide === 'have' && ratio > 5) {
+    base = [100, 500, 1000, 5000];
+  } else {
+    base = [1, 10, 50, 100];
+  }
+
+  if (optimizerQty && optimizerQty > 0) {
+    const q = Math.round(optimizerQty);
+    if (!base.includes(q)) {
+      return [q, ...base.slice(0, 3)];
+    }
+  }
+  return base;
+}
+
+function formatSmartOrderQty(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  return Math.round(val)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+function resolveMatchingOrderbook(
+  rawBook: ParsedExchangeOrderbook | null | undefined,
+  wantId: string,
+  haveId: string,
+  rates: CurrencyRatesSnapshot,
+): { book: ParsedExchangeOrderbook; hasLevels: boolean } {
+  const wNorm = wantId.trim().toLowerCase();
+  const hNorm = haveId.trim().toLowerCase();
+  if (rawBook && rawBook.wantCurrency && rawBook.haveCurrency) {
+    const bw = rawBook.wantCurrency.id.trim().toLowerCase();
+    const bh = rawBook.haveCurrency.id.trim().toLowerCase();
+    const hasLevels = rawBook.available.length > 0 || rawBook.competing.length > 0;
+    if (bw === wNorm && bh === hNorm) {
+      return { book: rawBook, hasLevels };
+    }
+    if (bw === hNorm && bh === wNorm) {
+      return { book: reorientOrderbook(rawBook), hasLevels };
+    }
+  }
+
+  // Fallback empty seeded book matching the shared pair state
+  const wantName = resolveDisplayName(wantId, rates);
+  const haveName = resolveDisplayName(haveId, rates);
+  return {
+    hasLevels: false,
+    book: {
+      wantCurrency: {
+        id: wantId,
+        name: wantName,
+        category: resolveItemCategory(wantId, rates),
+        confidence: 1,
+        matchedLine: wantName,
+      },
+      haveCurrency: {
+        id: haveId,
+        name: haveName,
+        category: resolveItemCategory(haveId, rates),
+        confidence: 1,
+        matchedLine: haveName,
+      },
+      available: [],
+      competing: [],
+      panelBounds: { left: 0, right: 0, top: 0, bottom: 0 },
+      ratioColumnSplitX: 0,
+      rawAvailableCount: 0,
+      rawCompetingCount: 0,
+    },
+  };
+}
+
 export function CurrencyExchangePanel({
   rates,
   exchangeSnapshot,
@@ -387,11 +585,23 @@ export function CurrencyExchangePanel({
   initialHaveId = 'divine',
   initialWantId = 'exalted',
   initialAmount = 1,
+  initialQtySide = 'have',
   liveSpreads = [],
+  liveOrderbook,
+  liveOrderbooksByPair,
+  liveOrderbookUpdatedAt,
+  liveOrderbookOcrDebug,
+  liveOrderbookHourlySpreadPct,
+  optimizerContext,
   cameFromCard = false,
   backButtonLabel,
   backButtonTitle,
   onTabChange,
+  onPairStateChange,
+  onChangeLiveOrderbookPair,
+  onBackToOptimizer,
+  onValidateOptimizerProceeds,
+  onConfirmStrategy,
   onInspectCurrency,
   onBackToCard,
 }: CurrencyExchangePanelProps) {
@@ -399,67 +609,183 @@ export function CurrencyExchangePanel({
   const [tab, setTab] = useState<ExchangePanelTab>(initialTab);
   const [haveId, setHaveId] = useState(initialHaveId);
   const [wantId, setWantId] = useState(initialWantId);
+  const [qtySide, setQtySide] = useState<ExchangeQtySide>(initialQtySide);
   const [amountInput, setAmountInput] = useState(String(initialAmount));
   const [qtyTouched, setQtyTouched] = useState(false);
   const [budget, setBudget] = useState<ExchangeBudgetFilter>('all');
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [estFlashActive, setEstFlashActive] = useState(false);
+  const [liveFallbackNotice, setLiveFallbackNotice] = useState<LiveBookFallbackNotice | null>(null);
+  const estFlashTimerRef = useRef<number | null>(null);
+  const prevEstRef = useRef<{ side: ExchangeQtySide; text: string; pair: string } | null>(null);
+  // Track last state emitted upward so parent echo props never race with local focus switches
+  const lastEmittedRef = useRef<{
+    wantId: string;
+    haveId: string;
+    qty: number;
+    qtySide: ExchangeQtySide;
+  } | null>(null);
+
+  const effectiveCache = useMemo<LiveOrderbooksByPair>(() => {
+    const base = liveOrderbooksByPair ?? {};
+    if (
+      liveOrderbook &&
+      liveOrderbook.wantCurrency &&
+      liveOrderbook.haveCurrency &&
+      (liveOrderbook.available.length > 0 || liveOrderbook.competing.length > 0)
+    ) {
+      return storeLiveOrderbookInCache(
+        base,
+        liveOrderbook,
+        liveOrderbookUpdatedAt ?? Date.now(),
+        liveOrderbookOcrDebug ?? null,
+      );
+    }
+    return base;
+  }, [liveOrderbook, liveOrderbookOcrDebug, liveOrderbookUpdatedAt, liveOrderbooksByPair]);
 
   const changeTab = (next: ExchangePanelTab) => {
+    if (next === 'live' && tab !== 'live' && rates) {
+      const resolution = resolveReturnToLiveBookSelection(
+        effectiveCache,
+        { wantId, haveId, qty: parsedAmount, qtySide },
+        (id) => resolveDisplayName(id, rates),
+      );
+      if (!resolution.matched && resolution.entry && resolution.fallbackNotice) {
+        setWantId(resolution.nextState.wantId);
+        setHaveId(resolution.nextState.haveId);
+        setQtySide(resolution.nextState.qtySide);
+        setAmountInput(String(resolution.nextState.qty));
+        emitPairState(
+          resolution.nextState.wantId,
+          resolution.nextState.haveId,
+          resolution.nextState.qty,
+          resolution.nextState.qtySide,
+        );
+        setLiveFallbackNotice(resolution.fallbackNotice);
+      } else {
+        setLiveFallbackNotice(null);
+      }
+    } else if (next !== 'live') {
+      setLiveFallbackNotice(null);
+    }
     setTab(next);
     onTabChange?.(next);
   };
+
+  useEffect(() => {
+    return () => {
+      if (estFlashTimerRef.current !== null) {
+        window.clearTimeout(estFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
   useEffect(() => {
-    if (initialHaveId) setHaveId(initialHaveId);
+    if (!initialHaveId) return;
+    if (lastEmittedRef.current?.haveId === initialHaveId) return;
+    setHaveId(initialHaveId);
   }, [initialHaveId]);
 
   useEffect(() => {
-    if (initialWantId) setWantId(initialWantId);
+    if (!initialWantId) return;
+    if (lastEmittedRef.current?.wantId === initialWantId) return;
+    setWantId(initialWantId);
   }, [initialWantId]);
 
   useEffect(() => {
-    if (initialAmount > 0) {
-      setAmountInput(String(initialAmount));
-      setQtyTouched(false);
+    if (lastEmittedRef.current?.qtySide === initialQtySide) return;
+    setQtySide(initialQtySide);
+  }, [initialQtySide]);
+
+  useEffect(() => {
+    if (!(initialAmount > 0)) return;
+    if (lastEmittedRef.current && Math.abs(lastEmittedRef.current.qty - initialAmount) < 1e-6) {
+      return;
     }
+    setAmountInput(String(initialAmount));
+    setQtyTouched(false);
   }, [initialAmount]);
+
+  const parsedAmount = useMemo(() => {
+    const cleaned = amountInput.replace(/[^\d.,]/g, '').replace(',', '.');
+    const n = Number.parseFloat(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  }, [amountInput]);
+
+  const emitPairState = (
+    nextWant: string,
+    nextHave: string,
+    nextQty: number,
+    nextSide: ExchangeQtySide,
+  ) => {
+    lastEmittedRef.current = {
+      wantId: nextWant,
+      haveId: nextHave,
+      qty: nextQty,
+      qtySide: nextSide,
+    };
+    onPairStateChange?.({
+      wantId: nextWant,
+      haveId: nextHave,
+      qty: nextQty,
+      qtySide: nextSide,
+    });
+  };
+
+  const applySmartPairChange = (nextWant: string, nextHave: string) => {
+    setWantId(nextWant);
+    setHaveId(nextHave);
+    if (!qtyTouched && rates && !optimizerContext) {
+      const smart = resolveSmartDefaultPairState(nextHave, nextWant, rates);
+      setQtySide(smart.qtySide);
+      setAmountInput(String(smart.qty));
+      emitPairState(nextWant, nextHave, smart.qty, smart.qtySide);
+    } else {
+      emitPairState(nextWant, nextHave, parsedAmount, qtySide);
+    }
+  };
 
   const handleSelectHave = (nextId: string) => {
     if (nextId === wantId) {
-      setHaveId(wantId);
-      setWantId(haveId);
-      if (!qtyTouched && rates) {
-        setAmountInput(String(smartDefaultQty(wantId, rates)));
-      }
+      handleInvert();
       return;
     }
-    setHaveId(nextId);
-    if (!qtyTouched && rates) {
-      setAmountInput(String(smartDefaultQty(nextId, rates)));
-    }
+    applySmartPairChange(wantId, nextId);
   };
 
   const handleSelectWant = (nextId: string) => {
     if (nextId === haveId) {
-      setHaveId(wantId);
-      setWantId(haveId);
-      if (!qtyTouched && rates) {
-        setAmountInput(String(smartDefaultQty(wantId, rates)));
-      }
+      handleInvert();
       return;
     }
-    setWantId(nextId);
+    applySmartPairChange(nextId, haveId);
   };
 
-  const parsedAmount = useMemo(() => {
-    const cleaned = amountInput.replace(/[^\d.]/g, '');
-    const n = Number.parseFloat(cleaned);
-    return Number.isFinite(n) && n > 0 ? n : 1;
-  }, [amountInput]);
+  const handleSelectPreset = (preset: number) => {
+    setQtyTouched(true);
+    setAmountInput(String(preset));
+    emitPairState(wantId, haveId, preset, qtySide);
+  };
+
+  const pivotRefSide = useMemo(
+    () => resolvePivotReferenceSide(haveId, wantId),
+    [haveId, wantId],
+  );
+  const activePivotChipId = pivotRefSide === 'want' ? wantId : haveId;
+
+  const handleSelectPivotChip = (chipId: 'exalted' | 'chaos' | 'divine') => {
+    setLiveFallbackNotice(null);
+    if (pivotRefSide === 'want') {
+      handleSelectWant(chipId);
+    } else {
+      handleSelectHave(chipId);
+    }
+  };
 
   const routes = useMemo(() => {
     if (!rates || tab !== 'router') return [];
@@ -471,8 +797,23 @@ export function CurrencyExchangePanel({
       exchangeSnapshot ?? undefined,
       undefined,
       locale,
+      qtySide,
     );
-  }, [exchangeSnapshot, haveId, locale, parsedAmount, rates, tab, wantId]);
+  }, [exchangeSnapshot, haveId, locale, parsedAmount, qtySide, rates, tab, wantId]);
+
+  const currencyChoice = useMemo(() => {
+    if (!rates || tab !== 'router' || haveId === wantId) return null;
+    return evaluateLivePairCurrencyChoice({
+      wantName: resolveDisplayName(wantId, rates),
+      haveName: resolveDisplayName(haveId, rates),
+      qty: parsedAmount,
+      qtySide,
+      rates,
+      ...(exchangeSnapshot ? { exchangeSnapshot } : {}),
+      ...(staticData ? { staticData } : {}),
+      locale,
+    });
+  }, [exchangeSnapshot, haveId, locale, parsedAmount, qtySide, rates, staticData, tab, wantId]);
 
   const bestRouteId = useMemo(
     () => routes.find((r) => r.isBest)?.id ?? routes.find((r) => r.feasible)?.id ?? null,
@@ -481,7 +822,7 @@ export function CurrencyExchangePanel({
 
   useEffect(() => {
     setSelectedRouteId(bestRouteId);
-  }, [bestRouteId, haveId, wantId, parsedAmount]);
+  }, [bestRouteId, haveId, wantId, parsedAmount, qtySide]);
 
   const selectedRoute = useMemo(
     () =>
@@ -494,8 +835,244 @@ export function CurrencyExchangePanel({
 
   const cleanOrder = useMemo(() => {
     if (!rates || tab !== 'router') return null;
-    return computeCleanExchangeOrder(haveId, wantId, parsedAmount, rates, exchangeSnapshot ?? undefined);
-  }, [exchangeSnapshot, haveId, parsedAmount, rates, tab, wantId]);
+    return buildReadyOrder({
+      haveId,
+      wantId,
+      qty: parsedAmount,
+      qtySide,
+      rates,
+      exchangeSnapshot: exchangeSnapshot ?? undefined,
+    });
+  }, [exchangeSnapshot, haveId, parsedAmount, qtySide, rates, tab, wantId]);
+
+  const matchingBook = useMemo(() => {
+    if (!rates) return null;
+    const cachedExact = findLiveOrderbookForPair(effectiveCache, wantId, haveId);
+    if (cachedExact) {
+      return {
+        book: cachedExact.orderbook,
+        hasLevels: true,
+        updatedAt: cachedExact.updatedAt,
+        ocrDebug: cachedExact.ocrDebug ?? null,
+      };
+    }
+    const fallback = resolveMatchingOrderbook(liveOrderbook, wantId, haveId, rates);
+    return {
+      ...fallback,
+      updatedAt: fallback.hasLevels ? liveOrderbookUpdatedAt ?? null : null,
+      ocrDebug: fallback.hasLevels ? liveOrderbookOcrDebug ?? null : null,
+    };
+  }, [effectiveCache, haveId, liveOrderbook, liveOrderbookOcrDebug, liveOrderbookUpdatedAt, rates, wantId]);
+
+  const fallbackBookForEmptyState = useMemo(() => {
+    if (matchingBook?.hasLevels) return null;
+    return findFallbackLiveOrderbook(effectiveCache, wantId, haveId);
+  }, [effectiveCache, haveId, matchingBook?.hasLevels, wantId]);
+
+  const restoreLastBookInfo = useMemo(() => {
+    if (!fallbackBookForEmptyState || !rates) return null;
+    const fb = fallbackBookForEmptyState;
+    const fbWant = fb.orderbook.wantCurrency;
+    const fbHave = fb.orderbook.haveCurrency;
+    if (!fbWant || !fbHave) return null;
+    const resolution = resolveReturnToLiveBookSelection(
+      effectiveCache,
+      { wantId, haveId, qty: parsedAmount, qtySide },
+      (id) => resolveDisplayName(id, rates),
+    );
+    const shortShown =
+      resolution.fallbackNotice?.shownCurrencyId === 'chaos'
+        ? 'Chaos'
+        : resolution.fallbackNotice?.shownCurrencyId === 'divine'
+          ? 'Divine'
+          : resolution.fallbackNotice?.shownCurrencyId === 'exalted'
+            ? 'Exalt'
+            : resolution.fallbackNotice?.shownCurrencyName ?? fbWant.name;
+    const timeStr = new Date(fb.updatedAt).toLocaleTimeString(
+      locale === 'fr' ? 'fr-FR' : 'en-US',
+      { hour: '2-digit', minute: '2-digit', second: '2-digit' },
+    );
+    return {
+      label: t('obc.restoreLastBook', { curr: shortShown, time: timeStr }),
+      nextState: resolution.nextState,
+    };
+  }, [effectiveCache, fallbackBookForEmptyState, haveId, locale, parsedAmount, qtySide, rates, t, wantId]);
+
+  const hasFreshLiveBookForPair = Boolean(
+    matchingBook?.hasLevels &&
+      matchingBook.updatedAt &&
+      Date.now() - matchingBook.updatedAt <= FRESH_LIVE_BOOK_TTL_MS,
+  );
+
+  // Clear fallback banner automatically if user scans/switches to a pair with its own live book
+  useEffect(() => {
+    if (
+      liveFallbackNotice &&
+      findLiveOrderbookForPair(
+        effectiveCache,
+        liveFallbackNotice.unscannedCurrencyId,
+        pivotRefSide === 'want' ? haveId : wantId,
+      )
+    ) {
+      setLiveFallbackNotice(null);
+    }
+  }, [effectiveCache, haveId, liveFallbackNotice, pivotRefSide, wantId]);
+
+  // Estimate opposite side qty dynamically from the active optimal route (in Routes)
+  // or the recommended / instant strategy (in Live Book), falling back cleanly to rates/order.
+  const estimatedOppositeText = useMemo(() => {
+    if (!rates || haveId === wantId) return '';
+    const fmtEst = (val: number): string => {
+      if (!Number.isFinite(val) || val <= 0) return '';
+      if (val >= 100) return String(Math.round(val));
+      if (val >= 10) return (Math.round(val * 10) / 10).toString().replace(/\.0$/, '');
+      if (val >= 1) return (Math.round(val * 100) / 100).toString().replace(/\.?0+$/, '');
+      return (Math.round(val * 1000) / 1000).toString().replace(/\.?0+$/, '');
+    };
+
+    if (tab === 'live' && hasFreshLiveBookForPair && matchingBook) {
+      const liveAnalysis = analyzeLiveOrderbook(matchingBook.book, {
+        qty: Math.max(1, Math.round(parsedAmount)),
+        qtySide,
+        locale,
+      });
+      const rec =
+        liveAnalysis.strategies.find((s) => s.isRecommended && s.available) ??
+        liveAnalysis.strategies.find((s) => s.kind === 'instant' && s.available);
+      if (rec) {
+        if (qtySide === 'have') {
+          const val =
+            rec.haveQty === Math.max(1, Math.round(parsedAmount))
+              ? rec.wantQty
+              : parsedAmount * rec.effectiveWantPerHave;
+          return fmtEst(val);
+        }
+        const val =
+          rec.wantQty === Math.max(1, Math.round(parsedAmount))
+            ? rec.haveQty
+            : parsedAmount * rec.effectiveHavePerWant;
+        return fmtEst(val);
+      }
+    }
+
+    if (tab === 'router' && selectedRoute && selectedRoute.feasible) {
+      if (qtySide === 'have') {
+        return fmtEst(selectedRoute.estimatedWantAmount);
+      }
+      if (selectedRoute.estimatedHaveCost !== undefined && selectedRoute.estimatedHaveCost > 0) {
+        return fmtEst(selectedRoute.estimatedHaveCost);
+      }
+    }
+
+    const refOrder =
+      cleanOrder ??
+      buildReadyOrder({
+        haveId,
+        wantId,
+        qty: parsedAmount,
+        qtySide,
+        rates,
+        exchangeSnapshot: exchangeSnapshot ?? undefined,
+      });
+    if (refOrder) {
+      if (qtySide === 'have') {
+        const val = refOrder.direct.belowOneUnitWarning
+          ? parsedAmount * refOrder.direct.effectiveRate
+          : refOrder.direct.wantQty;
+        return fmtEst(val);
+      }
+      return fmtEst(refOrder.direct.haveQty);
+    }
+    const haveEx =
+      haveId === 'exalted'
+        ? 1
+        : haveId === 'chaos'
+          ? rates.chaosInExalted
+          : haveId === 'divine'
+            ? rates.divineInExalted
+            : rates.exchangeCatalog?.[haveId]?.valueInExalted ?? rates.ratesInExalted[haveId] ?? 1;
+    const wantEx =
+      wantId === 'exalted'
+        ? 1
+        : wantId === 'chaos'
+          ? rates.chaosInExalted
+          : wantId === 'divine'
+            ? rates.divineInExalted
+            : rates.exchangeCatalog?.[wantId]?.valueInExalted ?? rates.ratesInExalted[wantId] ?? 1;
+    if (haveEx <= 0 || wantEx <= 0) return '';
+    const est = qtySide === 'have' ? (parsedAmount * haveEx) / wantEx : (parsedAmount * wantEx) / haveEx;
+    return fmtEst(est);
+  }, [
+    cleanOrder,
+    exchangeSnapshot,
+    hasFreshLiveBookForPair,
+    haveId,
+    locale,
+    matchingBook,
+    parsedAmount,
+    qtySide,
+    rates,
+    selectedRoute,
+    tab,
+    wantId,
+  ]);
+
+  // Brief ~250ms visual pulse when the auto-calculated opposite number updates (not on side switch)
+  useEffect(() => {
+    const pairKey = `${wantId}|${haveId}`;
+    const prev = prevEstRef.current;
+    prevEstRef.current = { side: qtySide, text: estimatedOppositeText, pair: pairKey };
+    if (
+      prev &&
+      prev.side === qtySide &&
+      prev.pair === pairKey &&
+      prev.text !== estimatedOppositeText &&
+      estimatedOppositeText.length > 0
+    ) {
+      setEstFlashActive(true);
+      if (estFlashTimerRef.current !== null) {
+        window.clearTimeout(estFlashTimerRef.current);
+      }
+      estFlashTimerRef.current = window.setTimeout(() => {
+        setEstFlashActive(false);
+        estFlashTimerRef.current = null;
+      }, 260);
+    }
+  }, [estimatedOppositeText, haveId, qtySide, wantId]);
+
+  const handleQtyFocusSide = (targetSide: ExchangeQtySide) => {
+    if (qtySide === targetSide) {
+      return;
+    }
+    const next = activateOppositeQtySide(
+      { wantId, haveId, qty: parsedAmount, qtySide },
+      targetSide,
+      estimatedOppositeText,
+    );
+    setQtySide(next.qtySide);
+    setAmountInput(String(next.qty));
+    setQtyTouched(true);
+    emitPairState(next.wantId, next.haveId, next.qty, next.qtySide);
+  };
+
+  const handleQtyInputForSide = (targetSide: ExchangeQtySide, raw: string) => {
+    setQtyTouched(true);
+    setQtySide(targetSide);
+    setAmountInput(raw);
+    const cleaned = raw.replace(/[^\d.,]/g, '').replace(',', '.');
+    const n = Number.parseFloat(cleaned);
+    if (Number.isFinite(n) && n > 0) {
+      emitPairState(wantId, haveId, n, targetSide);
+    }
+  };
+
+  const qtyPresets = useMemo(
+    () =>
+      rates
+        ? buildCurrencyPresets(qtySide, haveId, wantId, rates, optimizerContext?.qty)
+        : [1, 10, 50, 100],
+    [haveId, optimizerContext?.qty, qtySide, rates, wantId],
+  );
 
   const reserveRows = useMemo(() => {
     if (!rates || tab !== 'reserves') return [];
@@ -508,11 +1085,11 @@ export function CurrencyExchangePanel({
   }, [exchangeSnapshot, locale, rates, tab]);
 
   const handleInvert = () => {
-    setHaveId(wantId);
-    setWantId(haveId);
-    if (!qtyTouched && rates) {
-      setAmountInput(String(smartDefaultQty(wantId, rates)));
-    }
+    const next = swapExchangePair({ wantId, haveId, qty: parsedAmount, qtySide });
+    setWantId(next.wantId);
+    setHaveId(next.haveId);
+    setQtySide(next.qtySide);
+    emitPairState(next.wantId, next.haveId, next.qty, next.qtySide);
   };
 
   const nameForId = (id: string) =>
@@ -550,6 +1127,15 @@ export function CurrencyExchangePanel({
     <section className="cep-panel" aria-label={t('cep.ariaLabel')}>
       <div className="cep-header">
         <div className="cep-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'live'}
+            className={`cep-tab ${tab === 'live' ? 'cep-tab-active' : ''}`}
+            onClick={() => changeTab('live')}
+          >
+            {t('cep.tabLive')}
+          </button>
           <button
             type="button"
             role="tab"
@@ -593,8 +1179,9 @@ export function CurrencyExchangePanel({
 
       {!rates ? (
         <div className="cep-empty">{t('cep.loadingCatalog')}</div>
-      ) : tab === 'router' ? (
+      ) : (tab === 'live' || tab === 'router') ? (
         <div className="cep-body">
+          {/* Single shared top bar for Live Book and Routes (Ange-style inline qty) */}
           <div className="cep-router-inputs">
             <CurrencyAutocomplete
               label={t('cep.iWant')}
@@ -602,6 +1189,12 @@ export function CurrencyExchangePanel({
               rates={rates}
               staticData={staticData}
               onSelect={handleSelectWant}
+              qtyValue={qtySide === 'want' ? amountInput : estimatedOppositeText}
+              qtyActive={qtySide === 'want'}
+              qtyFlash={qtySide !== 'want' && estFlashActive}
+              qtyAriaLabel={t('obc.wantQtyLabel')}
+              onQtyFocus={() => handleQtyFocusSide('want')}
+              onQtyChange={(raw) => handleQtyInputForSide('want', raw)}
             />
             <button
               type="button"
@@ -618,26 +1211,40 @@ export function CurrencyExchangePanel({
               rates={rates}
               staticData={staticData}
               onSelect={handleSelectHave}
+              qtyValue={qtySide === 'have' ? amountInput : estimatedOppositeText}
+              qtyActive={qtySide === 'have'}
+              qtyFlash={qtySide !== 'have' && estFlashActive}
+              qtyAriaLabel={t('obc.haveQtyLabel')}
+              onQtyFocus={() => handleQtyFocusSide('have')}
+              onQtyChange={(raw) => handleQtyInputForSide('have', raw)}
             />
           </div>
 
-          <div className="cep-quick-row">
-            <div className="cep-qty-wrap">
-              <span className="cep-qty-label">
-                {t('common.qty')} ({shortCurrencyUnitLabel(haveId, rates)})
+          <div className="cep-utility-bar">
+            <div className="cep-qty-presets">
+              <span
+                className="cep-preset-owner"
+                title={resolveDisplayName(qtySide === 'want' ? wantId : haveId, rates)}
+              >
+                <CurrencyIcon
+                  currency={qtySide === 'want' ? wantId : haveId}
+                  staticData={staticData}
+                  size={13}
+                />
+                <span className="cep-preset-owner-name">
+                  {shortCurrencyUnitLabel(qtySide === 'want' ? wantId : haveId, rates)}
+                </span>
               </span>
-              <input
-                type="text"
-                inputMode="decimal"
-                className="cep-qty-input mono"
-                value={amountInput}
-                onFocus={(e) => e.currentTarget.select()}
-                onChange={(e) => {
-                  setQtyTouched(true);
-                  setAmountInput(e.target.value);
-                }}
-                aria-label={t('cep.qtyAria')}
-              />
+              {qtyPresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`obc-qty-chip mono ${Math.round(parsedAmount) === preset ? 'obc-qty-chip-active' : ''}`}
+                  onClick={() => handleSelectPreset(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
             </div>
             <div className="cep-pivot-chips">
               <span className="cep-target-label">{t('cep.targetLabel')}</span>
@@ -645,8 +1252,8 @@ export function CurrencyExchangePanel({
                 <button
                   key={p.id}
                   type="button"
-                  className={`cep-chip ${wantId === p.id ? 'cep-chip-active' : ''}`}
-                  onClick={() => handleSelectWant(p.id)}
+                  className={`cep-chip ${activePivotChipId === p.id ? 'cep-chip-active' : ''}`}
+                  onClick={() => handleSelectPivotChip(p.id)}
                 >
                   {p.label}
                 </button>
@@ -654,222 +1261,538 @@ export function CurrencyExchangePanel({
             </div>
           </div>
 
-          {routerLiveSpread && (
-            <div className="cep-live-note mono">
-              {t('cep.liveSpreadBanner', {
-                spread: routerLiveSpread.spreadPct.toFixed(1),
-                ask: routerLiveSpread.bestAskRaw,
-                bid: routerLiveSpread.bestBidRaw
-                  ? t('cep.liveSpreadBidPart', { bid: routerLiveSpread.bestBidRaw })
-                  : '',
-              })}
-            </div>
-          )}
-
-          {routes.length === 0 ? (
-            <div className="cep-empty">{t('cep.pickTwo')}</div>
+          {tab === 'live' && matchingBook ? (
+            <>
+              {liveFallbackNotice && matchingBook.hasLevels && (
+                <div className="cep-fallback-banner" role="status">
+                  <span>
+                    {t('obc.fallbackNotice', {
+                      shown:
+                        liveFallbackNotice.shownCurrencyId === 'chaos'
+                          ? 'Chaos'
+                          : liveFallbackNotice.shownCurrencyId === 'divine'
+                            ? 'Divine'
+                            : liveFallbackNotice.shownCurrencyId === 'exalted'
+                              ? 'Exalt'
+                              : liveFallbackNotice.shownCurrencyName,
+                      missing:
+                        liveFallbackNotice.unscannedCurrencyId === 'chaos'
+                          ? 'Chaos'
+                          : liveFallbackNotice.unscannedCurrencyId === 'divine'
+                            ? 'Divine'
+                            : liveFallbackNotice.unscannedCurrencyId === 'exalted'
+                              ? 'Exalt'
+                              : liveFallbackNotice.unscannedCurrencyName,
+                    })}
+                  </span>
+                </div>
+              )}
+              <OrderbookCard
+                embedded
+                orderbook={matchingBook.book}
+                rates={rates}
+                exchangeSnapshot={exchangeSnapshot}
+                {...(staticData ? { staticData } : {})}
+                {...(liveOrderbookHourlySpreadPct !== undefined
+                  ? { hourlySpreadPct: liveOrderbookHourlySpreadPct }
+                  : {})}
+                ocrDebug={matchingBook.ocrDebug}
+                optimizerContext={optimizerContext}
+                orderbookUpdatedAt={matchingBook.updatedAt}
+                controlledQty={parsedAmount}
+                controlledQtySide={qtySide}
+                restoreLastBookLabel={restoreLastBookInfo?.label}
+                onRestoreLastBook={
+                  restoreLastBookInfo
+                    ? () => {
+                        setLiveFallbackNotice(null);
+                        setWantId(restoreLastBookInfo.nextState.wantId);
+                        setHaveId(restoreLastBookInfo.nextState.haveId);
+                        setQtySide(restoreLastBookInfo.nextState.qtySide);
+                        setAmountInput(String(restoreLastBookInfo.nextState.qty));
+                        emitPairState(
+                          restoreLastBookInfo.nextState.wantId,
+                          restoreLastBookInfo.nextState.haveId,
+                          restoreLastBookInfo.nextState.qty,
+                          restoreLastBookInfo.nextState.qtySide,
+                        );
+                      }
+                    : undefined
+                }
+                onSwitchToRoutes={() => changeTab('router')}
+                onChangePair={(w, h) => {
+                  setLiveFallbackNotice(null);
+                  if (w && h) {
+                    applySmartPairChange(w.id, h.id);
+                  }
+                  onChangeLiveOrderbookPair?.(w, h);
+                }}
+                onOpenRouter={(nextHave, nextWant, nextQty, nextSide) => {
+                  setLiveFallbackNotice(null);
+                  setHaveId(nextHave);
+                  setWantId(nextWant);
+                  setAmountInput(String(nextQty));
+                  if (nextSide) setQtySide(nextSide);
+                  emitPairState(nextWant, nextHave, nextQty, nextSide ?? qtySide);
+                  changeTab('router');
+                }}
+                onInspectWant={(want) => onInspectCurrency(want.id, want.name, want.category)}
+                onBackToOptimizer={onBackToOptimizer}
+                onValidateOptimizerProceeds={onValidateOptimizerProceeds}
+                onConfirmStrategy={onConfirmStrategy}
+              />
+            </>
           ) : (
-            <div className="cep-routes-list">
-              {routes.map((route) => {
-                const isEstimatedOnly = route.source === 'poe.ninja';
-                const isSelected = selectedRoute?.id === route.id && route.feasible;
-                const deltaText = !route.feasible
-                  ? t('cep.routeUnavailable')
-                  : route.isDirect
-                    ? t('cep.routeRef')
-                    : route.isUniformNinjaFallback
-                      ? '0.0%'
-                      : isEstimatedOnly || !directIsGggRoute
-                        ? t('cep.routeEst')
-                        : `${route.deltaPctVsDirect >= 0 ? '+' : ''}${route.deltaPctVsDirect.toFixed(1)}%`;
-                const wantUnitLabel = shortCurrencyUnitLabel(wantId, rates);
-                const haveUnitLabel = shortCurrencyUnitLabel(haveId, rates);
-                const step1 = route.steps[0];
-                const step2 = route.steps[1];
-                return (
-                  <button
-                    key={route.id}
-                    type="button"
-                    disabled={!route.feasible}
-                    aria-pressed={isSelected}
-                    onClick={() => {
-                      if (route.feasible) setSelectedRouteId(route.id);
-                    }}
-                    className={`cep-route-card ${route.isBest ? 'cep-route-best' : ''} ${
-                      isSelected ? 'cep-route-selected' : ''
-                    } ${route.goldWarning ? 'cep-route-warn' : ''} ${
-                      !route.feasible ? 'cep-route-infeasible' : ''
-                    }`}
-                  >
-                    <div className="cep-route-top">
-                      <span className="cep-route-label">
-                        {route.label}
-                        {route.isBest && <span className="cep-best-tag">{t('cep.routeOptimal')}</span>}
-                        {hasAnyGggRoute && isEstimatedOnly && route.feasible && (
-                          <span
-                            className="cep-source-tag cep-source-est"
-                            title={t('cep.routeEstTitle')}
-                          >
-                            {t('cep.routeEst')}
-                          </span>
-                        )}
-                      </span>
-                      <span className="cep-route-out mono">
-                        {route.feasible
-                          ? `${formatQtyOutput(route.estimatedWantAmount)} ${wantUnitLabel}`
-                          : `Min. ~${route.minRequiredHave ?? '?'} ${haveUnitLabel}`}
-                      </span>
-                    </div>
-                    {route.feasible && !route.isDirect && step1 && step2 && (
-                      <div className="cep-route-steps mono">
-                        <span>
-                          1) {step1.haveQty} {step1.haveName} -&gt; {step1.wantQty} {step1.wantName}
-                        </span>
-                        <span className="cep-route-steps-sep">·</span>
-                        <span>
-                          2) {step2.haveQty} {step2.haveName} -&gt; {step2.wantQty} {step2.wantName}
-                        </span>
-                      </div>
-                    )}
-                    <div className="cep-route-meta mono">
-                      <span
-                        className={
-                          !route.feasible ||
-                          route.isDirect ||
-                          route.isUniformNinjaFallback ||
-                          isEstimatedOnly ||
-                          !directIsGggRoute
-                            ? 'cep-meta-muted'
-                            : route.deltaPctVsDirect > 0
-                              ? 'cep-meta-up'
-                              : route.deltaPctVsDirect < 0
-                                ? 'cep-meta-down'
-                                : 'cep-meta-muted'
-                        }
-                      >
-                        {deltaText}
-                      </span>
-                      {route.feasible && <span>Gold ~{formatGoldCompact(route.totalGoldCost)}</span>}
-                      <span className={`cep-liq-dot cep-liq-${route.minLiquidity}`}>
-                        Liq. {route.minLiquidityLabel}
-                      </span>
-                    </div>
-                    {route.warningMessage && (
-                      <div className="cep-route-warning">
-                        <WarningIcon size={11} />
-                        <span>{route.warningMessage}</span>
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-              <div className="cep-uniform-note">
-                {allRoutesGgg
-                  ? t('cep.routeNoteAllGgg')
-                  : hasAnyGggRoute
-                    ? t('cep.routeNoteMixed')
-                    : t('cep.routeNoteNinja')}
-              </div>
-            </div>
-          )}
-
-          {selectedRoute && !selectedRoute.isDirect && selectedRoute.feasible && selectedRoute.steps.length === 2 ? (
-            <div className="cep-order-box">
-              <div className="cep-order-title">
-                {t('cep.orderTitleRoute', { label: selectedRoute.label.toUpperCase() })}
-              </div>
-              <div className="cep-order-grid">
-                {selectedRoute.steps.map((step) => (
-                  <div
-                    key={step.index}
-                    className={`cep-order-card ${step.index === 2 ? 'cep-order-card-limit' : ''}`}
-                  >
-                    <div className="cep-order-head">
-                      <span>{step.label}</span>
-                      <span className="cep-order-gold mono">~{formatGoldCompact(step.goldCost)}</span>
-                    </div>
-                    <div className="cep-order-pair mono">
-                      <span>
-                        {t('cep.iHave')}: <strong>{step.haveQty}</strong> {step.haveName}
-                      </span>
-                      <span>
-                        {t('cep.iWant')}: <strong>{step.wantQty}</strong> {step.wantName}
-                      </span>
-                    </div>
-                    <div className="cep-order-sub mono">
-                      {formatStepRate(step.unitRate, step.haveName, step.wantName)}
-                    </div>
+            <>
+              {currencyChoice && (
+                <div className="cep-curr-compare">
+                  <div className="cep-section-head">
+                    <span>
+                      {currencyChoice.direction === 'sell'
+                        ? t('cep.currCompareTitleSell', { name: currencyChoice.itemName })
+                        : t('cep.currCompareTitleBuy', { name: currencyChoice.itemName })}
+                    </span>
+                    <span className="cep-section-sub mono">
+                      x{currencyChoice.itemQty}
+                    </span>
                   </div>
-                ))}
-              </div>
-              {selectedRoute.leftoverHave !== undefined && (
-                <div className="cep-uniform-note">
-                  {t('cep.orderLeftover', {
-                    qty: selectedRoute.leftoverHave,
-                    unit: shortCurrencyUnitLabel(haveId, rates),
+                  <div className="cep-curr-table">
+                    <div className="cep-curr-thead">
+                      <span>{t('cep.currColCurrency')}</span>
+                      <span>{t('cep.currColOrder')}</span>
+                      <span className="cep-align-right">{t('cep.currColValueEx')}</span>
+                      <span className="cep-align-right">{t('cep.currColGold')}</span>
+                    </div>
+                    {currencyChoice.options.map((opt) => {
+                      const isBest = opt.currency === currencyChoice.bestCurrency;
+                      const isActive = opt.currency === activePivotChipId;
+                      const label =
+                        opt.currency === 'divine'
+                          ? 'Divine'
+                          : opt.currency === 'chaos'
+                            ? 'Chaos'
+                            : 'Exalt';
+                      const orderText = !opt.stackReachable && opt.minUnitsForOne
+                        ? `Min. ${formatSmartOrderQty(opt.minUnitsForOne)} u`
+                        : opt.leftoverItemQty > 0
+                          ? t('cep.currOrderLeft', {
+                              qty: formatSmartOrderQty(opt.quoteQtyInt),
+                              unit: opt.shortLabel,
+                              used: formatSmartOrderQty(opt.itemUsedQty),
+                              left: formatSmartOrderQty(opt.leftoverItemQty),
+                            })
+                          : t('cep.currOrderExact', {
+                              qty: formatSmartOrderQty(opt.quoteQtyInt),
+                              unit: opt.shortLabel,
+                              used: formatSmartOrderQty(opt.itemUsedQty),
+                            });
+                      const showRoundingGap =
+                        opt.stackReachable &&
+                        currencyChoice.mode === 'ggg-net' &&
+                        opt.currency !== currencyChoice.currentCurrency &&
+                        Math.abs(opt.diffVsCurrentPct - opt.directOrderDiffVsCurrentPct) >= 5;
+                      const fmtSignedInt = (v: number) => {
+                        const r = Math.round(v);
+                        return r > 0 ? `+${r}%` : `${r}%`;
+                      };
+                      const unitExDisplay = Math.round(opt.effectiveUnitEx);
+                      const marketExDisplay = Math.round(opt.unitEx);
+                      const totalExDisplay = formatSmartOrderQty(opt.totalExForUsed);
+                      const pctPositiveIsGood = currencyChoice.direction === 'sell';
+                      const pctGood = pctPositiveIsGood
+                        ? opt.diffVsCurrentPct >= 1
+                        : opt.diffVsCurrentPct <= -1;
+                      const pctBad = pctPositiveIsGood
+                        ? opt.diffVsCurrentPct <= -1
+                        : opt.diffVsCurrentPct >= 1;
+                      return (
+                        <button
+                          key={opt.currency}
+                          type="button"
+                          disabled={!opt.stackReachable}
+                          className={`cep-curr-row ${isActive ? 'cep-curr-row-active' : ''} ${
+                            isBest ? 'cep-curr-row-best' : ''
+                          } ${!opt.stackReachable ? 'cep-curr-row-dim' : ''}`}
+                          title={
+                            opt.stackReachable
+                              ? `${t('cep.currMarketUnitTitle', { ex: marketExDisplay })} · ${t('cep.currSwitchTitle', { curr: label })}`
+                              : undefined
+                          }
+                          onClick={() => handleSelectPivotChip(opt.currency)}
+                        >
+                          <span className="cep-curr-cell-name">
+                            <CurrencyIcon currency={opt.currency} staticData={staticData} size={14} />
+                            <span>{label}</span>
+                            {isBest && (
+                              <span className="cep-curr-best-pill">{t('cep.currBestPill')}</span>
+                            )}
+                          </span>
+                          <span className="cep-curr-cell-order mono">{orderText}</span>
+                          <span className="cep-curr-cell-val mono">
+                            {opt.stackReachable ? (
+                              <>
+                                <strong>{unitExDisplay} ex/u</strong>
+                                <span className="cep-curr-sub">
+                                  {totalExDisplay} ex
+                                  {opt.currency !== currencyChoice.currentCurrency &&
+                                    currencyChoice.mode === 'ggg-net' && (
+                                      <span
+                                        className={`cep-curr-pct ${
+                                          pctGood ? 'cep-meta-up' : pctBad ? 'cep-meta-down' : ''
+                                        }`}
+                                      >
+                                        {' · '}
+                                        {showRoundingGap
+                                          ? t('cep.currRateGapNote', {
+                                              direct: fmtSignedInt(opt.directOrderDiffVsCurrentPct),
+                                              rate: fmtSignedInt(opt.diffVsCurrentPct),
+                                            })
+                                          : fmtSignedInt(opt.diffVsCurrentPct)}
+                                      </span>
+                                    )}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="cep-curr-sub">
+                                {marketExDisplay} ex/u
+                              </span>
+                            )}
+                          </span>
+                          <span className="cep-curr-cell-gold mono">
+                            {opt.stackReachable ? formatGoldCompact(opt.goldForStack) : '-'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {routerLiveSpread && !hasFreshLiveBookForPair && (
+                <div className="cep-live-note mono">
+                  {t('cep.liveSpreadBanner', {
+                    spread: routerLiveSpread.spreadPct.toFixed(1),
+                    ask: routerLiveSpread.bestAskRaw,
+                    bid: routerLiveSpread.bestBidRaw
+                      ? t('cep.liveSpreadBidPart', { bid: routerLiveSpread.bestBidRaw })
+                      : '',
                   })}
                 </div>
               )}
-            </div>
-          ) : (
-            cleanOrder && (
-              <div className="cep-order-box">
-                <div className="cep-order-title">{t('cep.orderTitleDirect')}</div>
-                <div className="cep-order-grid">
-                  <div className="cep-order-card">
-                    <div className="cep-order-head">{t('cep.orderDirect')}</div>
-                    <div className="cep-order-pair mono">
+
+              {routes.length === 0 ? (
+                <div className="cep-empty">{t('cep.pickTwo')}</div>
+              ) : (
+                <div className="cep-routes-list">
+                  {currencyChoice && (
+                    <div className="cep-section-head cep-routes-head">
                       <span>
-                        {t('cep.iWant')}: <strong>{cleanOrder.direct.wantQty}</strong>
-                      </span>
-                      <span>
-                        {t('cep.iHave')}: <strong>{cleanOrder.direct.haveQty}</strong>
+                        {t('cep.routesSectionTitle', {
+                          name: resolveDisplayName(wantId, rates),
+                        })}
                       </span>
                     </div>
-                    <div className="cep-order-sub mono">{cleanOrder.direct.formattedRatio}</div>
-                  </div>
-                  <div className="cep-order-card cep-order-card-limit">
-                    <div className="cep-order-head">
-                      <span>{t('cep.orderLimit')}</span>
-                      {cleanOrder.limit.gainPctVsDirect > 0 && (
-                        <span className="cep-limit-gain mono">
-                          +{cleanOrder.limit.gainPctVsDirect.toFixed(1)}%
-                        </span>
-                      )}
-                    </div>
-                    <div className="cep-order-pair mono">
-                      <span>
-                        {t('cep.iWant')}: <strong>{cleanOrder.limit.wantQty}</strong>
-                      </span>
-                      <span>
-                        {t('cep.iHave')}: <strong>{cleanOrder.limit.haveQty}</strong>
-                      </span>
-                    </div>
-                    <div className="cep-order-sub mono">
-                      {cleanOrder.limit.isConservativeFallback
-                        ? t('cep.orderFallbackLimit')
-                        : cleanOrder.limit.spreadPct !== undefined
-                          ? t('cep.orderLimitGap', {
-                              ratio: cleanOrder.limit.formattedRatio,
-                              spread: cleanOrder.limit.spreadPct.toFixed(1),
+                  )}
+                  {routes.map((route) => {
+                    const isEstimatedOnly = route.source === 'poe.ninja';
+                    const isSelected = selectedRoute?.id === route.id && route.feasible;
+                    const isWantMode = route.qtySide === 'want';
+                    const wantUnitLabel = shortCurrencyUnitLabel(wantId, rates);
+                    const haveUnitLabel = shortCurrencyUnitLabel(haveId, rates);
+                    const hasSurplusBadge =
+                      isWantMode &&
+                      route.hasExcessSurplus &&
+                      route.minViableHaveQty !== undefined &&
+                      route.surplusWant !== undefined;
+                    const deltaText = !route.feasible
+                      ? t('cep.routeUnavailable')
+                      : hasSurplusBadge
+                        ? !isEstimatedOnly && directIsGggRoute && route.deltaPctVsDirect < -0.05
+                          ? t('cep.routeSurplusViable', {
+                              min: formatSmartOrderQty(route.minViableHaveQty!),
+                              pct: Math.abs(route.deltaPctVsDirect).toFixed(1),
+                              surplus: route.surplusWant!.toFixed(1).replace(/\.0$/, ''),
+                              unit: wantUnitLabel,
                             })
-                          : cleanOrder.limit.formattedRatio}
-                    </div>
+                          : t('cep.routeSurplusFrom', {
+                              min: formatSmartOrderQty(route.minViableHaveQty!),
+                              surplus: route.surplusWant!.toFixed(1).replace(/\.0$/, ''),
+                              unit: wantUnitLabel,
+                            })
+                        : route.isDirect
+                          ? t('cep.routeRef')
+                          : route.isUniformNinjaFallback
+                            ? '0.0%'
+                            : isEstimatedOnly || !directIsGggRoute
+                              ? t('cep.routeEst')
+                              : isWantMode
+                                ? route.deltaPctVsDirect < -0.05
+                                  ? t('cep.routeCheaperPct', {
+                                      pct: Math.abs(route.deltaPctVsDirect).toFixed(1),
+                                    })
+                                  : route.deltaPctVsDirect > 0.05
+                                    ? t('cep.routeMoreExpensivePct', {
+                                        pct: route.deltaPctVsDirect.toFixed(1),
+                                      })
+                                    : '0.0%'
+                                : `${route.deltaPctVsDirect >= 0 ? '+' : ''}${route.deltaPctVsDirect.toFixed(1)}%`;
+                    const isDeltaGood = isWantMode
+                      ? route.deltaPctVsDirect < -0.05
+                      : route.deltaPctVsDirect > 0.05;
+                    const isDeltaBad = isWantMode
+                      ? route.deltaPctVsDirect > 0.05
+                      : route.deltaPctVsDirect < -0.05;
+                    const step1 = route.steps[0];
+                    const step2 = route.steps[1];
+                    const routePrimaryOut = !route.feasible
+                      ? `Min. ${route.minRequiredHave ?? '?'} ${haveUnitLabel}`
+                      : isWantMode
+                        ? `${formatSmartOrderQty(route.estimatedHaveCost ?? 0)} ${haveUnitLabel}`
+                        : `${formatQtyOutput(route.estimatedWantAmount)} ${wantUnitLabel}`;
+                    return (
+                      <button
+                        key={route.id}
+                        type="button"
+                        disabled={!route.feasible}
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          if (route.feasible) setSelectedRouteId(route.id);
+                        }}
+                        className={`cep-route-card ${route.isBest ? 'cep-route-best' : ''} ${
+                          isSelected ? 'cep-route-selected' : ''
+                        } ${route.goldWarning ? 'cep-route-warn' : ''} ${
+                          !route.feasible ? 'cep-route-infeasible' : ''
+                        }`}
+                      >
+                        <div className="cep-route-top">
+                          <span className="cep-route-label">
+                            {route.label}
+                            {route.isBest && <span className="cep-best-tag">{t('cep.routeOptimal')}</span>}
+                            {hasAnyGggRoute && isEstimatedOnly && route.feasible && (
+                              <span
+                                className="cep-source-tag cep-source-est"
+                                title={t('cep.routeEstTitle')}
+                              >
+                                {t('cep.routeEst')}
+                              </span>
+                            )}
+                          </span>
+                          <span className="cep-route-out mono">
+                            {routePrimaryOut}
+                          </span>
+                        </div>
+                        {route.feasible && !route.isDirect && step1 && step2 && (
+                          <div className="cep-route-steps mono">
+                            <span>
+                              1) {formatSmartOrderQty(step1.haveQty)} {step1.haveName} -&gt; {formatSmartOrderQty(step1.wantQty)} {step1.wantName}
+                            </span>
+                            <span className="cep-route-steps-sep">·</span>
+                            <span>
+                              2) {formatSmartOrderQty(step2.haveQty)} {step2.haveName} -&gt; {step2.wantQty} {step2.wantName}
+                            </span>
+                          </div>
+                        )}
+                        <div className="cep-route-meta mono">
+                          <span
+                            className={
+                              !route.feasible ||
+                              route.isDirect ||
+                              route.isUniformNinjaFallback ||
+                              isEstimatedOnly ||
+                              !directIsGggRoute
+                                ? 'cep-meta-muted'
+                                : isDeltaGood
+                                  ? 'cep-meta-up'
+                                  : isDeltaBad
+                                    ? 'cep-meta-down'
+                                    : 'cep-meta-muted'
+                            }
+                          >
+                            {deltaText}
+                          </span>
+                          {route.feasible && <span>Gold {formatGoldCompact(route.totalGoldCost)}</span>}
+                          {isWantMode && !hasSurplusBadge && route.surplusWant !== undefined && route.surplusWant > 0 && (
+                            <span className="cep-meta-muted">
+                              {t('cep.routeSurplusNote', {
+                                qty: route.surplusWant,
+                                unit: wantUnitLabel,
+                              })}
+                            </span>
+                          )}
+                          {!isWantMode && route.leftoverHave !== undefined && route.leftoverHave > 0 && (
+                            <span className="cep-meta-muted">
+                              {route.haveUsed !== undefined
+                                ? t('cep.routeUsedLeftNote', {
+                                    used: formatSmartOrderQty(route.haveUsed),
+                                    left: formatSmartOrderQty(route.leftoverHave),
+                                  })
+                                : t('cep.routeLeftoverNote', {
+                                    qty: formatSmartOrderQty(route.leftoverHave),
+                                    unit: haveUnitLabel,
+                                  })}
+                            </span>
+                          )}
+                          <span className={`cep-liq-dot cep-liq-${route.minLiquidity}`}>
+                            Liq. {route.minLiquidityLabel}
+                          </span>
+                        </div>
+                        {route.warningMessage && (
+                          <div className="cep-route-warning">
+                            <WarningIcon size={11} />
+                            <span>{route.warningMessage}</span>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <div className="cep-uniform-note">
+                    {allRoutesGgg
+                      ? t('cep.routeNoteAllGgg')
+                      : hasAnyGggRoute
+                        ? t('cep.routeNoteMixed')
+                        : t('cep.routeNoteNinja')}
                   </div>
                 </div>
-                {cleanOrder.direct.belowOneUnitWarning && (
-                  <div className="cep-order-warn">
-                    <WarningIcon size={11} />
-                    <span>
-                      {t('cep.orderBelowOne', {
-                        qty: cleanOrder.direct.requestedHaveAmount ?? parsedAmount,
-                        min: cleanOrder.direct.haveQty,
-                      })}
-                    </span>
+              )}
+
+              {hasFreshLiveBookForPair ? (
+                <div className="cep-live-dedup-bar">
+                  <span className="cep-live-dedup-text">{t('cep.routeLiveOrderDedup')}</span>
+                  <button
+                    type="button"
+                    className="cep-live-dedup-btn"
+                    onClick={() => changeTab('live')}
+                  >
+                    {t('cep.routeGoToLiveBook')}
+                  </button>
+                </div>
+              ) : selectedRoute && !selectedRoute.isDirect && selectedRoute.feasible && selectedRoute.steps.length === 2 ? (
+                <div className="cep-order-box">
+                  <div className="cep-order-title">
+                    {t('cep.orderTitleRoute', { label: selectedRoute.label.toUpperCase() })}
                   </div>
-                )}
-              </div>
-            )
+                  <div className="cep-order-grid">
+                    {selectedRoute.steps.map((step) => (
+                      <div
+                        key={step.index}
+                        className={`cep-order-card ${step.index === 2 ? 'cep-order-card-limit' : ''}`}
+                      >
+                        <div className="cep-order-head">
+                          <span>{step.label}</span>
+                          <span className="cep-order-gold mono">{formatGoldCompact(step.goldCost)}</span>
+                        </div>
+                        <div className="cep-order-pair mono">
+                          <span>
+                            {t('cep.iWant')}: <strong>{step.wantQty}</strong> {step.wantName}
+                          </span>
+                          <span>
+                            {t('cep.iHave')}: <strong>{formatSmartOrderQty(step.haveQty)}</strong> {step.haveName}
+                          </span>
+                        </div>
+                        <div className="cep-order-sub mono">
+                          {formatStepRate(step.unitRate, step.haveName, step.wantName)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {selectedRoute.leftoverHave !== undefined && selectedRoute.leftoverHave > 0 && (
+                    <div className="cep-uniform-note">
+                      {t('cep.orderLeftover', {
+                        qty: formatSmartOrderQty(selectedRoute.leftoverHave),
+                        unit: shortCurrencyUnitLabel(haveId, rates),
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                cleanOrder && (
+                  <div className="cep-order-box">
+                    <div className="cep-order-title">{t('cep.orderTitleDirect')}</div>
+                    <div className="cep-order-grid">
+                      <div className="cep-order-card">
+                        <div className="cep-order-head">
+                          <span>{t('cep.orderDirect')}</span>
+                          {cleanOrder.direct.leftoverHave !== undefined &&
+                            cleanOrder.direct.leftoverHave > 0 && (
+                              <span className="cep-order-gold mono">
+                                {t('cep.orderLeftInline', {
+                                  qty: formatSmartOrderQty(cleanOrder.direct.leftoverHave),
+                                  unit: shortCurrencyUnitLabel(haveId, rates),
+                                })}
+                              </span>
+                            )}
+                        </div>
+                        <div className="cep-order-pair mono">
+                          <span>
+                            {t('cep.iWant')}: <strong>{formatSmartOrderQty(cleanOrder.direct.wantQty)}</strong>
+                          </span>
+                          <span>
+                            {t('cep.iHave')}: <strong>{formatSmartOrderQty(cleanOrder.direct.haveQty)}</strong>
+                          </span>
+                        </div>
+                        <div className="cep-order-sub mono">{cleanOrder.direct.formattedRatio}</div>
+                      </div>
+                      <div className="cep-order-card cep-order-card-limit">
+                        <div className="cep-order-head">
+                          <span>{t('cep.orderLimit')}</span>
+                          {cleanOrder.limit.leftoverHave !== undefined &&
+                          cleanOrder.limit.leftoverHave > 0 ? (
+                            <span className="cep-order-gold mono">
+                              {t('cep.orderLeftInline', {
+                                qty: formatSmartOrderQty(cleanOrder.limit.leftoverHave),
+                                unit: shortCurrencyUnitLabel(haveId, rates),
+                              })}
+                            </span>
+                          ) : (
+                            cleanOrder.limit.gainPctVsDirect > 0 && (
+                              <span className="cep-limit-gain mono">
+                                +{cleanOrder.limit.gainPctVsDirect.toFixed(1)}%
+                              </span>
+                            )
+                          )}
+                        </div>
+                        <div className="cep-order-pair mono">
+                          <span>
+                            {t('cep.iWant')}: <strong>{formatSmartOrderQty(cleanOrder.limit.wantQty)}</strong>
+                          </span>
+                          <span>
+                            {t('cep.iHave')}: <strong>{formatSmartOrderQty(cleanOrder.limit.haveQty)}</strong>
+                          </span>
+                        </div>
+                        <div className="cep-order-sub mono">
+                          {cleanOrder.limit.isConservativeFallback
+                            ? t('cep.orderFallbackLimit', { pct: '6' })
+                            : cleanOrder.limit.spreadPct !== undefined
+                              ? t('cep.orderLimitGap', {
+                                  ratio: cleanOrder.limit.formattedRatio,
+                                  spread: cleanOrder.limit.spreadPct.toFixed(1),
+                                })
+                              : cleanOrder.limit.formattedRatio}
+                        </div>
+                      </div>
+                    </div>
+                    {cleanOrder.direct.belowOneUnitWarning && (
+                      <div className="cep-order-warn">
+                        <WarningIcon size={11} />
+                        <span>
+                          {qtySide === 'want'
+                            ? t('cep.orderBelowOneWant', {
+                                unit: shortCurrencyUnitLabel(haveId, rates),
+                                wantQty: formatSmartOrderQty(cleanOrder.direct.wantQty),
+                                want: resolveDisplayName(wantId, rates),
+                              })
+                            : t('cep.orderBelowOne', {
+                                min: formatSmartOrderQty(cleanOrder.direct.haveQty),
+                                unit: shortCurrencyUnitLabel(haveId, rates),
+                                want: resolveDisplayName(wantId, rates),
+                              })}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
+            </>
           )}
         </div>
       ) : tab === 'reserves' ? (
@@ -946,12 +1869,19 @@ export function CurrencyExchangePanel({
                         title={t('cep.sendToTradesTitle', { name: row.name })}
                         aria-label={t('cep.sendToTradesAria', { name: row.name })}
                         onClick={() => {
+                          const nextHave =
+                            haveId === row.id
+                              ? row.id === 'divine'
+                                ? 'exalted'
+                                : 'divine'
+                              : haveId;
+                          const smart = resolveSmartDefaultPairState(nextHave, row.id, rates);
+                          setHaveId(nextHave);
                           setWantId(row.id);
-                          if (haveId === row.id) {
-                            const nextHave = row.id === 'divine' ? 'exalted' : 'divine';
-                            setHaveId(nextHave);
-                            setAmountInput(String(smartDefaultQty(nextHave, rates)));
-                          }
+                          setQtySide(smart.qtySide);
+                          setAmountInput(String(smart.qty));
+                          setQtyTouched(false);
+                          emitPairState(row.id, nextHave, smart.qty, smart.qtySide);
                           changeTab('router');
                         }}
                       >
@@ -1045,9 +1975,13 @@ export function CurrencyExchangePanel({
                         className="cep-row-route-btn"
                         title={t('cep.sendToTradesTitle', { name: row.name })}
                         onClick={() => {
+                          const smart = resolveSmartDefaultPairState(row.id, row.quoteCurrency, rates);
                           setHaveId(row.id);
                           setWantId(row.quoteCurrency);
-                          setAmountInput(String(smartDefaultQty(row.id, rates)));
+                          setQtySide(smart.qtySide);
+                          setAmountInput(String(smart.qty));
+                          setQtyTouched(false);
+                          emitPairState(row.quoteCurrency, row.id, smart.qty, smart.qtySide);
                           changeTab('router');
                         }}
                       >

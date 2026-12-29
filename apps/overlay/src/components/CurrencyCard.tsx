@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   computeCurrencyYield,
+  type CoreCurrencyId,
   type CurrencyAdvice,
-  type CurrencyPairComparison,
+  type CurrencyPairEvaluationForQty,
   type CurrencyRatesSnapshot,
   type CurrencySearchEntry,
   type TradeStaticCategory,
@@ -21,7 +22,7 @@ interface CurrencyCardProps {
   onCopyPrice: (text: string) => void;
   onForceTradeSearch: () => void;
   onSelectCurrency?: (entry: CurrencySearchEntry) => void;
-  onOpenExchange?: (haveId: string, stackSize: number) => void;
+  onOpenExchange?: (haveId: string, stackSize: number, wantId?: CoreCurrencyId) => void;
 }
 
 const CATEGORY_KEYS: Record<string, TranslationKey> = {
@@ -90,10 +91,6 @@ function formatSignedDelta(val: number): string {
   return `${rounded >= 0 ? '+' : ''}${rounded.toFixed(1)}%`;
 }
 
-function stripWarningGlyph(label: string): string {
-  return label.replace(/[\u26A0\uFE0F]/g, '').replace(/\s{2,}/g, ' ').trim();
-}
-
 function RelativeSparklineSvg({
   series,
   deltaPct,
@@ -149,9 +146,26 @@ function RelativeSparklineSvg({
   );
 }
 
+function shortPivotName(currency: CoreCurrencyId): string {
+  return currency === 'chaos' ? 'Chaos' : currency === 'divine' ? 'Divine' : 'Exalt';
+}
+
+function formatExRef(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 100) return formatIntSpaces(val);
+  if (val >= 10) return val.toFixed(1).replace(/\.0$/, '');
+  return val.toFixed(2).replace(/\.?0+$/, '');
+}
+
+function formatSignedRatePct(val: number): string {
+  const rounded = Math.round(val * 10) / 10;
+  if (Math.abs(rounded) < 0.05) return '0%';
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}%`;
+}
+
 function renderDeltaCell(
-  comp: CurrencyPairComparison,
-  hasRealMarketComparison: boolean,
+  comp: CurrencyPairEvaluationForQty,
+  mode: 'ggg-net' | 'gold-fallback',
   t: (key: TranslationKey, params?: Record<string, string | number>) => string,
 ): { text: string; className: string } {
   if (!comp.isLiquid) {
@@ -159,22 +173,44 @@ function renderDeltaCell(
   }
   if (!comp.stackReachable) {
     const minStr = comp.minUnitsForOne ? formatIntSpaces(comp.minUnitsForOne) : '?';
+    if (comp.source === 'ggg-cdn' && Math.abs(comp.rateDiffPct) >= 0.1) {
+      const pctText = formatSignedRatePct(comp.rateDiffPct);
+      return {
+        text: t('cc.deltaRateMin', { pct: pctText, count: minStr }),
+        className: comp.rateDiffPct >= 2 ? 'cc-delta-neutral' : 'cc-delta-unreachable',
+      };
+    }
+    if (mode === 'gold-fallback') {
+      return {
+        text: t('cc.deltaSameRateMin', { count: minStr }),
+        className: 'cc-delta-unreachable',
+      };
+    }
     return { text: t('cc.deltaMinUnits', { count: minStr }), className: 'cc-delta-unreachable' };
   }
-  if (!hasRealMarketComparison) {
-    return { text: t('cc.deltaEquiv'), className: 'cc-delta-equiv' };
-  }
-  if (comp.isBest) {
+  if (comp.isBestForQty) {
     return { text: t('cc.deltaBest'), className: 'cc-delta-best' };
   }
-  const rounded = Math.round(comp.deltaNetPct * 10) / 10;
-  if (rounded >= 0) {
-    return { text: `+${rounded.toFixed(1)}%`, className: 'cc-delta-neutral' };
+  if (mode === 'ggg-net') {
+    const rounded = Math.round(comp.rateDiffPct * 10) / 10;
+    if (Math.abs(rounded) < 0.05) {
+      return { text: '0%', className: 'cc-delta-equiv' };
+    }
+    if (rounded > 0) {
+      return { text: `+${rounded.toFixed(1)}%`, className: 'cc-delta-neutral' };
+    }
+    return {
+      text: `${rounded.toFixed(1)}%`,
+      className: rounded <= -5 ? 'cc-delta-bad' : 'cc-delta-warn',
+    };
   }
-  return {
-    text: `${rounded.toFixed(1)}%`,
-    className: rounded <= -5 ? 'cc-delta-bad' : 'cc-delta-warn',
-  };
+  if (comp.roundingLossPct >= 5) {
+    return {
+      text: t('cc.deltaRoundingLoss', { pct: comp.roundingLossPct.toFixed(1) }),
+      className: comp.roundingLossPct >= 10 ? 'cc-delta-bad' : 'cc-delta-warn',
+    };
+  }
+  return { text: t('cc.deltaSameRate'), className: 'cc-delta-equiv' };
 }
 
 export function CurrencyCard({
@@ -187,7 +223,7 @@ export function CurrencyCard({
   onSelectCurrency,
   onOpenExchange,
 }: CurrencyCardProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [qtyInput, setQtyInput] = useState(String(advice.stackSize));
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -205,13 +241,22 @@ export function CurrencyCard({
   }, [qtyInput]);
 
   const yieldCalc = useMemo(
-    () => computeCurrencyYield(advice, parsedQty),
-    [advice, parsedQty],
+    () => computeCurrencyYield(advice, parsedQty, locale),
+    [advice, locale, parsedQty],
   );
+  const liveRanking = yieldCalc.ranking;
+  const effectiveQty = parsedQty > 0 ? parsedQty : advice.stackSize;
+  const bestPairForQty = liveRanking.bestPair;
 
   const catKey = CATEGORY_KEYS[advice.category];
   const categoryLabel = catKey ? t(catKey) : advice.category;
   const liquidityTone = advice.spreadAdvice.liquidity;
+  const localizedLiqLabel =
+    liquidityTone === 'high'
+      ? t('cc.liqHigh')
+      : liquidityTone === 'medium'
+        ? t('cc.liqMedium')
+        : t('cc.liqLow');
 
   const isDivineBenchmark =
     advice.id === 'divine' || advice.relativeTrend.isDivineBenchmark === true;
@@ -247,11 +292,6 @@ export function CurrencyCard({
       ? formatCurrencyInline(advice.unit.divine, 'divine')
       : formatCurrencyInline(advice.unit.chaos, 'chaos');
 
-  const stackPrimaryUnit: 'divine' | 'exalted' =
-    advice.stack.divine >= 1 ? 'divine' : 'exalted';
-  const stackPrimaryValue =
-    stackPrimaryUnit === 'divine' ? advice.stack.divine : advice.stack.exalted;
-
   const copyNote =
     advice.unit.divine >= 1
       ? formatCopyPriceNote(advice.unit.divine, 'divine')
@@ -263,11 +303,56 @@ export function CurrencyCard({
     window.setTimeout(() => setCopiedFlash(false), 1200);
   };
 
-  const reserveLabel = stripWarningGlyph(advice.reserveVerdict.displayLabel);
-  const isCompactReserveLine =
-    !advice.reserveVerdict.diverging &&
-    advice.unit.exalted < 2 &&
-    advice.unit.divine < 0.01;
+  // Live-localized compact trend pill next to Liq. badge (replaces bulky green reserve box)
+  const delta7d = advice.reserveVerdict.delta7dVsDiv;
+  const trendPill = (() => {
+    if (isDivineBenchmark) {
+      return { text: t('cc.trendRef'), className: 'cc-trend-ref' };
+    }
+    if (advice.reserveVerdict.diverging) {
+      return { text: t('cc.trendAlert'), className: 'cc-trend-warning' };
+    }
+    if (advice.reserveVerdict.stage === 'confirmed' && delta7d !== null) {
+      if (delta7d >= 8) {
+        return { text: t('cc.trendRising'), className: 'cc-trend-positive' };
+      }
+      if (delta7d <= -10) {
+        return { text: t('cc.trendFalling'), className: 'cc-trend-negative' };
+      }
+      if (advice.reserveVerdict.tone === 'positive') {
+        return { text: t('cc.trendConfirmed'), className: 'cc-trend-positive' };
+      }
+      return { text: t('cc.trendStable'), className: '' };
+    }
+    return null;
+  })();
+  const trendTooltip = [advice.reserveVerdict.explanation, advice.reserveVerdict.priorTooltip]
+    .filter(Boolean)
+    .join('\n');
+
+  // Live-localized concise spread label (immune to stale cached core locale)
+  const localizedSpreadLabel = (() => {
+    const sa = advice.spreadAdvice;
+    if (sa.source === 'ggg-cdn' && sa.spreadPct !== undefined) {
+      if (sa.mode === 'direct') {
+        return t('cc.spreadDirect');
+      }
+      if (sa.mode === 'limit') {
+        return t('cc.spreadLimit', {
+          spread: Math.round(sa.spreadPct),
+          gain: Math.round(sa.suggestedGainPct ?? 0),
+        });
+      }
+      return t('cc.spreadWide', { spread: Math.round(sa.spreadPct) });
+    }
+    if (sa.liquidity === 'high') {
+      return t('cc.spreadDirectHighVol');
+    }
+    if (sa.liquidity === 'low') {
+      return t('cc.spreadLowLiq');
+    }
+    return t('cc.spreadDirect');
+  })();
 
   const spreadTone =
     advice.spreadAdvice.mode === 'direct'
@@ -306,8 +391,16 @@ export function CurrencyCard({
                 : sourceHint
             }
           >
-            {t('cc.liqPrefix', { label: advice.spreadAdvice.liquidityLabel })}
+            {t('cc.liqPrefix', { label: localizedLiqLabel })}
           </span>
+          {trendPill && (
+            <span
+              className={`cc-trend-pill ${trendPill.className}`}
+              title={trendTooltip}
+            >
+              {trendPill.text}
+            </span>
+          )}
         </div>
         {onSelectCurrency && (
           <button
@@ -335,22 +428,13 @@ export function CurrencyCard({
         />
       )}
 
-      {/* 2. Bloc Valeur unitaire + Total stack + Sparkline */}
+      {/* 2. Unit value + Sparkline */}
       <div className="cc-value-block">
         <div className="cc-value-nums">
           <div className="cc-unit-row">
             <span className="cc-unit-val mono">{primaryUnitText}</span>
             <span className="cc-unit-sep">/ u</span>
             <span className="cc-unit-alt mono">{secondaryUnitText}</span>
-          </div>
-          <div className="cc-stack-total-row">
-            <span className="cc-stack-total-label">
-              {t('cc.stackLabel', { count: advice.stackSize })}
-            </span>
-            <span className="cc-stack-total-val mono">
-              {formatCurrencyInline(stackPrimaryValue, stackPrimaryUnit)}
-              <CurrencyIcon currency={stackPrimaryUnit} staticData={staticData} size={15} />
-            </span>
           </div>
         </div>
 
@@ -372,50 +456,24 @@ export function CurrencyCard({
         )}
       </div>
 
-      {/* 3. Verdict Réserve / Cycle de ligue (sobre sur petites currencies < 2 ex) */}
-      {isCompactReserveLine ? (
-        <div className="cc-reserve-sober" title={advice.reserveVerdict.priorTooltip}>
-          <span className="cc-reserve-sober-label">{reserveLabel}</span>
-        </div>
-      ) : (
-        <div
-          className={`cc-reserve-box cc-reserve-${advice.reserveVerdict.tone} ${
-            isDivineBenchmark ? 'cc-reserve-ref' : ''
-          }`}
-          title={advice.reserveVerdict.priorTooltip}
-        >
-          <div className="cc-reserve-badge-row">
-            {advice.reserveVerdict.diverging && <WarningIcon size={13} className="cc-warn-icon" />}
-            <span className="cc-reserve-title">{reserveLabel}</span>
-            <span className={`cc-reserve-stage ${advice.reserveVerdict.badgeLabel ? 'cc-reserve-stage-ref' : ''}`}>
-              {advice.reserveVerdict.badgeLabel ??
-                (advice.reserveVerdict.stage === 'confirmed'
-                  ? t('cc.stageLeague')
-                  : advice.reserveVerdict.stage === 'diverging'
-                    ? t('cc.stageAlert')
-                    : t('cc.stagePrior'))}
-            </span>
-          </div>
-          <div className="cc-reserve-desc">{advice.reserveVerdict.explanation}</div>
-        </div>
-      )}
-
-      {/* 4. Comparateur triangle Exalt / Chaos / Divine (max 3 lignes) */}
-      {advice.comparisons.length > 0 && (
+      {/* 3. Triangle comparator (Exalt / Chaos / Divine) */}
+      {liveRanking.comparisons.length > 0 && (
         <div className="cc-compare-wrap">
           <div className="cc-compare-head">
             <span>{t('cc.colCurrency')}</span>
             <span>{t('cc.colRatio')}</span>
-            <span>{advice.hasRealMarketComparison ? t('cc.colVsBest') : t('cc.colStack')}</span>
+            <span>{t('cc.colVsBest')}</span>
             <span>{t('cc.colGoldEst')}</span>
           </div>
-          {advice.comparisons.slice(0, 3).map((comp) => {
-            const delta = renderDeltaCell(comp, advice.hasRealMarketComparison, t);
-            const rowTitle =
+          {liveRanking.comparisons.slice(0, 3).map((comp) => {
+            const delta = renderDeltaCell(comp, liveRanking.mode, t);
+            const isEligible = comp.isLiquid && comp.stackReachable;
+            const isClickable = isEligible && Boolean(onOpenExchange);
+            const baseTitle =
               comp.illiquidReason ??
               (!comp.stackReachable && comp.minUnitsForOne
                 ? t('cc.rowStackTooSmall', {
-                    stack: advice.stackSize,
+                    stack: effectiveQty,
                     min: formatIntSpaces(comp.minUnitsForOne),
                     curr: comp.displayName,
                   })
@@ -426,21 +484,72 @@ export function CurrencyCard({
                       unit: comp.shortLabel,
                     })
                   : t('cc.rowNinjaTooltip'));
-            return (
-              <div
-                key={comp.currency}
-                className={`cc-compare-row ${comp.isBest && advice.hasRealMarketComparison ? 'cc-compare-row-best' : ''} ${!comp.isLiquid || !comp.stackReachable ? 'cc-compare-row-dim' : ''}`}
-                title={rowTitle}
-              >
+            const goldDetailTitle =
+              isEligible && !comp.isBestForQty && bestPairForQty && comp.goldDiffVsBest > 0
+                ? comp.goldMultipleVsBest >= 2
+                  ? t('cc.rowGoldMultipleTitle', {
+                      mult: comp.goldMultipleVsBest.toFixed(1).replace(/\.0$/, ''),
+                      best: shortPivotName(bestPairForQty.currency),
+                      diff: formatGold(comp.goldDiffVsBest),
+                    })
+                  : t('cc.rowGoldDiffTitle', {
+                      diff: formatGold(comp.goldDiffVsBest),
+                      best: shortPivotName(bestPairForQty.currency),
+                    })
+                : null;
+            const rowTitle = [baseTitle, goldDetailTitle, isClickable ? t('cc.openRowInExchange') : null]
+              .filter(Boolean)
+              .join(' · ');
+            const refRateTitle =
+              comp.currency === 'chaos'
+                ? t('cc.refRateChaos', { ex: formatExRef(advice.chaosInExalted) })
+                : comp.currency === 'divine'
+                  ? t('cc.refRateDiv', { ex: formatExRef(advice.divineInExalted) })
+                  : undefined;
+            const rowClass = [
+              'cc-compare-row',
+              comp.isBestForQty ? 'cc-compare-row-best' : '',
+              !isEligible ? 'cc-compare-row-dim' : '',
+              isClickable ? 'cc-compare-row-clickable' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const rowContent = (
+              <>
                 <span className="cc-pair-curr">
                   <CurrencyIcon currency={comp.currency} staticData={staticData} size={14} />
-                  <span>{comp.shortLabel === 'chaos' ? 'Chaos' : comp.shortLabel === 'div' ? 'Divine' : 'Exalt'}</span>
+                  <span>{shortPivotName(comp.currency)}</span>
                 </span>
-                <span className="cc-pair-rate mono">{comp.formattedRatio}</span>
+                <span className="cc-pair-rate mono">
+                  <span>{comp.formattedRatio}</span>
+                  {comp.currency !== 'exalted' && (
+                    <span className="cc-pair-ex-eq" title={refRateTitle}>
+                      {t('cc.ratioExEq', { ex: formatExRef(comp.unitExEquivalent) })}
+                    </span>
+                  )}
+                </span>
                 <span className={`cc-pair-delta mono ${delta.className}`}>{delta.text}</span>
                 <span className="cc-pair-gold mono">
-                  {comp.stackReachable ? `~${formatGold(comp.estimatedGoldForStack)}` : '—'}
+                  {comp.stackReachable ? formatGold(comp.estimatedGoldForStack) : '—'}
                 </span>
+              </>
+            );
+            if (isClickable && onOpenExchange) {
+              return (
+                <button
+                  key={comp.currency}
+                  type="button"
+                  className={rowClass}
+                  title={rowTitle}
+                  onClick={() => onOpenExchange(advice.id, effectiveQty, comp.currency)}
+                >
+                  {rowContent}
+                </button>
+              );
+            }
+            return (
+              <div key={comp.currency} className={rowClass} title={rowTitle}>
+                {rowContent}
               </div>
             );
           })}
@@ -464,7 +573,7 @@ export function CurrencyCard({
         </div>
       )}
 
-      {/* 5. Calculateur rapide de quantité */}
+      {/* 4. Single compact quantity + stack result row */}
       <div className="cc-calc-row">
         <label className="cc-calc-label" htmlFor="cc-qty-input">
           {t('common.qty')}
@@ -479,11 +588,40 @@ export function CurrencyCard({
           aria-label={t('cc.qtyAria')}
         />
         <div className="cc-calc-outputs mono">
-          <span>{formatCurrencyInline(yieldCalc.exalted, 'exalted')}</span>
-          <span className="cc-calc-sep">·</span>
-          <span>{formatCurrencyInline(yieldCalc.chaos, 'chaos')}</span>
-          <span className="cc-calc-sep">·</span>
-          <span>{formatCurrencyInline(yieldCalc.divine, 'divine')}</span>
+          {bestPairForQty && parsedQty > 0 ? (
+            <>
+              <span className="cc-calc-arrow">→</span>
+              <span className="cc-calc-best">
+                {`${formatIntSpaces(bestPairForQty.wholeQuoteUnitsForStack)} ${bestPairForQty.shortLabel}`}
+              </span>
+              {bestPairForQty.currency !== 'exalted' && (
+                <>
+                  <span className="cc-calc-sep">·</span>
+                  <span>{formatCurrencyInline(yieldCalc.exalted, 'exalted')}</span>
+                </>
+              )}
+              {bestPairForQty.currency !== 'chaos' && bestPairForQty.currency === 'exalted' && (
+                <>
+                  <span className="cc-calc-sep">·</span>
+                  <span>{formatCurrencyInline(yieldCalc.chaos, 'chaos')}</span>
+                </>
+              )}
+              {bestPairForQty.currency !== 'divine' && (
+                <>
+                  <span className="cc-calc-sep">·</span>
+                  <span>{formatCurrencyInline(yieldCalc.divine, 'divine')}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span>{formatCurrencyInline(yieldCalc.exalted, 'exalted')}</span>
+              <span className="cc-calc-sep">·</span>
+              <span>{formatCurrencyInline(yieldCalc.chaos, 'chaos')}</span>
+              <span className="cc-calc-sep">·</span>
+              <span>{formatCurrencyInline(yieldCalc.divine, 'divine')}</span>
+            </>
+          )}
           {yieldCalc.recommendedGold !== null && yieldCalc.recommendedGold > 0 && parsedQty > 0 && (
             <>
               <span className="cc-calc-sep">·</span>
@@ -491,20 +629,20 @@ export function CurrencyCard({
                 className={yieldCalc.accumulateWarning ? 'cc-gold-warn' : 'cc-gold-ok'}
                 title={t('cc.goldPairTitle', { curr: yieldCalc.recommendedCurrency ?? '' })}
               >
-                ~{formatGold(yieldCalc.recommendedGold)}
+                {formatGold(yieldCalc.recommendedGold)}
               </span>
             </>
           )}
         </div>
       </div>
 
-      {/* 6. Conseil Exchange (1 ligne) + actions discrètes */}
+      {/* 5. Footer: concise localized spread signal + actions */}
       <div className="cc-footer-row">
         <div
           className={`cc-spread-line ${spreadTone}`}
           title={advice.spreadAdvice.warning ?? sourceHint}
         >
-          <span>{advice.spreadAdvice.label}</span>
+          <span>{localizedSpreadLabel}</span>
           {advice.spreadAdvice.warning && (
             <WarningIcon size={12} className="cc-warn-icon-inline" />
           )}
@@ -514,7 +652,9 @@ export function CurrencyCard({
             <button
               type="button"
               className="cc-action-btn"
-              onClick={() => onOpenExchange(advice.id, advice.stackSize)}
+              onClick={() =>
+                onOpenExchange(advice.id, effectiveQty, yieldCalc.bestCurrency ?? undefined)
+              }
               title={t('cc.openExchangeTitle')}
             >
               <BalanceIcon size={12} />
