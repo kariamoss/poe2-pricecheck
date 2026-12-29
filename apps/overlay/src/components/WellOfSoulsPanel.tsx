@@ -1,4 +1,9 @@
-import type { WellOfSoulsOption } from '@poe2-pricecheck/core';
+import {
+  areAllWellOptionsSameAffixSlot,
+  formatWellModDisplayText,
+  type WellOfSoulsOption,
+} from '@poe2-pricecheck/core';
+import type { ReactNode } from 'react';
 import { useI18n } from '../i18n/index.js';
 import type { WellOfSoulsUiState } from '../utils/item-history.js';
 import { AlertTriangleIcon, EstimateCoinIcon, WellOrbIcon } from './Icons.js';
@@ -20,6 +25,39 @@ function weightTone(score: number): 'high' | 'mid' | 'low' {
   if (score >= 2.8) return 'high';
   if (score >= 1.5) return 'mid';
   return 'low';
+}
+
+const INLINE_PAREN_RANGE_RE = /(\(\s*[+-]?\d+(?:[.,]\d+)?\s*-\s*[+-]?\d+(?:[.,]\d+)?\s*\))/g;
+
+function renderModTextWithRollRange(opt: WellOfSoulsOption): ReactNode {
+  const displayText = opt.displayText || formatWellModDisplayText(opt);
+  const rollRange = opt.rollRange;
+  if (!rollRange || rollRange.isFixed) {
+    return displayText;
+  }
+
+  const parts = displayText.split(INLINE_PAREN_RANGE_RE);
+  if (parts.length <= 1) {
+    return displayText;
+  }
+
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      return (
+        <span
+          key={`rr-${idx}`}
+          className={`well-roll-range well-roll-range-${rollRange.quality} mono`}
+        >
+          {part}
+        </span>
+      );
+    }
+    return part;
+  });
+}
+
+function stripLeadingTilde(value: string): string {
+  return value.replace(/^~\s*/, '');
 }
 
 export function WellOfSoulsPanel({
@@ -59,6 +97,10 @@ export function WellOfSoulsPanel({
     count === 3
       ? t('well.title3')
       : t('well.titleCount', { count });
+  const showSlotBadge = !(
+    evalData.allSameAffixSlot ??
+    areAllWellOptionsSameAffixSlot(options, evalData.slotAffixType)
+  );
 
   return (
     <div className="well-panel" role="region" aria-label={t('well.ariaLabel')}>
@@ -88,6 +130,33 @@ export function WellOfSoulsPanel({
                   ? 'well-price-delta-up'
                   : 'well-price-delta-down'
                 : '';
+            const showSynergy = Math.abs(opt.synergyDelta) >= 0.25;
+            const showUnmapped = !opt.resolved;
+            const hasMetaLeft = showSynergy || showUnmapped;
+
+            const rollRange = opt.rollRange;
+            const rollTooltip = rollRange
+              ? rollRange.isFixed
+                ? t('well.rollFixedTitle', { min: rollRange.min })
+                : rollRange.quality === 'max'
+                  ? t('well.rollMaxTitle', {
+                      min: rollRange.min,
+                      max: rollRange.max,
+                      pct: rollRange.rollPct,
+                    })
+                  : rollRange.quality === 'min'
+                    ? t('well.rollMinTitle', {
+                        min: rollRange.min,
+                        max: rollRange.max,
+                        pct: rollRange.rollPct,
+                      })
+                    : t('well.rollPctTitle', {
+                        min: rollRange.min,
+                        max: rollRange.max,
+                        pct: rollRange.rollPct,
+                      })
+              : undefined;
+            const modTitle = rollTooltip ? `${rollTooltip}\n${opt.rawText}` : opt.rawText;
 
             return (
               <div
@@ -96,7 +165,7 @@ export function WellOfSoulsPanel({
                   opt.isRecommended ? 'well-choice-recommended' : ''
                 }`}
               >
-                <div className="well-choice-top">
+                <div className="well-choice-main">
                   <div className="well-choice-left">
                     <span
                       className={`well-rank-badge ${
@@ -111,23 +180,49 @@ export function WellOfSoulsPanel({
                       {opt.isRecommended ? `★ #${opt.rank}` : `#${opt.rank}`}
                     </span>
 
-                    <span
-                      className={`mod-badge ${
-                        opt.affixType === 'prefix' ? 'mod-badge-prefix' : 'mod-badge-suffix'
-                      }`}
-                      title={
-                        opt.tierTooltip ??
-                        (opt.affixType === 'prefix' ? 'Prefix' : 'Suffix')
-                      }
-                    >
-                      {opt.tierLabel}
-                    </span>
+                    {showSlotBadge && (
+                      <span
+                        className={`mod-badge ${
+                          opt.affixType === 'prefix' ? 'mod-badge-prefix' : 'mod-badge-suffix'
+                        }`}
+                        title={
+                          opt.tierTooltip ??
+                          (opt.affixType === 'prefix' ? 'Prefix' : 'Suffix')
+                        }
+                      >
+                        {opt.tierLabel}
+                      </span>
+                    )}
 
-                    <span className="well-mod-text" title={opt.rawText}>
-                      {opt.cleanedText || opt.rawText}
+                    <span className="well-mod-text" title={modTitle}>
+                      {renderModTextWithRollRange(opt)}
                     </span>
                   </div>
 
+                  {hasMetaLeft && (
+                    <div className="well-deltas">
+                      {showSynergy && (
+                        <span
+                          className={`well-synergy-badge ${
+                            opt.synergyKind === 'conflict'
+                              ? 'well-synergy-neg'
+                              : 'well-synergy-pos'
+                          }`}
+                          title={`${opt.synergyReason || (opt.synergyKind === 'conflict' ? t('filter.offBuild') : t('filter.synergy'))} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`}
+                        >
+                          {opt.synergyKind === 'conflict'
+                            ? `${t('filter.offBuild')} ${opt.synergyDelta.toFixed(1)}`
+                            : `${t('filter.synergy')} +${opt.synergyDelta.toFixed(1)}`}
+                        </span>
+                      )}
+                      {showUnmapped && (
+                        <span className="well-unmatched-chip">{t('well.unmapped')}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="well-choice-aside">
                   <div className="well-choice-right">
                     {priceInfo?.status === 'loading' ? (
                       <span className="well-price-loading">
@@ -140,7 +235,18 @@ export function WellOfSoulsPanel({
                           priceInfo.totalHits ?? priceInfo.estimate?.stats.totalHits;
                         const confidenceScore =
                           priceInfo.confidenceScore ?? priceInfo.estimate?.confidence.score;
+                        const hasPrice = Boolean(
+                          priceInfo.estimate?.hasEstimate ||
+                            priceInfo.estimate?.nativeFloorPrice,
+                        );
+                        const isNoComparable =
+                          !hasPrice &&
+                          (totalHits === 0 ||
+                            /no comparable|aucun comparable/i.test(
+                              priceInfo.displayPrice ?? '',
+                            ));
                         const isLowReliability =
+                          isNoComparable ||
                           (totalHits !== undefined && totalHits < 5) ||
                           (confidenceScore !== undefined && confidenceScore < 45);
                         const hitsLabel =
@@ -163,29 +269,41 @@ export function WellOfSoulsPanel({
 
                         return (
                           <div className="well-price-group">
-                            <div
-                              className={`well-price-pill mono ${
-                                isLowReliability ? 'well-price-pill-warn' : ''
-                              }`}
-                              title={reliabilityTitle}
-                            >
-                              <span className="well-price-val">{priceInfo.displayPrice}</span>
-                              {priceInfo.deltaFormatted && (
-                                <span className={`well-price-delta ${deltaClass}`}>
-                                  {priceInfo.deltaFormatted}
+                            {isNoComparable ? (
+                              <div
+                                className="well-price-pill well-price-pill-warn mono"
+                                title={reliabilityTitle}
+                              >
+                                <AlertTriangleIcon size={11} />
+                                <span>{t('well.noComparableShort')}</span>
+                              </div>
+                            ) : (
+                              <div
+                                className={`well-price-pill mono ${
+                                  isLowReliability ? 'well-price-pill-warn' : ''
+                                }`}
+                                title={reliabilityTitle}
+                              >
+                                <span className="well-price-val">
+                                  {stripLeadingTilde(priceInfo.displayPrice ?? '')}
                                 </span>
-                              )}
-                              {isLowReliability ? (
-                                <span className="well-price-hits well-price-hits-warn">
-                                  <AlertTriangleIcon size={11} />
-                                  <span>{hitsLabel ?? t('well.lowLabel')}</span>
-                                </span>
-                              ) : (
-                                hitsLabel && (
-                                  <span className="well-price-hits">· {hitsLabel}</span>
-                                )
-                              )}
-                            </div>
+                                {priceInfo.deltaFormatted && (
+                                  <span className={`well-price-delta ${deltaClass}`}>
+                                    {priceInfo.deltaFormatted}
+                                  </span>
+                                )}
+                                {isLowReliability ? (
+                                  <span className="well-price-hits well-price-hits-warn">
+                                    <AlertTriangleIcon size={11} />
+                                    <span>{hitsLabel ?? t('well.lowLabel')}</span>
+                                  </span>
+                                ) : (
+                                  hitsLabel && (
+                                    <span className="well-price-hits">· {hitsLabel}</span>
+                                  )
+                                )}
+                              </div>
+                            )}
                             {priceInfo.tradeUrl && (
                               <button
                                 type="button"
@@ -213,7 +331,9 @@ export function WellOfSoulsPanel({
                         title={
                           priceInfo?.stale
                             ? t('well.staleTitle', {
-                                prev: priceInfo.displayPrice ? ` (${priceInfo.displayPrice})` : '',
+                                prev: priceInfo.displayPrice
+                                  ? ` (${stripLeadingTilde(priceInfo.displayPrice)})`
+                                  : '',
                               })
                             : priceInfo?.status === 'error' && priceInfo.error
                               ? t('well.errorRetryTitle', { error: priceInfo.error })
@@ -232,31 +352,6 @@ export function WellOfSoulsPanel({
                           </>
                         )}
                       </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="well-choice-meta-row">
-                  <div className="well-deltas">
-                    {Math.abs(opt.synergyDelta) >= 0.25 && (
-                      <span
-                        className={`well-synergy-badge ${
-                          opt.synergyKind === 'conflict' ? 'well-synergy-neg' : 'well-synergy-pos'
-                        }`}
-                        title={`${opt.synergyReason || (opt.synergyKind === 'conflict' ? t('filter.offBuild') : t('filter.synergy'))} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`}
-                      >
-                        {opt.synergyKind === 'conflict'
-                          ? `${t('filter.offBuild')} ${opt.synergyDelta.toFixed(1)}`
-                          : `${t('filter.synergy')} +${opt.synergyDelta.toFixed(1)}`}
-                      </span>
-                    )}
-                    {opt.statDeltas.slice(0, 3).map((d) => (
-                      <span key={d.key} className="well-delta-chip mono">
-                        {d.formatted}
-                      </span>
-                    ))}
-                    {!opt.resolved && (
-                      <span className="well-unmatched-chip">{t('well.unmapped')}</span>
                     )}
                   </div>
 

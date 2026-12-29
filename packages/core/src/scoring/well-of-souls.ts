@@ -67,6 +67,35 @@ export interface WellOfSoulsOcrLine {
   height?: number;
 }
 
+export type WellRollQuality = 'min' | 'mid' | 'high' | 'max';
+
+export interface WellRollBound {
+  min: number;
+  max: number;
+}
+
+export interface WellChoiceRollRange {
+  /** Primary roll range (first value in the mod line). */
+  min: number;
+  max: number;
+  /** Optional secondary roll range for 2-value mods (e.g. "Adds X to Y Damage"). */
+  secondary?: WellRollBound;
+  /** 0..100 integer percentage across the range (100 when min === max). */
+  rollPct: number;
+  /** Discretized roll quality bucket. */
+  quality: WellRollQuality;
+  /** True when the range has a single fixed value (min === max). */
+  isFixed: boolean;
+  /** Source of the resolved range. */
+  source: 'inline' | 'tier' | 'table';
+}
+
+export interface WellRollItemContext {
+  category: string;
+  itemLevel?: number | undefined;
+  baseType?: string | undefined;
+}
+
 export interface WellOfSoulsOption {
   /** Original 0-based index from the 3 Well of Souls choices */
   index: number;
@@ -76,6 +105,10 @@ export interface WellOfSoulsOption {
   rawText: string;
   /** OCR-cleaned and normalized mod text */
   cleanedText: string;
+  /** Display-ready mod text with normalized casing and inline `(min-max)` range when known */
+  displayText: string;
+  /** Resolved roll range and quality metric, when known */
+  rollRange?: WellChoiceRollRange;
   /** Whether StatMatcher resolved this line to a Trade2 stat */
   resolved: boolean;
   /** Prefix or Suffix slot */
@@ -116,6 +149,8 @@ export interface WellOfSoulsOption {
 
 export interface WellOfSoulsEvaluation {
   slotAffixType: AffixType;
+  /** True when all detected options share the same Prefix/Suffix slot (header already communicates it). */
+  allSameAffixSlot: boolean;
   options: WellOfSoulsOption[];
   recommendedOption: WellOfSoulsOption | null;
 }
@@ -568,6 +603,322 @@ const LOCAL_DEFENCE_PCT_TIERS: readonly TierBracket[] = [
   { minIlvl: 15, min: 24, max: 38 },
   { minIlvl: 1, min: 10, max: 23 },
 ];
+
+/**
+ * Verified PoE2DB roll ranges for basic jewels (Emerald / Ruby / Sapphire),
+ * including common Desecrated Well of Souls suffixes.
+ * Keyed by bare Trade2 stat ID (without `explicit.` / `desecrated.` prefix).
+ */
+const JEWEL_ROLL_RANGES: Readonly<Record<string, WellRollBound>> = {
+  // Desecrated attribute % suffixes (Jewels)
+  stat_656461285: { min: 1, max: 2 }, // #% increased Intelligence
+  stat_734614379: { min: 1, max: 2 }, // #% increased Strength
+  stat_4139681126: { min: 1, max: 2 }, // #% increased Dexterity
+
+  // Common basic jewel suffixes
+  stat_1829102168: { min: 6, max: 9 }, // #% increased Duration of Damaging Ailments on Enemies
+  stat_3741323227: { min: 6, max: 9 }, // #% increased Flask Effect Duration
+  stat_3377888098: { min: 6, max: 9 }, // #% increased Skill Effect Duration
+  stat_681332047: { min: 2, max: 4 }, // #% increased Attack Speed
+  stat_2891184298: { min: 2, max: 4 }, // #% increased Cast Speed
+  stat_3556824919: { min: 12, max: 18 }, // #% increased Critical Damage Bonus
+  stat_1839076647: { min: 8, max: 12 }, // #% increased Projectile Damage
+  stat_789117908: { min: 8, max: 12 }, // #% increased Mana Regeneration Rate
+
+  // Common basic jewel prefixes
+  stat_2106365538: { min: 12, max: 18 }, // #% increased Evasion Rating
+  stat_2866361420: { min: 12, max: 18 }, // #% increased Armour
+  stat_2482852589: { min: 12, max: 18 }, // #% increased maximum Energy Shield
+  stat_4188894176: { min: 9, max: 12 }, // #% increased Damage with Bows
+  stat_3962278098: { min: 8, max: 12 }, // #% increased Fire Damage
+  stat_3291658075: { min: 8, max: 12 }, // #% increased Cold Damage
+  stat_736967255: { min: 8, max: 12 }, // #% increased Chaos Damage
+  stat_3141070085: { min: 8, max: 12 }, // #% increased Elemental Damage
+  stat_2974417149: { min: 8, max: 12 }, // #% increased Spell Damage
+  stat_2843214518: { min: 8, max: 12 }, // #% increased Attack Damage
+};
+
+const INLINE_ROLL_RANGE_RE =
+  /([+-]?\d+(?:[.,]\d+)?)\s*\(\s*([+-]?\d+(?:[.,]\d+)?)\s*[-\u2013\u2014]\s*([+-]?\d+(?:[.,]\d+)?)\s*\)/g;
+const NUMERIC_VALUE_TOKEN_RE = /[+-]?\d+(?:[.,]\d+)?/g;
+const TRAILING_STAT_SCOPE_RE =
+  /\s*\((?:local|global|jewel|charm|flask|weapons|armour|jewellery|tablets|gold piles)\)\s*$/i;
+const ALPHA_WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:'[A-Za-zÀ-ÖØ-öø-ÿ]+)?/g;
+
+function parseNumericToken(token: string): number {
+  return Number.parseFloat(token.replace(',', '.'));
+}
+
+function formatRollBound(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? `${rounded}` : `${rounded}`;
+}
+
+function computeRollQuality(value: number, min: number, max: number): {
+  rollPct: number;
+  quality: WellRollQuality;
+  isFixed: boolean;
+} {
+  const isFixed = Math.abs(max - min) < 1e-6;
+  if (isFixed) {
+    return { rollPct: 100, quality: 'max', isFixed: true };
+  }
+  const ratio = Math.min(1, Math.max(0, (value - min) / (max - min)));
+  const rollPct = Math.round(ratio * 100);
+  let quality: WellRollQuality;
+  if (value >= max - 1e-6 || rollPct >= 100) {
+    quality = 'max';
+  } else if (rollPct >= 67) {
+    quality = 'high';
+  } else if (value <= min + 1e-6 || rollPct <= 0) {
+    quality = 'min';
+  } else {
+    quality = 'mid';
+  }
+  return { rollPct, quality, isFixed: false };
+}
+
+function extractInlineRollRanges(text: string): Array<{
+  value: number;
+  min: number;
+  max: number;
+}> {
+  const results: Array<{ value: number; min: number; max: number }> = [];
+  if (!text) return results;
+  for (const match of text.matchAll(INLINE_ROLL_RANGE_RE)) {
+    const val = parseNumericToken(match[1]!);
+    const rawMin = parseNumericToken(match[2]!);
+    const rawMax = parseNumericToken(match[3]!);
+    if (!Number.isFinite(val) || !Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+      continue;
+    }
+    const min = Math.min(rawMin, rawMax);
+    const max = Math.max(rawMin, rawMax);
+    results.push({ value: val, min, max });
+  }
+  return results;
+}
+
+/**
+ * Pure resolver computing the `(min-max)` roll range and quality metric for a Well of Souls choice:
+ * 1. If `(min-max)` is already present inline in the captured text, extracts it directly (supports 2 ranges).
+ * 2. Otherwise checks verified basic Jewel ranges (excluding Time-Lost jewels).
+ * 3. Otherwise uses the matched gear tier bracket for single-value mods (never inventing values for unknown mods
+ *    or misleading average brackets on 2-value flat damage mods).
+ */
+export function resolveWellChoiceRollRange(
+  choice: Pick<WellOfSoulsOption, 'rawText' | 'cleanedText' | 'statMatch'> & {
+    roll?: ModRollInfo | undefined;
+  },
+  itemContext: WellRollItemContext,
+): WellChoiceRollRange | undefined {
+  // 1. Inline (min-max) already captured from text
+  const inlineText = choice.cleanedText || choice.rawText;
+  let inline = extractInlineRollRanges(inlineText);
+  if (inline.length === 0 && choice.rawText && choice.rawText !== inlineText) {
+    inline = extractInlineRollRanges(choice.rawText);
+  }
+  if (inline.length > 0) {
+    const first = inline[0]!;
+    const second = inline[1];
+    const q = computeRollQuality(first.value, first.min, first.max);
+    return {
+      min: first.min,
+      max: first.max,
+      ...(second ? { secondary: { min: second.min, max: second.max } } : {}),
+      rollPct: q.rollPct,
+      quality: q.quality,
+      isFixed: q.isFixed,
+      source: 'inline',
+    };
+  }
+
+  const statMatch = choice.statMatch;
+  if (!statMatch || statMatch.values.length === 0) {
+    return undefined;
+  }
+
+  const bareStatId = statMatch.baseStatId.split('|')[0] ?? statMatch.baseStatId;
+  const isTimeLost =
+    /\btime-lost\b/i.test(itemContext.baseType ?? '') ||
+    TIME_LOST_PREFIX_RE.test(statMatch.templateText);
+
+  // 2. Basic Jewel verified roll ranges (single-value stats only, never Time-Lost)
+  if (itemContext.category === 'jewel' && !isTimeLost && statMatch.values.length === 1) {
+    const bound = JEWEL_ROLL_RANGES[bareStatId];
+    if (bound) {
+      const value = statMatch.values[0]!.value;
+      // Do not display an incompatible range if a future patch shifts values outside the known bracket
+      if (value < bound.min - 0.01 || value > bound.max + 0.01) {
+        return undefined;
+      }
+      const q = computeRollQuality(value, bound.min, bound.max);
+      return {
+        min: bound.min,
+        max: bound.max,
+        rollPct: q.rollPct,
+        quality: q.quality,
+        isFixed: q.isFixed,
+        source: 'table',
+      };
+    }
+    return undefined;
+  }
+
+  // 3. Gear tier bracket (single-value mods only; 2-value damage brackets store averages, not separate bounds)
+  if (statMatch.values.length === 1) {
+    const value = statMatch.values[0]!.value;
+    const rollInfo =
+      choice.roll ??
+      calculateModTier(
+        statMatch,
+        itemContext.category,
+        itemContext.itemLevel,
+        itemContext.baseType,
+      ).roll;
+    if (rollInfo && Number.isFinite(rollInfo.min) && Number.isFinite(rollInfo.max)) {
+      const min = Math.min(rollInfo.min, rollInfo.max);
+      const max = Math.max(rollInfo.min, rollInfo.max);
+      if (value < min - 0.01 || value > max + 0.01) {
+        return undefined;
+      }
+      const q = computeRollQuality(value, min, max);
+      return {
+        min,
+        max,
+        rollPct: q.rollPct,
+        quality: q.quality,
+        isFixed: q.isFixed,
+        source: 'tier',
+      };
+    }
+  }
+
+  return undefined;
+}
+
+function isAllCapsText(text: string): boolean {
+  const hasLetter = /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(text);
+  return hasLetter && text === text.toUpperCase();
+}
+
+function buildTemplateWordCasing(templateText?: string): {
+  words: Map<string, string>;
+  firstWord: { lower: string; cased: string } | null;
+} {
+  const words = new Map<string, string>();
+  let firstWord: { lower: string; cased: string } | null = null;
+  if (!templateText) {
+    return { words, firstWord };
+  }
+
+  const cleaned = templateText
+    .replace(TRAILING_STAT_SCOPE_RE, '')
+    .replace(/\[([^\]]+)\]/g, (_, inner: string) => inner.replace(/\|/g, ' '))
+    .trim();
+
+  const firstTokenMatch = /^[A-Za-zÀ-ÖØ-öø-ÿ]+(?:'[A-Za-zÀ-ÖØ-öø-ÿ]+)?/.exec(cleaned);
+  if (firstTokenMatch) {
+    firstWord = {
+      lower: firstTokenMatch[0].toLowerCase(),
+      cased: firstTokenMatch[0],
+    };
+  }
+
+  for (const match of cleaned.matchAll(ALPHA_WORD_RE)) {
+    const word = match[0];
+    const lower = word.toLowerCase();
+    const isLeading = firstWord !== null && match.index === 0;
+    if (!words.has(lower) || !isLeading) {
+      words.set(lower, word);
+    }
+  }
+
+  return { words, firstWord };
+}
+
+/**
+ * Normalizes ALL CAPS OCR text from PoE2 SmallCaps rendering to the exact mixed casing
+ * of the resolved Trade2 `templateText` (falling back to natural lowercase / sentence case).
+ */
+export function normalizeWellModTextCasing(text: string, templateText?: string): string {
+  if (!text || !isAllCapsText(text)) {
+    return text;
+  }
+
+  const { words, firstWord } = buildTemplateWordCasing(templateText);
+  const leadingWordOffset = text.search(/[A-Za-zÀ-ÖØ-öø-ÿ]/);
+  const startsWithWord = leadingWordOffset === text.search(/\S/);
+
+  return text.replace(ALPHA_WORD_RE, (word, offset: number) => {
+    const lower = word.toLowerCase();
+    if (offset === leadingWordOffset && startsWithWord) {
+      if (firstWord && firstWord.lower === lower) {
+        return firstWord.cased;
+      }
+      const mapped = words.get(lower);
+      if (mapped) {
+        return mapped;
+      }
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    }
+    return words.get(lower) ?? lower;
+  });
+}
+
+/**
+ * Formats a Well of Souls choice line with normalized mixed casing and inline `(min-max)` roll range
+ * matching standard PoE2 item affixes (e.g. `6(6-9)% increased Duration of Damaging Ailments on Enemies`).
+ * Fixed ranges (`min === max`) are left clean without a redundant `(X-X)` suffix.
+ */
+export function formatWellModDisplayText(
+  choice: Pick<WellOfSoulsOption, 'rawText' | 'cleanedText' | 'statMatch'> & {
+    rollRange?: WellChoiceRollRange | undefined;
+  },
+): string {
+  const baseText = choice.cleanedText || choice.rawText;
+  const normalized = normalizeWellModTextCasing(baseText, choice.statMatch?.templateText);
+  const rollRange = choice.rollRange;
+  if (!rollRange || rollRange.isFixed) {
+    return normalized;
+  }
+
+  // Already has inline (min-max)
+  if (extractInlineRollRanges(normalized).length > 0) {
+    return normalized;
+  }
+
+  let matchIndex = 0;
+  return normalized.replace(NUMERIC_VALUE_TOKEN_RE, (numToken) => {
+    matchIndex++;
+    if (matchIndex === 1) {
+      return `${numToken}(${formatRollBound(rollRange.min)}-${formatRollBound(rollRange.max)})`;
+    }
+    if (
+      matchIndex === 2 &&
+      rollRange.secondary &&
+      Math.abs(rollRange.secondary.max - rollRange.secondary.min) >= 1e-6
+    ) {
+      return `${numToken}(${formatRollBound(rollRange.secondary.min)}-${formatRollBound(rollRange.secondary.max)})`;
+    }
+    return numToken;
+  });
+}
+
+/**
+ * Returns true when every option in the Well of Souls evaluation shares the same Prefix/Suffix slot
+ * (so per-row `P` / `S` badges would only duplicate the header tag).
+ */
+export function areAllWellOptionsSameAffixSlot(
+  options: ReadonlyArray<Pick<WellOfSoulsOption, 'affixType'>>,
+  slotAffixType?: AffixType,
+): boolean {
+  if (options.length === 0) {
+    return true;
+  }
+  const expected = slotAffixType ?? options[0]!.affixType;
+  return options.every((opt) => opt.affixType === expected);
+}
 
 /**
  * Cleans a raw OCR line from the Well of Souls panel:
@@ -1077,7 +1428,6 @@ function formatDeltaNum(val: number): string {
 function buildStatDeltas(
   before: WellOfSoulsAggregatedStats,
   after: WellOfSoulsAggregatedStats,
-  statMatch: StatMatch | null,
   locale: CoreLocale = DEFAULT_CORE_LOCALE,
 ): WellOfSoulsStatDelta[] {
   const isFr = locale === 'fr';
@@ -1124,26 +1474,6 @@ function buildStatDeltas(
       delta: Math.round(diff * 100) / 100,
       formatted: `${sign}${formatDeltaNum(diff)}${unit} ${spec.label}`,
     });
-  }
-
-  // Fallback for stats not covered by the aggregate buckets (e.g. +Gem Level, Crit, Leech)
-  if (deltas.length === 0 && statMatch && statMatch.values.length > 0) {
-    const scalar = getScalarFromMatch(statMatch);
-    if (scalar !== null && Math.abs(scalar) >= 0.05) {
-      const sign = scalar > 0 ? '+' : '';
-      const shortTemplate = statMatch.templateText
-        .replace(TIME_LOST_PREFIX_RE, '')
-        .replace(/\+#|#%?|to maximum |increased |of all |Skills/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const shortLabel = shortTemplate.length > 22 ? `${shortTemplate.slice(0, 21)}…` : shortTemplate;
-      deltas.push({
-        key: statMatch.baseStatId,
-        label: shortLabel || 'Stat',
-        delta: scalar,
-        formatted: `${sign}${formatDeltaNum(scalar)} ${shortLabel || 'Stat'}`,
-      });
-    }
   }
 
   return deltas;
@@ -1319,7 +1649,7 @@ export function evaluateWellOfSoulsOptions(
     applyModEffectToProperties(simulatedItem, candidateMod, replaced);
 
     const afterStats = computeAggregatedStats(simulatedItem);
-    const statDeltas = buildStatDeltas(beforeStats, afterStats, statMatch, locale);
+    const statDeltas = buildStatDeltas(beforeStats, afterStats, locale);
     const simulatedRanking = rankItemMods(simulatedItem, { metaWeights });
 
     let synergyDelta = 0;
@@ -1384,11 +1714,33 @@ export function evaluateWellOfSoulsOptions(
           ? `${sideLabel} — palier exact non disponible pour ce mod`
           : `${sideLabel} — exact tier unavailable for this mod`;
 
+    const rollRange = resolveWellChoiceRollRange(
+      {
+        rawText: entry.raw,
+        cleanedText: entry.cleaned,
+        statMatch,
+        roll,
+      },
+      {
+        category: item.category,
+        itemLevel: item.itemLevel,
+        baseType: item.typeLine,
+      },
+    );
+    const displayText = formatWellModDisplayText({
+      rawText: entry.raw,
+      cleanedText: entry.cleaned,
+      statMatch,
+      ...(rollRange ? { rollRange } : {}),
+    });
+
     return {
       index: idx,
       rank: idx + 1,
       rawText: entry.raw,
       cleanedText: entry.cleaned,
+      displayText,
+      ...(rollRange ? { rollRange } : {}),
       resolved: statMatch !== null,
       affixType: slotAffixType,
       statMatch,
@@ -1419,9 +1771,11 @@ export function evaluateWellOfSoulsOptions(
   }
 
   const recommendedOption = evaluated[0]?.isRecommended ? evaluated[0] : null;
+  const allSameAffixSlot = areAllWellOptionsSameAffixSlot(evaluated, slotAffixType);
 
   return {
     slotAffixType,
+    allSameAffixSlot,
     options: evaluated,
     recommendedOption,
   };

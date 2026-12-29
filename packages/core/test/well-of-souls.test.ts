@@ -5,13 +5,17 @@ import {
   DEFAULT_META_WEIGHTS,
   StatMatcher,
   TradeClient,
+  areAllWellOptionsSameAffixSlot,
   buildTradeQuery,
   buildWellSimulatedOverrides,
   cleanOcrModLine,
   evaluateWellOfSoulsOptions,
+  formatWellModDisplayText,
   groupWellOfSoulsOcrBlocks,
+  normalizeWellModTextCasing,
   parsePoE2Item,
   rankItemMods,
+  resolveWellChoiceRollRange,
   runSearchLadder,
   validateMetaWeights,
   type FilterOverride,
@@ -776,5 +780,178 @@ Desecrated`;
       'NOTABLE PASSIVE SKILLS IN RADIUS ALSO GRANT INCREASED CRITICAL DAMAGE BONUS BY 8%',
       '+42 to maximum Life',
     ]);
+  });
+
+  it('resolves verified min-max roll ranges, quality metrics, casing and allSameAffixSlot for Emerald iLvl 68 Well choices', () => {
+    const rawEmerald = `Item Class: Jewels
+Rarity: Rare
+Grim Eye
+Emerald
+--------
+Item Level: 68
+--------
+17(12-18)% increased Evasion Rating
+10(9-12)% increased Damage with Bows
+4(2-4)% increased Attack Speed
+Desecrated Suffix
+--------
+Desecrated`;
+
+    const item = parsePoE2Item(rawEmerald, statMatcher);
+    expect(item.category).toBe('jewel');
+    expect(item.itemLevel).toBe(68);
+
+    const evaluation = evaluateWellOfSoulsOptions(
+      item,
+      [
+        '1% INCREASED INTELLIGENCE',
+        '6% INCREASED DURATION OF DAMAGING AILMENTS ON ENEMIES',
+        '8% INCREASED FLASK EFFECT DURATION',
+      ],
+      statMatcher,
+      DEFAULT_META_WEIGHTS,
+      'fr',
+    );
+
+    expect(evaluation.slotAffixType).toBe('suffix');
+    expect(evaluation.allSameAffixSlot).toBe(true);
+    expect(areAllWellOptionsSameAffixSlot(evaluation.options, 'suffix')).toBe(true);
+    expect(
+      areAllWellOptionsSameAffixSlot([
+        { affixType: 'prefix' },
+        { affixType: 'suffix' },
+      ]),
+    ).toBe(false);
+
+    const intOpt = evaluation.options.find((o) => o.statMatch?.baseStatId === 'stat_656461285')!;
+    const ailmentOpt = evaluation.options.find((o) => o.statMatch?.baseStatId === 'stat_1829102168')!;
+    const flaskOpt = evaluation.options.find((o) => o.statMatch?.baseStatId === 'stat_3741323227')!;
+
+    expect(intOpt.rollRange).toEqual({
+      min: 1,
+      max: 2,
+      rollPct: 0,
+      quality: 'min',
+      isFixed: false,
+      source: 'table',
+    });
+    expect(intOpt.displayText).toBe('1(1-2)% increased Intelligence');
+
+    expect(ailmentOpt.rollRange).toEqual({
+      min: 6,
+      max: 9,
+      rollPct: 0,
+      quality: 'min',
+      isFixed: false,
+      source: 'table',
+    });
+    expect(ailmentOpt.displayText).toBe('6(6-9)% increased Duration of Damaging Ailments on Enemies');
+
+    expect(flaskOpt.rollRange).toEqual({
+      min: 6,
+      max: 9,
+      rollPct: 67,
+      quality: 'high',
+      isFixed: false,
+      source: 'table',
+    });
+    expect(flaskOpt.displayText).toBe('8(6-9)% increased Flask Effect Duration');
+
+    // No redundant template-stripping fallback green chips (e.g. "+1 Intelligence")
+    expect(intOpt.statDeltas).toEqual([]);
+    expect(ailmentOpt.statDeltas).toEqual([]);
+    expect(flaskOpt.statDeltas).toEqual([]);
+  });
+
+  it('handles inline ranges (single & dual), fixed ranges, unknown mods, and casing normalization', () => {
+    // 1. Inline dual range extracted cleanly without overwriting text
+    const dualInline = resolveWellChoiceRollRange(
+      {
+        rawText: 'Adds 1(1-2) to 23(19-28) Lightning Damage to Attacks',
+        cleanedText: 'Adds 1(1-2) to 23(19-28) Lightning Damage to Attacks',
+        statMatch: null,
+      },
+      { category: 'accessory.ring', itemLevel: 68, baseType: 'Prismatic Ring' },
+    );
+    expect(dualInline).toEqual({
+      min: 1,
+      max: 2,
+      secondary: { min: 19, max: 28 },
+      rollPct: 0,
+      quality: 'min',
+      isFixed: false,
+      source: 'inline',
+    });
+
+    // 2. Fixed range (min === max) on boots Movement Speed tier
+    const bootsRaw = `Item Class: Boots
+Rarity: Rare
+Storm Greaves
+Rough Greaves
+--------
+Item Level: 70
+--------
++45 to maximum Life
+Unrevealed Desecrated Prefix
+--------
+Desecrated`;
+    const boots = parsePoE2Item(bootsRaw, statMatcher);
+    const bootsEval = evaluateWellOfSoulsOptions(
+      boots,
+      ['30% INCREASED MOVEMENT SPEED'],
+      statMatcher,
+      DEFAULT_META_WEIGHTS,
+      'en',
+    );
+    const msOpt = bootsEval.options[0]!;
+    expect(msOpt.rollRange).toEqual({
+      min: 30,
+      max: 30,
+      rollPct: 100,
+      quality: 'max',
+      isFixed: true,
+      source: 'tier',
+    });
+    expect(msOpt.displayText).toBe('30% increased Movement Speed');
+
+    // 3. Unknown mod returns undefined safely and keeps normalized lowercase text without invented range
+    const unknownRange = resolveWellChoiceRollRange(
+      {
+        rawText: 'SOME COMPLETELY UNKNOWN MOD 12%',
+        cleanedText: 'SOME COMPLETELY UNKNOWN MOD 12%',
+        statMatch: null,
+      },
+      { category: 'jewel', itemLevel: 68, baseType: 'Emerald' },
+    );
+    expect(unknownRange).toBeUndefined();
+    expect(
+      formatWellModDisplayText({
+        rawText: 'SOME COMPLETELY UNKNOWN MOD 12%',
+        cleanedText: 'SOME COMPLETELY UNKNOWN MOD 12%',
+        statMatch: null,
+      }),
+    ).toBe('Some completely unknown mod 12%');
+    expect(
+      normalizeWellModTextCasing(
+        '8% INCREASED FLASK EFFECT DURATION',
+        '#% increased Flask Effect Duration (jewel)',
+      ),
+    ).toBe('8% increased Flask Effect Duration');
+
+    // 4. Time-Lost jewel must never borrow basic jewel ranges
+    const timeLostMatch = statMatcher.matchTextFuzzy(
+      '1% increased Intelligence',
+      { sectionCategory: 'explicit', itemCategory: 'jewel' },
+    );
+    expect(
+      resolveWellChoiceRollRange(
+        {
+          rawText: '1% increased Intelligence',
+          cleanedText: '1% increased Intelligence',
+          statMatch: timeLostMatch,
+        },
+        { category: 'jewel', itemLevel: 75, baseType: 'Time-Lost Emerald' },
+      ),
+    ).toBeUndefined();
   });
 });
