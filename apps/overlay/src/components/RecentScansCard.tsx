@@ -3,13 +3,16 @@ import { useI18n } from '../i18n/index.js';
 import { formatAmountNumber, formatShortCurrency } from '../utils/filter-state.js';
 import type { ItemHistoryEntry } from '../utils/item-history.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
+import type { RuneshapeHistoryEntry } from './RuneshapePanel.js';
 
 interface RecentScansCardProps {
   entries: ItemHistoryEntry[];
   activeIndex: number;
   priceHotkey: string;
   staticData?: TradeStaticCategory[] | undefined;
+  runeshapeEntries?: RuneshapeHistoryEntry[] | undefined;
   onSelectEntry: (index: number) => void;
+  onSelectRuneshapeEntry?: ((entry: RuneshapeHistoryEntry) => void) | undefined;
   onClearHistory: () => void;
 }
 
@@ -73,7 +76,9 @@ export function RecentScansCard({
   activeIndex,
   priceHotkey,
   staticData,
+  runeshapeEntries = [],
   onSelectEntry,
+  onSelectRuneshapeEntry,
   onClearHistory,
 }: RecentScansCardProps) {
   const { t } = useI18n();
@@ -82,15 +87,16 @@ export function RecentScansCard({
     .map((p) => p.trim())
     .filter(Boolean)
     .join('+');
+  const totalCount = entries.length + runeshapeEntries.length;
 
   return (
     <section className="recents-card" aria-label={t('recents.ariaLabel')}>
       <div className="recents-header">
         <span className="recents-title">
           {t('recents.heading')}
-          {entries.length > 0 && <span className="recents-count mono"> ({entries.length})</span>}
+          {totalCount > 0 && <span className="recents-count mono"> ({totalCount})</span>}
         </span>
-        {entries.length > 0 && (
+        {totalCount > 0 && (
           <button
             type="button"
             className="mini-btn recents-clear-btn"
@@ -101,12 +107,48 @@ export function RecentScansCard({
         )}
       </div>
 
-      {entries.length === 0 ? (
+      {totalCount === 0 ? (
         <div className="recents-empty">
           {t('recents.empty', { hotkey: formattedHotkey })}
         </div>
       ) : (
         <ul className="recents-list">
+          {runeshapeEntries.map((rs) => {
+            const ageLabel = formatRelativeAge(rs.scannedAt, t);
+            return (
+              <li key={rs.id}>
+                <button
+                  type="button"
+                  className="recents-row recents-row-runeshape"
+                  onClick={() => onSelectRuneshapeEntry?.(rs)}
+                >
+                  <div className="recents-row-icon">
+                    <CurrencyIcon
+                      currency={rs.bestIconId ?? 'exalted'}
+                      staticData={staticData}
+                      size={18}
+                      reserveSlot
+                    />
+                  </div>
+                  <div className="recents-row-main">
+                    <span className="recents-row-name rarity-currency">
+                      {t('runeshape.title')}
+                    </span>
+                    <span className="recents-row-sub">
+                      {t('runeshape.historySubtitle', { count: rs.lines.length })}
+                      {rs.bestLabel ? ` · ${rs.bestLabel}` : ''}
+                    </span>
+                  </div>
+                  <div className="recents-row-meta mono">
+                    <span className="recents-row-price runeshape-history-price">
+                      {rs.bestPrice}
+                    </span>
+                    {ageLabel && <span className="recents-row-age">{ageLabel}</span>}
+                  </div>
+                </button>
+              </li>
+            );
+          })}
           {entries.map((entry, idx) => {
             const item = entry.outcome.item;
             const title = item.name || item.typeLine;

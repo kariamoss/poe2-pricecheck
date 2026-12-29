@@ -88,6 +88,16 @@ export interface RitualScanResult {
   rawDebugLines?: string[];
 }
 
+export interface RuneshapeScanEvent {
+  detected: boolean;
+  lines: string[];
+  panelRect?: WindowRect;
+  scanSeq?: number;
+  headerText?: string;
+  rawOcrLines: OcrLineInfo[];
+  reason?: string;
+}
+
 export interface StartupContext {
   startedWithAutostart: boolean;
   poe2Running: boolean;
@@ -349,6 +359,13 @@ export async function scanRitualTribute(
     cursorY,
     forceScan,
   });
+}
+
+export async function scanRuneshapeCombinations(): Promise<RuneshapeScanEvent> {
+  if (!hasTauriInternals()) {
+    return { detected: false, lines: [], rawOcrLines: [] };
+  }
+  return invoke<RuneshapeScanEvent>('scan_runeshape_combinations');
 }
 
 export async function positionOverlayForWell(wellPanelRect: WindowRect): Promise<void> {

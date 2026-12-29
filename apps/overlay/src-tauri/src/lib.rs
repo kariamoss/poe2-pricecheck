@@ -1,6 +1,7 @@
 pub mod http;
 pub mod ocr_debug;
 pub mod ritual;
+pub mod runeshape;
 pub mod settings;
 pub mod stash;
 pub mod storage;
@@ -1549,6 +1550,80 @@ async fn scan_ritual_tribute(
     Ok(result)
 }
 
+#[tauri::command]
+async fn scan_runeshape_combinations(
+    app: AppHandle,
+) -> Result<runeshape::RuneshapeScanEvent, String> {
+    let my_seq = app
+        .state::<OverlayState>()
+        .scan_seq
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let preferred_hwnd = app
+        .state::<OverlayState>()
+        .last_poe_hwnd
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+
+    let Some(poe_info) = win32::find_poe2_window_info(preferred_hwnd) else {
+        return Ok(runeshape::RuneshapeScanEvent {
+            detected: false,
+            lines: Vec::new(),
+            panel_rect: None,
+            scan_seq: Some(my_seq),
+            header_text: None,
+            raw_ocr_lines: Vec::new(),
+            reason: Some("Fenêtre Path of Exile 2 introuvable.".to_string()),
+        });
+    };
+
+    let runeshape_crop = runeshape::compute_runeshape_capture_rect(poe_info.game_rect);
+
+    // Strictly avoid hiding or moving the overlay when it does NOT overlap the left-half Runeshape crop.
+    let overlay_rect = app
+        .get_webview_window("main")
+        .filter(|w| w.is_visible().unwrap_or(false))
+        .and_then(|w| get_valid_window_rect(&w));
+    let overlaps = overlay_rect
+        .is_some_and(|ov_rect| win32::rects_overlap(ov_rect, runeshape_crop));
+
+    let bmp = if overlaps {
+        let (captured, _, _) = capture_with_overlay_hidden(&app, None, move || {
+            well_of_souls::capture_screen_rect_bgra(runeshape_crop)
+        })
+        .await?;
+        captured
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            well_of_souls::capture_screen_rect_bgra(runeshape_crop)
+        })
+        .await
+        .map_err(|e| format!("Capture écran Runeshape paniquée: {e}"))??
+    };
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let pass1 = well_of_souls::ocr_bgra_bitmap_rects_with_gap(&bmp, 24.0)?;
+        Ok::<_, String>(runeshape::scan_runeshape_from_bitmap(
+            &bmp,
+            runeshape_crop,
+            pass1,
+            Some(my_seq),
+        ))
+    })
+    .await
+    .map_err(|e| format!("OCR Runeshape paniqué: {e}"))??;
+
+    eprintln!(
+        "[Runeshape] manual scan seq={my_seq} overlaps={overlaps} detected={} lines={} reason={}",
+        result.detected,
+        result.lines.len(),
+        result.reason.as_deref().unwrap_or("ok")
+    );
+
+    Ok(result)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let http_state = http::HttpClientState::new().expect("failed to initialize HTTP client");
@@ -1891,6 +1966,7 @@ pub fn run() {
                             // so if "WELL OF SOULS" is detected, the overlay opens directly at
                             // wellPanelRect.right + 14px without ever overlapping the Well panel.
                             let mut detected_well_rect: Option<win32::WindowRect> = None;
+                            let mut detected_runeshape: Option<runeshape::RuneshapeScanEvent> = None;
                             let mut fallback_ocr_text: Option<String> = None;
                             let mut fallback_ocr_capture: Option<well_of_souls::CursorOcrPayload> = None;
                             if capture.ok {
@@ -2060,6 +2136,55 @@ pub fn run() {
                                             .collect::<Vec<_>>()
                                             .join("\n");
                                         if !joined.is_empty() {
+                                            let has_orderbook_markers = rect_lines.iter().any(|l| {
+                                                let u = l.text.to_ascii_uppercase();
+                                                u.contains("AVAILABLE")
+                                                    || u.contains("COMPETING")
+                                                    || u.contains("TRADES")
+                                            });
+                                            let sees_runeshape_header =
+                                                runeshape::find_runeshape_header_rect(&rect_lines)
+                                                    .is_some();
+
+                                            // Check for Runeshape Combinations on the left half when
+                                            // its header is visible or when no orderbook is detected.
+                                            if sees_runeshape_header || !has_orderbook_markers {
+                                                if let Some(game_rect) = capture.game_rect {
+                                                    let rs_crop =
+                                                        runeshape::compute_runeshape_capture_rect(
+                                                            game_rect,
+                                                        );
+                                                    hide_for_ocr_if_overlapping(
+                                                        rs_crop,
+                                                        &mut did_hide_for_ocr,
+                                                    );
+                                                    if let Ok(rs_bmp) =
+                                                        well_of_souls::capture_screen_rect_bgra(
+                                                            rs_crop,
+                                                        )
+                                                    {
+                                                        if let Ok(rs_pass1) = well_of_souls::ocr_bgra_bitmap_rects_with_gap(&rs_bmp, 24.0) {
+                                                            let rs_scan = runeshape::scan_runeshape_from_bitmap(
+                                                                &rs_bmp,
+                                                                rs_crop,
+                                                                rs_pass1,
+                                                                Some(my_seq),
+                                                            );
+                                                            if rs_scan.detected {
+                                                                eprintln!(
+                                                                    "[Runeshape] Alt+E detected seq={my_seq} lines={} header={:?} reason={}",
+                                                                    rs_scan.lines.len(),
+                                                                    rs_scan.header_text,
+                                                                    rs_scan.reason.as_deref().unwrap_or("ok")
+                                                                );
+                                                                detected_runeshape = Some(rs_scan);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if detected_runeshape.is_none() {
                                             let cursor_rel_x = (ocr_cx - crop.left) as f64;
                                             let cursor_rel_y = (ocr_cy - crop.top) as f64;
                                             eprintln!(
@@ -2135,6 +2260,39 @@ pub fn run() {
                                                     eprintln!("[CurrencyOCR] debug dump saved to {}", dir.display());
                                                 }
                                             }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Fallback Runeshape check if pre_ocr_capture was unavailable or empty
+                                if detected_runeshape.is_none() && fallback_ocr_capture.is_none() {
+                                    if let Some(game_rect) = capture.game_rect {
+                                        let rs_crop =
+                                            runeshape::compute_runeshape_capture_rect(game_rect);
+                                        hide_for_ocr_if_overlapping(rs_crop, &mut did_hide_for_ocr);
+                                        if let Ok(rs_bmp) =
+                                            well_of_souls::capture_screen_rect_bgra(rs_crop)
+                                        {
+                                            if let Ok(rs_pass1) =
+                                                well_of_souls::ocr_bgra_bitmap_rects_with_gap(
+                                                    &rs_bmp, 24.0,
+                                                )
+                                            {
+                                                let rs_scan = runeshape::scan_runeshape_from_bitmap(
+                                                    &rs_bmp,
+                                                    rs_crop,
+                                                    rs_pass1,
+                                                    Some(my_seq),
+                                                );
+                                                if rs_scan.detected {
+                                                    eprintln!(
+                                                        "[Runeshape] Alt+E fallback detected seq={my_seq} lines={}",
+                                                        rs_scan.lines.len()
+                                                    );
+                                                    detected_runeshape = Some(rs_scan);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2160,7 +2318,22 @@ pub fn run() {
                                     .store(false, Ordering::SeqCst);
                             }
 
-                            if let Some(well_rect) = detected_well_rect {
+                            let emitted_runeshape = detected_runeshape.is_some();
+                            if let Some(rs_scan) = detected_runeshape {
+                                show_overlay_near(
+                                    &app_handle,
+                                    capture.cursor_x,
+                                    capture.cursor_y,
+                                    capture.game_rect,
+                                    capture.poe_hwnd,
+                                    was_visible_before_capture,
+                                    hidden_for_ocr_at_start,
+                                    anchor_before_capture,
+                                    did_hide_for_ocr,
+                                    Some(my_seq),
+                                );
+                                let _ = app_handle.emit("runeshape-scan", rs_scan);
+                            } else if let Some(well_rect) = detected_well_rect {
                                 show_overlay_for_well(
                                     &app_handle,
                                     well_rect,
@@ -2186,17 +2359,19 @@ pub fn run() {
                                 );
                             }
 
-                            let _ = app_handle.emit(
-                                "item-captured",
-                                ItemCapturedEvent {
-                                    source: "hotkey".to_string(),
-                                    capture,
-                                    elevation,
-                                    scan_seq: Some(my_seq),
-                                    ocr_text: fallback_ocr_text,
-                                    ocr_capture: fallback_ocr_capture,
-                                },
-                            );
+                            if !emitted_runeshape {
+                                let _ = app_handle.emit(
+                                    "item-captured",
+                                    ItemCapturedEvent {
+                                        source: "hotkey".to_string(),
+                                        capture,
+                                        elevation,
+                                        scan_seq: Some(my_seq),
+                                        ocr_text: fallback_ocr_text,
+                                        ocr_capture: fallback_ocr_capture,
+                                    },
+                                );
+                            }
                         }
 
                         app_handle
@@ -2245,6 +2420,7 @@ pub fn run() {
             suppress_refocus_once,
             scan_well_of_souls,
             scan_ritual_tribute,
+            scan_runeshape_combinations,
             position_overlay_for_well,
             position_overlay_for_orderbook,
             clear_well_anchor,

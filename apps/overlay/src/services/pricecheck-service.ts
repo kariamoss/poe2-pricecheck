@@ -52,6 +52,8 @@ import {
   type RecombinatorModPools,
   type RecombinatorPoolMod,
   type RecombinatorSuggestion,
+  type RuneshapeParsedLine,
+  type RuneshapeResolvedOverride,
   type SearchLadderResult,
   type SerializedRateLimitState,
   type TradeAuthStatus,
@@ -349,6 +351,10 @@ export class OverlayPricecheckService {
   private rates: CurrencyRatesSnapshot | null = null;
   private exchangeSnapshot: CurrencyExchangeSnapshot | null = null;
   private liveSpreads = new Map<string, ObservedLiveSpread>();
+  private runeshapePriceCache = new Map<
+    string,
+    { unitExalted: number; tradeUrl?: string; fetchedAt: number }
+  >();
   private activeLeague = 'Standard';
   private settings: UserSettings = { ...DEFAULT_USER_SETTINGS };
   private settingsLoaded = false;
@@ -455,6 +461,139 @@ export class OverlayPricecheckService {
 
   getActiveMetaWeights(): MetaWeights {
     return this.settings.customMetaWeights ?? this.remoteMetaWeights ?? BUNDLED_META_WEIGHTS;
+  }
+
+  getActiveUniquePrices(): Promise<UniquePricesSnapshot> {
+    return this.uniquePricesLoader.load(this.activeLeague);
+  }
+
+  async estimateRuneshapeEntryPrice(
+    entry: RuneshapeParsedLine,
+  ): Promise<{ result: RuneshapeResolvedOverride; rateLimit: RateLimitSnapshot }> {
+    const cacheKey = `${this.activeLeague.toLowerCase()}::${entry.dedupeKey}`;
+    const cached = this.runeshapePriceCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+      return {
+        result: {
+          unitExalted: cached.unitExalted,
+          status: 'done',
+          ...(cached.tradeUrl ? { tradeUrl: cached.tradeUrl } : {}),
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    }
+
+    if (!this.tradeData || !this.rates) {
+      await this.initialize(false);
+    }
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      return {
+        result: {
+          unitExalted: 0,
+          status: 'error',
+          error:
+            this.locale === 'fr'
+              ? 'Les caches Trade2 ne sont pas encore initialisés.'
+              : 'Trade2 caches are not initialized yet.',
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    }
+
+    const isUncutGem = /^uncut\s+(skill|spirit|support)\s+gem$/i.test(entry.baseName.trim());
+    const filters: Record<string, unknown> = {
+      trade_filters: {
+        filters: {
+          price: { min: 0 },
+        },
+      },
+    };
+    if (isUncutGem && entry.level !== undefined) {
+      filters['misc_filters'] = {
+        filters: {
+          gem_level: { min: entry.level, max: entry.level },
+        },
+      };
+    }
+
+    const queryBody: Record<string, unknown> = {
+      status: { option: 'securable' },
+      filters,
+    };
+    if (isUncutGem) {
+      queryBody['type'] = entry.baseName;
+    } else {
+      queryBody['term'] = entry.baseName;
+    }
+
+    const payload = {
+      query: queryBody,
+      sort: { price: 'asc' },
+    };
+
+    try {
+      const searchRes = await this.tradeClient.searchAndFetch(
+        this.activeLeague,
+        payload as Parameters<TradeClient['searchAndFetch']>[1],
+        {
+          debugSource: 'pricecheck',
+          skip429Retry: true,
+        },
+      );
+
+      const est = estimatePrice(searchRes.listings, rates, {
+        status: 'securable',
+        totalHits: searchRes.totalHits,
+        ladderStep: 1,
+        appliedFilters: [],
+        staticData: tradeData.static,
+        locale: this.locale,
+      });
+
+      if (!est.hasEstimate || est.estimatedExalted === undefined || est.estimatedExalted <= 0) {
+        return {
+          result: {
+            unitExalted: 0,
+            status: 'error',
+            ...(searchRes.tradeUrl ? { tradeUrl: searchRes.tradeUrl } : {}),
+            error:
+              this.locale === 'fr'
+                ? 'Aucune offre comparable trouvée.'
+                : 'No comparable listing found.',
+          },
+          rateLimit: this.getRateLimitSnapshot(),
+        };
+      }
+
+      this.runeshapePriceCache.set(cacheKey, {
+        unitExalted: est.estimatedExalted,
+        ...(searchRes.tradeUrl ? { tradeUrl: searchRes.tradeUrl } : {}),
+        fetchedAt: Date.now(),
+      });
+
+      return {
+        result: {
+          unitExalted: est.estimatedExalted,
+          status: 'done',
+          ...(searchRes.tradeUrl ? { tradeUrl: searchRes.tradeUrl } : {}),
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    } catch (err) {
+      const info = formatTradeSearchError(err, this.locale);
+      return {
+        result: {
+          unitExalted: 0,
+          status: 'error',
+          error: info.title,
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    } finally {
+      await this.persistRateLimitState();
+    }
   }
 
   getStatMatcher(): StatMatcher | null {
@@ -1296,9 +1435,9 @@ Stack Size: ${Math.max(1, Math.round(stackSize))}/10`;
       let displayPrice = this.locale === 'fr' ? 'Aucun comparable' : 'No comparable';
       if (estimate.hasEstimate && estimate.estimated) {
         const raw = estimate.estimated.rawAmount ?? estimate.estimated.amount;
-        displayPrice = `~${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
+        displayPrice = `${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
       } else if (estimate.nativeFloorPrice) {
-        displayPrice = `~${formatAmountNumber(estimate.nativeFloorPrice.amount, estimate.nativeFloorPrice.currency)} ${formatShortCurrency(estimate.nativeFloorPrice.currency)}`;
+        displayPrice = `${formatAmountNumber(estimate.nativeFloorPrice.amount, estimate.nativeFloorPrice.currency)} ${formatShortCurrency(estimate.nativeFloorPrice.currency)}`;
       }
 
       let deltaExalted: number | undefined;

@@ -103,6 +103,8 @@ export function HomeReadyCard({
             <strong>{t('home.ingameWell')}</strong>
             {t('home.ingameDescMid1')}
             <strong>{t('home.ingameRitual')}</strong>
+            {t('home.ingameDescMid1')}
+            <strong>{t('home.ingameRuneshape')}</strong>
             {t('home.ingameDescMid2')}
             <kbd className="kbd-inline">{formattedPriceKey}</kbd>
             {t('home.ingameDescMid3')}

@@ -28,6 +28,7 @@ interface HeaderBarProps {
   stashHotkey?: string | undefined;
   orderbookOpen?: boolean;
   orderbookSubtitle?: string | undefined;
+  runeshapeOpen?: boolean;
   isHomeMode?: boolean;
   appVersion?: string | undefined;
   recombinatorOpen: boolean;
@@ -113,6 +114,7 @@ export function HeaderBar({
   stashHotkey = 'Alt+W',
   orderbookOpen = false,
   orderbookSubtitle,
+  runeshapeOpen = false,
   isHomeMode = false,
   appVersion: _appVersion,
   recombinatorOpen,
@@ -135,21 +137,23 @@ export function HeaderBar({
   onClose,
 }: HeaderBarProps) {
   const { t } = useI18n();
-  const isExchangeMode = exchangeOpen || orderbookOpen || stashOpen;
+  const isExchangeMode = exchangeOpen || orderbookOpen || stashOpen || runeshapeOpen;
   const isNeutralHeader = isExchangeMode || isHomeMode || recentsOpen;
-  const primaryTitle = orderbookOpen
-    ? t('header.liveOffersTitle')
-    : stashOpen
-      ? t('header.stashTitle')
-      : exchangeOpen
-        ? t('header.exchangeTitle')
-        : recentsOpen
-          ? t('header.recentsTitle').toUpperCase()
-          : isHomeMode
-            ? t('header.appTitle')
-            : item
-              ? item.name || item.typeLine
-              : t('header.appTitle');
+  const primaryTitle = runeshapeOpen
+    ? t('runeshape.title')
+    : orderbookOpen
+      ? t('header.liveOffersTitle')
+      : stashOpen
+        ? t('header.stashTitle')
+        : exchangeOpen
+          ? t('header.exchangeTitle')
+          : recentsOpen
+            ? t('header.recentsTitle').toUpperCase()
+            : isHomeMode
+              ? t('header.appTitle')
+              : item
+                ? item.name || item.typeLine
+                : t('header.appTitle');
   const showBaseInSubtitle = !isNeutralHeader && Boolean(item?.name && item.typeLine);
   const raritySlug = isNeutralHeader ? 'currency' : item ? item.rarity.toLowerCase() : 'normal';
 
@@ -191,8 +195,10 @@ export function HeaderBar({
               isNeutralHeader ? 'rarity-currency' : item ? rarityClassName(item.rarity) : 'rarity-normal'
             }`}
             title={
-              orderbookOpen
-                ? t('header.liveOffersTooltip')
+              runeshapeOpen
+                ? t('runeshape.title')
+                : orderbookOpen
+                  ? t('header.liveOffersTooltip')
                 : stashOpen
                   ? t('header.stashTitle')
                   : exchangeOpen
@@ -210,7 +216,7 @@ export function HeaderBar({
             {primaryTitle}
           </h1>
         </div>
-        {(isHomeMode || recentsOpen) && !isExchangeMode ? null : orderbookOpen ? (
+        {(isHomeMode || recentsOpen || runeshapeOpen) && !exchangeOpen && !orderbookOpen && !stashOpen ? null : orderbookOpen ? (
           <div className="header-sub-row" data-tauri-drag-region>
             <span className="item-subtitle-text" data-tauri-drag-region>
               {orderbookSubtitle ?? 'Currency Exchange'}
