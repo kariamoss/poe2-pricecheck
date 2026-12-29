@@ -59,6 +59,10 @@ function loadWellTestStats(): TradeStatCategory[] {
         { id: 'explicit.stat_138409382', text: 'Traps have #% Surpassing Chance to Rearm', type: 'explicit' },
         { id: 'explicit.stat_731781020', text: 'Flasks gain # charges per Second', type: 'explicit' },
         { id: 'explicit.stat_2200293569', text: 'Mana Flasks gain # charges per Second', type: 'explicit' },
+        { id: 'explicit.stat_2250533757', text: '#% increased Movement Speed', type: 'explicit' },
+        { id: 'explicit.stat_656461285', text: '#% increased Intelligence', type: 'explicit' },
+        { id: 'explicit.stat_1829102168', text: '#% increased Duration of Damaging Ailments on Enemies', type: 'explicit' },
+        { id: 'explicit.stat_3741323227', text: '#% increased Flask Effect Duration', type: 'explicit' },
       ],
     },
     {
@@ -77,6 +81,10 @@ function loadWellTestStats(): TradeStatCategory[] {
         { id: 'desecrated.stat_3939216292', text: 'Notable Passive Skills in Radius also grant Mana Flasks gain # charges per Second', type: 'desecrated' },
         { id: 'desecrated.stat_138409382', text: 'Traps have #% Surpassing Chance to Rearm', type: 'desecrated' },
         { id: 'desecrated.stat_2200293569', text: 'Mana Flasks gain # charges per Second', type: 'desecrated' },
+        { id: 'desecrated.stat_2250533757', text: '#% increased Movement Speed', type: 'desecrated' },
+        { id: 'desecrated.stat_656461285', text: '#% increased Intelligence', type: 'desecrated' },
+        { id: 'desecrated.stat_1829102168', text: '#% increased Duration of Damaging Ailments on Enemies', type: 'desecrated' },
+        { id: 'desecrated.stat_3741323227', text: '#% increased Flask Effect Duration', type: 'desecrated' },
       ],
     },
     {
